@@ -89,6 +89,11 @@ export async function GET(req: NextRequest) {
       can_reverse_tx: isAdmin || Boolean(liveMember.can_reverse_tx),
       can_void_docs: isAdmin || Boolean(liveMember.can_void_docs),
       can_manage_catalog: isAdmin || Boolean(liveMember.can_manage_catalog),
+      visible_tabs: isAdmin
+        ? null
+        : Array.isArray(liveMember.visible_tabs)
+        ? liveMember.visible_tabs
+        : null,
     };
 
     return NextResponse.json({
@@ -207,6 +212,11 @@ export async function POST(req: NextRequest) {
         can_reverse_tx: isAdmin || Boolean(member.can_reverse_tx),
         can_void_docs: isAdmin || Boolean(member.can_void_docs),
         can_manage_catalog: isAdmin || Boolean(member.can_manage_catalog),
+        visible_tabs: isAdmin
+          ? null
+          : Array.isArray(member.visible_tabs)
+          ? member.visible_tabs
+          : null,
         exp,
       };
     }

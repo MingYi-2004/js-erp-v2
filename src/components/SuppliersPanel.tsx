@@ -69,6 +69,7 @@ interface SuppliersPanelProps {
   onSelectPo: (po: PurchaseOrderItem | null) => void;
   isOnline: boolean;
   isAdmin?: boolean;
+  canOrderSupplier?: boolean;
   onEnterSupplierPortal?: (supplierName: string) => void;
   operatorName?: string;
   refreshSignal: number;
@@ -80,6 +81,7 @@ export function SuppliersPanel({
   onSelectPo,
   isOnline,
   isAdmin = false,
+  canOrderSupplier = true,
   onEnterSupplierPortal,
   operatorName = "靖聖 / 管理者(我)",
   refreshSignal,
@@ -600,25 +602,26 @@ export function SuppliersPanel({
           </button>
         )}
 
-        {subTab === "directory" ? (
-          <button
-            type="button"
-            onClick={() => openSupplierModal()}
-            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新增協力廠
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={openCreatePo}
-            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            新增下訂
-          </button>
-        )}
+        {canOrderSupplier &&
+          (subTab === "directory" ? (
+            <button
+              type="button"
+              onClick={() => openSupplierModal()}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增協力廠
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={openCreatePo}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增下訂
+            </button>
+          ))}
       </div>
 
       {errorMsg && (

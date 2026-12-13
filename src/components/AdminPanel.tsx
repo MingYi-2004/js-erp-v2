@@ -42,6 +42,18 @@ const PERM_FLAGS: Array<{ key: keyof StaffMemberItem; label: string }> = [
   { key: "can_manage_catalog", label: "型錄維護" },
 ];
 
+const VISIBLE_TAB_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: "catalog", label: "產編查詢" },
+  { id: "inventory", label: "廠房庫存" },
+  { id: "calendar", label: "整合月曆" },
+  { id: "schedules", label: "生產排程" },
+  { id: "reservations", label: "客戶預扣" },
+  { id: "kiosk", label: "客戶取貨" },
+  { id: "suppliers", label: "協力廠下訂" },
+  { id: "comms", label: "通聯與備忘" },
+];
+const ALL_STANDARD_TABS = VISIBLE_TAB_OPTIONS.map((t) => t.id);
+
 interface AdminPanelProps {
   refreshSignal: number;
   onOrgChanged: () => void;
@@ -80,6 +92,7 @@ export function AdminPanel({ refreshSignal, onOrgChanged }: AdminPanelProps) {
   const [stFactory, setStFactory] = useState<StaffMemberItem["factory_scope"]>("ALL");
   const [stLine, setStLine] = useState<StaffMemberItem["line_scope"]>("ALL");
   const [stPerms, setStPerms] = useState<Record<string, boolean>>({});
+  const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(ALL_STANDARD_TABS);
   const [stNewPassword, setStNewPassword] = useState("");
   const [stClearPassword, setStClearPassword] = useState(false);
   const [stSaving, setStSaving] = useState(false);
@@ -231,6 +244,11 @@ export function AdminPanel({ refreshSignal, onOrgChanged }: AdminPanelProps) {
       can_void_docs: Boolean(m?.can_void_docs),
       can_manage_catalog: Boolean(m?.can_manage_catalog),
     });
+    setStVisibleTabs(
+      Array.isArray(m?.visible_tabs) && m.visible_tabs.length > 0
+        ? m.visible_tabs
+        : [...ALL_STANDARD_TABS]
+    );
     setStNewPassword("");
     setStClearPassword(false);
     setStError("");
@@ -253,6 +271,7 @@ export function AdminPanel({ refreshSignal, onOrgChanged }: AdminPanelProps) {
         job_title: stJobTitle.trim() || "行政",
         factory_scope: stFactory,
         line_scope: stLine,
+        visible_tabs: stVisibleTabs,
         ...stPerms,
       };
       const res = await fetch("/api/admin/org", {
@@ -982,6 +1001,53 @@ export function AdminPanel({ refreshSignal, onOrgChanged }: AdminPanelProps) {
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold">左側頁面可見權限</span>
+              <button
+                type="button"
+                onClick={() =>
+                  setStVisibleTabs(
+                    stVisibleTabs.length === ALL_STANDARD_TABS.length
+                      ? ["catalog"]
+                      : [...ALL_STANDARD_TABS]
+                  )
+                }
+                className="text-[11px] font-medium text-[var(--primary)] hover:underline"
+              >
+                {stVisibleTabs.length === ALL_STANDARD_TABS.length ? "僅留產編" : "全選"}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {VISIBLE_TAB_OPTIONS.map((t) => {
+                const checked = stVisibleTabs.includes(t.id);
+                return (
+                  <label
+                    key={t.id}
+                    className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setStVisibleTabs((prev) =>
+                            prev.includes(t.id) ? prev : [...prev, t.id]
+                          );
+                        } else {
+                          setStVisibleTabs((prev) =>
+                            prev.length > 1 ? prev.filter((x) => x !== t.id) : prev
+                          );
+                        }
+                      }}
+                    />
+                    <span className="truncate">{t.label}</span>
+                  </label>
+                );
+              })}
             </div>
           </div>
 

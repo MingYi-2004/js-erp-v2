@@ -175,6 +175,37 @@ export function ErpAppShell() {
   const isAdminAccount = Boolean(sessionUser?.is_admin);
   const canEditSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_catalog);
   const canVoidDocs = Boolean(sessionUser?.is_admin || sessionUser?.can_void_docs);
+  const canSchedule = Boolean(sessionUser?.is_admin || sessionUser?.can_schedule);
+  const canConfirmMo = Boolean(sessionUser?.is_admin || sessionUser?.can_confirm_mo);
+  const canOrderSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_order_supplier);
+  const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
+
+  const visibleNavItems = NAV_ITEMS.filter((item) => {
+    if (item.id === "admin") return false;
+    if (isAdminAccount) return true;
+    const allowed = sessionUser?.visible_tabs;
+    if (!Array.isArray(allowed) || allowed.length === 0) return true;
+    return allowed.includes(item.id);
+  });
+
+  useEffect(() => {
+    if (!sessionUser || sessionUser.kind !== "staff") return;
+    if (activeTab === "admin") {
+      if (!isAdminAccount && visibleNavItems[0]) {
+        setActiveTab(visibleNavItems[0].id);
+      }
+      return;
+    }
+    if (
+      !isAdminAccount &&
+      Array.isArray(sessionUser.visible_tabs) &&
+      sessionUser.visible_tabs.length > 0 &&
+      !sessionUser.visible_tabs.includes(activeTab) &&
+      visibleNavItems[0]
+    ) {
+      setActiveTab(visibleNavItems[0].id);
+    }
+  }, [sessionUser, isAdminAccount, activeTab, visibleNavItems]);
 
   const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
   const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
@@ -1568,7 +1599,7 @@ export function ErpAppShell() {
                       {tx.note ? ` · ${tx.note}` : ""}
                     </div>
                   </div>
-                  {!tx.is_reversed && tx.action !== "沖銷" && (
+                  {canReverseTx && !tx.is_reversed && tx.action !== "沖銷" && (
                     <button
                       type="button"
                       onClick={() => void handleReverseTransaction(tx)}
@@ -1752,14 +1783,16 @@ export function ErpAppShell() {
         </div>
       ) : (
         <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => openEditScheduleModal(s)}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
-          >
-            <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
-            修改 / 改期
-          </button>
+          {canSchedule && (
+            <button
+              type="button"
+              onClick={() => openEditScheduleModal(s)}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
+              修改 / 改期
+            </button>
+          )}
           {canVoidDocs && (
             <button
               type="button"
@@ -2130,7 +2163,7 @@ export function ErpAppShell() {
         </div>
 
         <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scrollbar-thin">
-          {NAV_ITEMS.filter((i) => i.id !== "admin").map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             return (
@@ -2304,6 +2337,8 @@ export function ErpAppShell() {
                 focusDate={scheduleFocusDate}
                 defaultFactoryScope={sessionUser.factory_scope}
                 defaultLineScope={sessionUser.line_scope}
+                canSchedule={canSchedule}
+                canConfirmMo={canConfirmMo}
                 onSelectSchedule={handleSelectSchedule}
                 isOnline={isOnline}
                 operatorName={currentUserName}
@@ -2368,6 +2403,7 @@ export function ErpAppShell() {
                 }}
                 isOnline={isOnline}
                 isAdmin={isAdminAccount}
+                canOrderSupplier={canOrderSupplier}
                 onEnterSupplierPortal={(name) => setSupplierPortalName(name)}
                 operatorName={currentUserName}
                 refreshSignal={supplierRefreshSignal}
@@ -2405,9 +2441,17 @@ export function ErpAppShell() {
         </div>
       </div>
 
-      {/* 手機端底部 5 格固定導覽列 */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 border-t border-[var(--border)] bg-[var(--card)]">
-        {NAV_ITEMS.filter((i) => i.showInMobileBar).map((item) => {
+      {/* 手機端底部固定導覽列（依該帳號可見頁面動態呈現） */}
+      <nav
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--card)]"
+        style={{
+          gridTemplateColumns: `repeat(${Math.max(
+            1,
+            visibleNavItems.filter((i) => i.showInMobileBar).length
+          )}, minmax(0, 1fr))`,
+        }}
+      >
+        {visibleNavItems.filter((i) => i.showInMobileBar).map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (
@@ -2499,7 +2543,7 @@ export function ErpAppShell() {
             </div>
 
             <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scrollbar-thin">
-              {NAV_ITEMS.filter((i) => i.id !== "admin").map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
                 return (

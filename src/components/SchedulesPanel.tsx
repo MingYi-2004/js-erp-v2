@@ -235,6 +235,8 @@ interface SchedulesPanelProps {
   focusDate?: string | null;
   defaultFactoryScope?: "ALL" | "JS1" | "JSH" | "W3";
   defaultLineScope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
+  canSchedule?: boolean;
+  canConfirmMo?: boolean;
   onSelectSchedule: (item: ProductionScheduleItem) => void;
   isOnline: boolean;
   operatorName?: string;
@@ -247,6 +249,8 @@ export function SchedulesPanel({
   focusDate,
   defaultFactoryScope = "ALL",
   defaultLineScope = "ALL",
+  canSchedule = true,
+  canConfirmMo = true,
   onSelectSchedule,
   isOnline,
   operatorName = "靖聖 / 管理者(我)",
@@ -828,14 +832,16 @@ export function SchedulesPanel({
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
               </button>
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
-              >
-                <Plus className="h-3 w-3" />
-                新增排程
-              </button>
+              {canSchedule && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新增排程
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1769,76 +1775,78 @@ export function SchedulesPanel({
                                     </div>
                                   )}
 
-                                  <div
-                                    className="flex flex-wrap items-center gap-1.5"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    {isPending && (
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleLeaderConfirm(item)}
-                                        className="whitespace-nowrap rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-                                      >
-                                        接單確認
-                                      </button>
-                                    )}
-
-                                    {steps.needsPunching && !isDone && (
-                                      <button
-                                        type="button"
-                                        disabled={isPending}
-                                        onClick={() =>
-                                          void handleLeaderStatus(item, "裁板完成待沖孔")
-                                        }
-                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                          item.status === "裁板完成待沖孔"
-                                            ? "border-[var(--warning)] bg-amber-50 text-[var(--warning)]"
-                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                        }`}
-                                      >
-                                        裁板完成待沖孔
-                                      </button>
-                                    )}
-
-                                    {steps.isStraight && (
-                                      <button
-                                        type="button"
-                                        disabled={isPending}
-                                        onClick={() => void handleLeaderStatus(item, "已完成")}
-                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                          isDone
-                                            ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                        }`}
-                                      >
-                                        直式完成
-                                      </button>
-                                    )}
-
-                                    {steps.isElbow && (
-                                      <button
-                                        type="button"
-                                        disabled={isPending}
-                                        onClick={() => void handleLeaderStatus(item, "已完成")}
-                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                          isDone
-                                            ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                        }`}
-                                      >
-                                        彎頭完成
-                                      </button>
-                                    )}
-
-                                    <button
-                                      type="button"
-                                      onClick={() => setIssueTarget(item)}
-                                      className="ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
+                                  {canConfirmMo && (
+                                    <div
+                                      className="flex flex-wrap items-center gap-1.5"
+                                      onClick={(e) => e.stopPropagation()}
                                     >
-                                      <AlertTriangle className="h-3 w-3" />
-                                      異常回報
-                                    </button>
-                                  </div>
+                                      {isPending && (
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleLeaderConfirm(item)}
+                                          className="whitespace-nowrap rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                                        >
+                                          接單確認
+                                        </button>
+                                      )}
+
+                                      {steps.needsPunching && !isDone && (
+                                        <button
+                                          type="button"
+                                          disabled={isPending}
+                                          onClick={() =>
+                                            void handleLeaderStatus(item, "裁板完成待沖孔")
+                                          }
+                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                            item.status === "裁板完成待沖孔"
+                                              ? "border-[var(--warning)] bg-amber-50 text-[var(--warning)]"
+                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                          }`}
+                                        >
+                                          裁板完成待沖孔
+                                        </button>
+                                      )}
+
+                                      {steps.isStraight && (
+                                        <button
+                                          type="button"
+                                          disabled={isPending}
+                                          onClick={() => void handleLeaderStatus(item, "已完成")}
+                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                            isDone
+                                              ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                          }`}
+                                        >
+                                          直式完成
+                                        </button>
+                                      )}
+
+                                      {steps.isElbow && (
+                                        <button
+                                          type="button"
+                                          disabled={isPending}
+                                          onClick={() => void handleLeaderStatus(item, "已完成")}
+                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                            isDone
+                                              ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                          }`}
+                                        >
+                                          彎頭完成
+                                        </button>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setIssueTarget(item)}
+                                        className="ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
+                                      >
+                                        <AlertTriangle className="h-3 w-3" />
+                                        異常回報
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               );
                             })}

@@ -123,6 +123,7 @@ export async function POST(req: NextRequest) {
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
+      visible_tabs?: string[] | null;
     };
 
     const supabase = getSupabaseServerClient();
@@ -168,6 +169,7 @@ export async function POST(req: NextRequest) {
         can_reverse_tx: Boolean(body.can_reverse_tx),
         can_void_docs: Boolean(body.can_void_docs),
         can_manage_catalog: Boolean(body.can_manage_catalog),
+        ...(Array.isArray(body.visible_tabs) ? { visible_tabs: body.visible_tabs } : {}),
         is_active: true,
       })
       .select()
@@ -208,6 +210,7 @@ export async function PATCH(req: NextRequest) {
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
+      visible_tabs?: string[] | null;
     };
 
     if (!body.id) return NextResponse.json({ error: "缺少 ID" }, { status: 400 });
@@ -243,6 +246,7 @@ export async function PATCH(req: NextRequest) {
     if (body.can_reverse_tx !== undefined) patch.can_reverse_tx = Boolean(body.can_reverse_tx);
     if (body.can_void_docs !== undefined) patch.can_void_docs = Boolean(body.can_void_docs);
     if (body.can_manage_catalog !== undefined) patch.can_manage_catalog = Boolean(body.can_manage_catalog);
+    if (body.visible_tabs !== undefined) patch.visible_tabs = body.visible_tabs;
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
 
     const { data, error } = await supabase
