@@ -1,0 +1,11 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+.env.*.local
+*.tsbuildinfo
+*.xlsx
+*.xls
+.DS_Store
+Thumbs.db

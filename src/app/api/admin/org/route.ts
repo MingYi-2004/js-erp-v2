@@ -1,0 +1,290 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+
+const FALLBACK_DEPARTMENTS = [
+  { id: "dept-1", name: "管理部", sort_order: 10, is_active: true },
+  { id: "dept-2", name: "生管課", sort_order: 20, is_active: true },
+  { id: "dept-3", name: "行政課", sort_order: 30, is_active: true },
+  { id: "dept-4", name: "業務課", sort_order: 40, is_active: true },
+  { id: "dept-5", name: "JS1廠務", sort_order: 50, is_active: true },
+  { id: "dept-6", name: "JSH廠務", sort_order: 60, is_active: true },
+  { id: "dept-7", name: "倉管", sort_order: 70, is_active: true },
+  { id: "dept-8", name: "外務", sort_order: 80, is_active: true },
+];
+
+const FALLBACK_JOB_TITLES = [
+  { id: "jt-1", name: "執行長", sort_order: 10, is_active: true },
+  { id: "jt-2", name: "特助", sort_order: 20, is_active: true },
+  { id: "jt-3", name: "經理", sort_order: 30, is_active: true },
+  { id: "jt-4", name: "副理", sort_order: 40, is_active: true },
+  { id: "jt-5", name: "廠長", sort_order: 50, is_active: true },
+  { id: "jt-6", name: "課長", sort_order: 60, is_active: true },
+  { id: "jt-7", name: "組長", sort_order: 70, is_active: true },
+  { id: "jt-8", name: "廠務", sort_order: 80, is_active: true },
+  { id: "jt-9", name: "行政", sort_order: 90, is_active: true },
+];
+
+const FALLBACK_STAFF = [
+  { id: "staff-1", display_name: "靖聖 / 管理者(我)", department_id: "dept-1", department_name: "管理部", job_title: "執行長", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: true, can_order_supplier: true, can_approve_audit: true, can_reverse_tx: true, can_void_docs: true, can_manage_catalog: true, is_active: true },
+  { id: "staff-2", display_name: "林課長", department_id: "dept-2", department_name: "生管課", job_title: "課長", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: false, can_order_supplier: true, can_approve_audit: false, can_reverse_tx: false, can_void_docs: true, can_manage_catalog: false, is_active: true },
+  { id: "staff-3", display_name: "陳助理", department_id: "dept-3", department_name: "行政課", job_title: "行政", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
+  { id: "staff-4", display_name: "王組長", department_id: "dept-5", department_name: "JS1廠務", job_title: "組長", factory_scope: "JS1", line_scope: "線槽", supplier_name: null, can_schedule: false, can_confirm_mo: true, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
+  { id: "staff-5", display_name: "李組長", department_id: "dept-6", department_name: "JSH廠務", job_title: "組長", factory_scope: "JSH", line_scope: "線架", supplier_name: null, can_schedule: false, can_confirm_mo: true, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
+  { id: "staff-6", display_name: "張倉管", department_id: "dept-7", department_name: "倉管", job_title: "廠務", factory_scope: "W3", line_scope: "ALL", supplier_name: null, can_schedule: false, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
+  { id: "staff-7", display_name: "黃業務", department_id: "dept-4", department_name: "業務課", job_title: "行政", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: false, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
+];
+
+export async function GET() {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({
+      departments: FALLBACK_DEPARTMENTS,
+      jobTitles: FALLBACK_JOB_TITLES,
+      staff: FALLBACK_STAFF,
+      migrationRequired: false,
+    });
+  }
+
+  try {
+    const supabase = getSupabaseServerClient();
+    const [deptRes, titleRes, staffRes] = await Promise.all([
+      supabase
+        .from("departments")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      supabase
+        .from("job_titles")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("name", { ascending: true }),
+      supabase
+        .from("staff_members")
+        .select("*")
+        .order("is_active", { ascending: false })
+        .order("display_name", { ascending: true }),
+    ]);
+
+    if (deptRes.error || titleRes.error || staffRes.error) {
+      return NextResponse.json({
+        departments: FALLBACK_DEPARTMENTS,
+        jobTitles: FALLBACK_JOB_TITLES,
+        staff: FALLBACK_STAFF,
+        migrationRequired: true,
+      });
+    }
+
+    const deptMap = new Map<string, string>();
+    for (const d of deptRes.data ?? []) {
+      deptMap.set(d.id, d.name);
+    }
+
+    const staff = (staffRes.data ?? []).map((s) => ({
+      ...s,
+      job_title: s.job_title || "行政",
+      department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
+    }));
+
+    return NextResponse.json({
+      departments: deptRes.data ?? [],
+      jobTitles: titleRes.data ?? [],
+      staff,
+      migrationRequired: false,
+    });
+  } catch {
+    return NextResponse.json({
+      departments: FALLBACK_DEPARTMENTS,
+      jobTitles: FALLBACK_JOB_TITLES,
+      staff: FALLBACK_STAFF,
+      migrationRequired: true,
+    });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      target?: "department" | "job_title" | "staff";
+      name?: string;
+      sort_order?: number;
+      display_name?: string;
+      department_id?: string | null;
+      job_title?: string;
+      factory_scope?: string;
+      line_scope?: string;
+      supplier_name?: string | null;
+      can_schedule?: boolean;
+      can_confirm_mo?: boolean;
+      can_order_supplier?: boolean;
+      can_approve_audit?: boolean;
+      can_reverse_tx?: boolean;
+      can_void_docs?: boolean;
+      can_manage_catalog?: boolean;
+    };
+
+    const supabase = getSupabaseServerClient();
+
+    if (body.target === "department" || body.target === "job_title") {
+      const name = (body.name || "").trim();
+      if (!name) {
+        return NextResponse.json(
+          { error: body.target === "department" ? "請填寫單位名稱" : "請填寫職位名稱" },
+          { status: 400 }
+        );
+      }
+      const table = body.target === "department" ? "departments" : "job_titles";
+      const { data, error } = await supabase
+        .from(table)
+        .insert({
+          name,
+          sort_order: Number.isFinite(body.sort_order) ? Number(body.sort_order) : 10,
+          is_active: true,
+        })
+        .select()
+        .single();
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    const displayName = (body.display_name || "").trim();
+    if (!displayName) return NextResponse.json({ error: "請填寫同事姓名" }, { status: 400 });
+
+    const { data, error } = await supabase
+      .from("staff_members")
+      .insert({
+        display_name: displayName,
+        department_id: body.department_id || null,
+        job_title: (body.job_title || "行政").trim(),
+        factory_scope: body.factory_scope || "ALL",
+        line_scope: body.line_scope || "ALL",
+        supplier_name: body.supplier_name || null,
+        can_schedule: Boolean(body.can_schedule),
+        can_confirm_mo: Boolean(body.can_confirm_mo),
+        can_order_supplier: Boolean(body.can_order_supplier),
+        can_approve_audit: Boolean(body.can_approve_audit),
+        can_reverse_tx: Boolean(body.can_reverse_tx),
+        can_void_docs: Boolean(body.can_void_docs),
+        can_manage_catalog: Boolean(body.can_manage_catalog),
+        is_active: true,
+      })
+      .select()
+      .single();
+
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true, member: data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "新增失敗" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      target?: "department" | "job_title" | "staff";
+      id?: string;
+      name?: string;
+      sort_order?: number;
+      is_active?: boolean;
+      display_name?: string;
+      department_id?: string | null;
+      job_title?: string;
+      factory_scope?: string;
+      line_scope?: string;
+      supplier_name?: string | null;
+      can_schedule?: boolean;
+      can_confirm_mo?: boolean;
+      can_order_supplier?: boolean;
+      can_approve_audit?: boolean;
+      can_reverse_tx?: boolean;
+      can_void_docs?: boolean;
+      can_manage_catalog?: boolean;
+    };
+
+    if (!body.id) return NextResponse.json({ error: "缺少 ID" }, { status: 400 });
+    const supabase = getSupabaseServerClient();
+
+    if (body.target === "department" || body.target === "job_title") {
+      const table = body.target === "department" ? "departments" : "job_titles";
+      const patch: Record<string, unknown> = {};
+      if (body.name !== undefined) patch.name = body.name.trim();
+      if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
+      if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
+      const { data, error } = await supabase
+        .from(table)
+        .update(patch)
+        .eq("id", body.id)
+        .select()
+        .single();
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (body.display_name !== undefined) patch.display_name = body.display_name.trim();
+    if (body.department_id !== undefined) patch.department_id = body.department_id || null;
+    if (body.job_title !== undefined) patch.job_title = body.job_title.trim();
+    if (body.factory_scope !== undefined) patch.factory_scope = body.factory_scope;
+    if (body.line_scope !== undefined) patch.line_scope = body.line_scope;
+    if (body.supplier_name !== undefined) patch.supplier_name = body.supplier_name || null;
+    if (body.can_schedule !== undefined) patch.can_schedule = Boolean(body.can_schedule);
+    if (body.can_confirm_mo !== undefined) patch.can_confirm_mo = Boolean(body.can_confirm_mo);
+    if (body.can_order_supplier !== undefined) patch.can_order_supplier = Boolean(body.can_order_supplier);
+    if (body.can_approve_audit !== undefined) patch.can_approve_audit = Boolean(body.can_approve_audit);
+    if (body.can_reverse_tx !== undefined) patch.can_reverse_tx = Boolean(body.can_reverse_tx);
+    if (body.can_void_docs !== undefined) patch.can_void_docs = Boolean(body.can_void_docs);
+    if (body.can_manage_catalog !== undefined) patch.can_manage_catalog = Boolean(body.can_manage_catalog);
+    if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
+
+    const { data, error } = await supabase
+      .from("staff_members")
+      .update(patch)
+      .eq("id", body.id)
+      .select()
+      .single();
+
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true, member: data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "更新失敗" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      target?: "department" | "job_title";
+      id?: string;
+    };
+    if (!body.id || (body.target !== "department" && body.target !== "job_title")) {
+      return NextResponse.json({ error: "缺少刪除目標或 ID" }, { status: 400 });
+    }
+
+    const table = body.target === "department" ? "departments" : "job_titles";
+    const supabase = getSupabaseServerClient();
+    const { error } = await supabase.from(table).delete().eq("id", body.id);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "刪除失敗" },
+      { status: 500 }
+    );
+  }
+}

@@ -1,0 +1,482 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  Loader2,
+  Calendar as CalendarIcon,
+  ExternalLink,
+} from "lucide-react";
+import { getRestDayInfo } from "@/lib/twHolidays";
+import {
+  SITE_LABELS,
+  type ProductionScheduleItem,
+  type PurchaseOrderItem,
+  type ReservationItem,
+} from "@/types/erp";
+
+type CalendarFilter = "all" | "schedules" | "reservations" | "pos";
+
+const WEEK_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
+
+function formatMonthParam(year: number, monthIndex: number): string {
+  return `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
+}
+
+function getTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
+interface CalendarPanelProps {
+  refreshSignal: number;
+  onJumpToSchedule: (s: ProductionScheduleItem) => void;
+  onJumpToReservation: (r: ReservationItem) => void;
+  onJumpToPo: (po: PurchaseOrderItem) => void;
+}
+
+export function CalendarPanel({
+  refreshSignal,
+  onJumpToSchedule,
+  onJumpToReservation,
+  onJumpToPo,
+}: CalendarPanelProps) {
+  const now = useMemo(() => new Date(), []);
+  const todayIso = useMemo(() => getTodayIso(), []);
+  const [year, setYear] = useState(now.getFullYear());
+  const [monthIndex, setMonthIndex] = useState(now.getMonth());
+  const [filter, setFilter] = useState<CalendarFilter>("all");
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+
+  const [schedules, setSchedules] = useState<ProductionScheduleItem[]>([]);
+  const [reservations, setReservations] = useState<ReservationItem[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const monthParam = useMemo(() => formatMonthParam(year, monthIndex), [year, monthIndex]);
+
+  const loadMonth = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch(`/api/calendar?month=${monthParam}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        schedules?: ProductionScheduleItem[];
+        reservations?: ReservationItem[];
+        purchaseOrders?: PurchaseOrderItem[];
+      };
+      setSchedules(json.schedules ?? []);
+      setReservations(json.reservations ?? []);
+      setPurchaseOrders(json.purchaseOrders ?? []);
+    } finally {
+      setLoading(false);
+    }
+  }, [monthParam]);
+
+  useEffect(() => {
+    void loadMonth();
+  }, [loadMonth, refreshSignal]);
+
+  const calendarCells = useMemo(() => {
+    const firstDay = new Date(year, monthIndex, 1);
+    // 週一開始 (0=一 ... 6=日)
+    const startOffset = (firstDay.getDay() + 6) % 7;
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+    const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+
+    const cells: Array<{ iso: string; dayNum: number; inMonth: boolean }> = [];
+    for (let i = 0; i < totalCells; i++) {
+      const d = new Date(year, monthIndex, 1 - startOffset + i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}`;
+      cells.push({
+        iso,
+        dayNum: d.getDate(),
+        inMonth: d.getMonth() === monthIndex,
+      });
+    }
+    return cells;
+  }, [year, monthIndex]);
+
+  const eventsByDate = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        schedules: ProductionScheduleItem[];
+        reservations: ReservationItem[];
+        pos: PurchaseOrderItem[];
+      }
+    >();
+    const ensure = (iso: string) => {
+      if (!map.has(iso)) {
+        map.set(iso, { schedules: [], reservations: [], pos: [] });
+      }
+      return map.get(iso)!;
+    };
+    for (const s of schedules) ensure(s.ship_date).schedules.push(s);
+    for (const r of reservations) ensure(r.due_date).reservations.push(r);
+    for (const p of purchaseOrders) ensure(p.due_date).pos.push(p);
+    return map;
+  }, [schedules, reservations, purchaseOrders]);
+
+  const prevMonth = () => {
+    if (monthIndex === 0) {
+      setYear((y) => y - 1);
+      setMonthIndex(11);
+    } else {
+      setMonthIndex((m) => m - 1);
+    }
+  };
+
+  const nextMonth = () => {
+    if (monthIndex === 11) {
+      setYear((y) => y + 1);
+      setMonthIndex(0);
+    } else {
+      setMonthIndex((m) => m + 1);
+    }
+  };
+
+  const goToday = () => {
+    setYear(now.getFullYear());
+    setMonthIndex(now.getMonth());
+    setSelectedDate(todayIso);
+  };
+
+  const selectedDayData = eventsByDate.get(selectedDate) ?? {
+    schedules: [],
+    reservations: [],
+    pos: [],
+  };
+  const selectedRest = getRestDayInfo(selectedDate);
+
+  const visibleSchedules =
+    filter === "all" || filter === "schedules" ? selectedDayData.schedules : [];
+  const visibleReservations =
+    filter === "all" || filter === "reservations" ? selectedDayData.reservations : [];
+  const visiblePos = filter === "all" || filter === "pos" ? selectedDayData.pos : [];
+  const totalSelectedCount =
+    visibleSchedules.length + visibleReservations.length + visiblePos.length;
+
+  return (
+    <div className="space-y-3">
+      {/* 頂部月份切換與篩選列 */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={prevMonth}
+            aria-label="上個月"
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-[108px] text-center font-mono text-xs font-bold text-[var(--foreground)]">
+            {year} 年 {String(monthIndex + 1).padStart(2, "0")} 月
+          </span>
+          <button
+            type="button"
+            onClick={nextMonth}
+            aria-label="下個月"
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+          >
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={goToday}
+            className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
+          >
+            本月
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            {(
+              [
+                { id: "all", label: "全部" },
+                { id: "schedules", label: `排程 (${schedules.length})` },
+                { id: "reservations", label: `預扣 (${reservations.length})` },
+                { id: "pos", label: `協力 (${purchaseOrders.length})` },
+              ] as Array<{ id: CalendarFilter; label: string }>
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFilter(item.id)}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  filter === item.id
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void loadMonth()}
+            aria-label="重新整理"
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* 月曆格子 */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+        <div className="grid grid-cols-7 border-b border-[var(--border)] bg-[var(--secondary)] text-center text-[11px] font-bold">
+          {WEEK_HEADERS.map((w, idx) => (
+            <div
+              key={w}
+              className={`py-2 ${idx >= 5 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"}`}
+            >
+              週{w}
+            </div>
+          ))}
+        </div>
+
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入月曆中...
+          </div>
+        ) : (
+          <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
+            {calendarCells.map((cell) => {
+              const rest = getRestDayInfo(cell.iso);
+              const dayEvents = eventsByDate.get(cell.iso);
+              const sCount =
+                filter === "all" || filter === "schedules"
+                  ? dayEvents?.schedules.length ?? 0
+                  : 0;
+              const rCount =
+                filter === "all" || filter === "reservations"
+                  ? dayEvents?.reservations.length ?? 0
+                  : 0;
+              const pCount =
+                filter === "all" || filter === "pos" ? dayEvents?.pos.length ?? 0 : 0;
+
+              const isToday = cell.iso === todayIso;
+              const isSelected = cell.iso === selectedDate;
+
+              return (
+                <button
+                  key={cell.iso}
+                  type="button"
+                  onClick={() => setSelectedDate(cell.iso)}
+                  className={`min-h-[82px] p-1.5 text-left align-top transition-colors flex flex-col justify-between ${
+                    isSelected
+                      ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
+                      : !cell.inMonth
+                      ? "bg-[var(--secondary)]/35 opacity-55 hover:opacity-80"
+                      : rest.isRestDay
+                      ? "bg-red-50/25 hover:bg-[var(--secondary)]/60"
+                      : "bg-[var(--card)] hover:bg-[var(--secondary)]/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span
+                      className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 font-mono text-[11px] font-bold ${
+                        isToday
+                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : rest.isRestDay
+                          ? "text-[var(--error)]"
+                          : "text-[var(--foreground)]"
+                      }`}
+                    >
+                      {cell.dayNum}
+                    </span>
+                    {rest.holidayName && (
+                      <span className="truncate text-[9px] font-semibold text-[var(--error)]">
+                        {rest.holidayName}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-0.5 pt-1">
+                    {sCount > 0 && (
+                      <div className="truncate rounded bg-[var(--site-js1-bg)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--site-js1-text)]">
+                        排程 {sCount}
+                      </div>
+                    )}
+                    {rCount > 0 && (
+                      <div className="truncate rounded bg-[var(--site-jsh-bg)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--site-jsh-text)]">
+                        預扣 {rCount}
+                      </div>
+                    )}
+                    {pCount > 0 && (
+                      <div className="truncate rounded bg-[var(--site-w3-bg)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--site-w3-text)]">
+                        協力 {pCount}
+                      </div>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* 點擊日期展開當日明細 */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            <CalendarIcon className="h-3.5 w-3.5 text-[var(--primary)]" />
+            <span className="font-mono font-bold text-[var(--foreground)]">{selectedDate}</span>
+            {selectedRest.isRestDay && (
+              <span className="text-[11px] font-bold text-[var(--error)]">
+                {selectedRest.holidayName || selectedRest.label}
+              </span>
+            )}
+          </div>
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+            共 {totalSelectedCount} 筆
+          </span>
+        </div>
+
+        {totalSelectedCount === 0 ? (
+          <div className="py-8 text-center text-xs text-[var(--muted-foreground)]">
+            當日無排程、預扣或協力廠交期
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border)]">
+            {visibleSchedules.map((s) => (
+              <button
+                key={`s-${s.id}`}
+                type="button"
+                onClick={() => onJumpToSchedule(s)}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                      排程 · {s.factory_code}
+                    </span>
+                    <span className="font-bold text-[var(--foreground)] truncate">
+                      {s.customer_name}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      {s.shanghua_mo_no || "待補單號"}
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                    {s.spec_summary || s.spec_note || s.sku || "-"}
+                  </div>
+                </div>
+                <div className="shrink-0 flex items-center gap-3">
+                  <span className="font-mono font-bold">
+                    {s.main_qty + s.part_qty} {s.unit || "支"}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      s.status === "已完成"
+                        ? "text-[var(--success)]"
+                        : "text-[var(--primary)]"
+                    }`}
+                  >
+                    {s.status}
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                </div>
+              </button>
+            ))}
+
+            {visibleReservations.map((r) => (
+              <button
+                key={`r-${r.id}`}
+                type="button"
+                onClick={() => onJumpToReservation(r)}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                      預扣 · {SITE_LABELS[r.site_code]}
+                    </span>
+                    <span className="font-bold text-[var(--foreground)] truncate">
+                      {r.customer_project}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      {r.sales_order_no || r.mo_no || r.sku}
+                    </span>
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                    {r.spec_summary || r.sku}
+                  </div>
+                </div>
+                <div className="shrink-0 flex items-center gap-3">
+                  <span className="font-mono font-bold">
+                    剩 {r.remaining_qty} / {r.original_qty}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      r.remaining_qty === 0
+                        ? "text-[var(--success)]"
+                        : "text-[var(--primary)]"
+                    }`}
+                  >
+                    {r.remaining_qty === 0 ? "已取貨" : "進行中"}
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                </div>
+              </button>
+            ))}
+
+            {visiblePos.map((po) => (
+              <button
+                key={`po-${po.id}`}
+                type="button"
+                onClick={() => onJumpToPo(po)}
+                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-w3-text)]">
+                      協力 · {po.supplier_name}
+                    </span>
+                    <span className="font-mono font-bold text-[var(--foreground)]">
+                      {po.po_no}
+                    </span>
+                    {po.order_type === "急件下訂" && (
+                      <span className="text-[10px] font-bold text-[var(--error)]">急件</span>
+                    )}
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                    {po.spec_summary || po.sku}
+                  </div>
+                </div>
+                <div className="shrink-0 flex items-center gap-3">
+                  <span className="font-mono font-bold">
+                    收 {po.received_qty} / {po.ordered_qty} {po.unit || "支"}
+                  </span>
+                  <span
+                    className={`text-[11px] font-bold ${
+                      po.is_closed
+                        ? "text-[var(--success)]"
+                        : po.is_confirmed
+                        ? "text-[var(--primary)]"
+                        : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {po.is_closed ? "已結案" : po.is_confirmed ? "已接單" : "待確認"}
+                  </span>
+                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

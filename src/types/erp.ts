@@ -1,0 +1,306 @@
+export type SiteCode = "JS1" | "JSH" | "W3";
+
+export const SITE_LABELS: Record<SiteCode, string> = {
+  JS1: "JS1",
+  JSH: "JSH",
+  W3: "倉庫",
+};
+
+export type StockCondition = "成品" | "毛料" | "未沖半成品" | "客戶待出";
+
+export const STOCK_CONDITIONS: StockCondition[] = [
+  "成品",
+  "毛料",
+  "未沖半成品",
+  "客戶待出",
+];
+
+export const COLOR_CODE_PRESETS = ["無", "大立光白", "#36", "5Y7-1", "米白"];
+
+export type ScheduleStatus =
+  | "待排"
+  | "已確認接單"
+  | "裁板完成待沖孔"
+  | "部分完成"
+  | "交期確定"
+  | "日期有更動"
+  | "已完成";
+
+export interface CatalogItem {
+  id: string;
+  sku: string;
+  nature: string;
+  attribute: string;
+  material: string;
+  product_category: string;
+  w1_label: string;
+  w1_mm: number | null;
+  w2_label: string;
+  w2_mm: number | null;
+  w3_label: string;
+  w3_mm: number | null;
+  h_label: string;
+  h_mm: number | null;
+  form_type: string;
+  body_thickness: string;
+  body_thickness_mm: number | null;
+  attachment: string;
+  attach_thickness: string;
+  attach_thick_mm: number | null;
+  surface_treatment: string;
+  spec_summary: string;
+  is_stockable: boolean;
+  is_disabled: boolean;
+  default_supplier: string | null;
+  unit: string;
+}
+
+export interface CatalogSearchResponse {
+  configured: boolean;
+  items: CatalogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  elapsedMs: number;
+  error?: string;
+}
+
+export interface InventoryBalanceRow {
+  id: string;
+  sku: string;
+  site_code: SiteCode;
+  stock_condition: StockCondition;
+  color_code: string;
+  storage_location: string;
+  on_hand_qty: number;
+  safety_stock: number;
+  updated_at: string;
+}
+
+export interface ActiveInventoryItem {
+  sku: string;
+  nature: string;
+  attribute: string;
+  material: string;
+  w1_label: string;
+  w1_mm: number | null;
+  h_label: string;
+  form_type: string;
+  body_thickness: string;
+  spec_summary: string;
+  unit: string;
+  default_supplier: string | null;
+  js1_qty: number;
+  jsh_qty: number;
+  w3_qty: number;
+  js1_sched_qty?: number;
+  jsh_sched_qty?: number;
+  in_transit_qty?: number;
+  total_on_hand: number;
+  safety_stock: number;
+  reserved_qty: number;
+  available_qty: number;
+  alert_level: "red" | "yellow" | "ok";
+  balances: InventoryBalanceRow[];
+}
+
+export interface ReservationItem {
+  id: string;
+  sku: string;
+  site_code: SiteCode;
+  stock_condition: string;
+  color_code: string;
+  customer_project: string;
+  mo_no?: string;
+  sales_order_no?: string;
+  original_qty: number;
+  remaining_qty: number;
+  due_date: string;
+  note: string;
+  status: "進行中" | "已出完" | "已作廢";
+  is_voided: boolean;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string;
+  created_at: string;
+  spec_summary?: string;
+  unit?: string;
+  site_on_hand_qty?: number;
+  site_available_qty?: number;
+}
+
+export interface TransactionItem {
+  id: string;
+  sku: string;
+  site_code: SiteCode;
+  target_site_code: SiteCode | null;
+  stock_condition: string;
+  color_code: string;
+  action: "入庫" | "出貨" | "調撥" | "盤點" | "沖銷";
+  delta_qty: number;
+  before_qty: number;
+  after_qty: number;
+  ref_type: string | null;
+  ref_id: string | null;
+  is_reversed: boolean;
+  operator_name: string;
+  note: string;
+  created_at: string;
+  spec_summary?: string;
+}
+
+export const SCHEDULE_STATUSES: ScheduleStatus[] = [
+  "待排",
+  "已確認接單",
+  "裁板完成待沖孔",
+  "部分完成",
+  "交期確定",
+  "日期有更動",
+  "已完成",
+];
+
+export type DeliveryMethod = "公司送貨" | "客戶自取";
+
+export interface ProductionScheduleItem {
+  id: string;
+  factory_code: "JS1" | "JSH";
+  ship_date: string;
+  original_ship_date: string | null;
+  customer_name: string;
+  shanghua_mo_no: string;
+  main_qty: number;
+  part_qty: number;
+  spec_note: string;
+  status: ScheduleStatus;
+  delivery_method: DeliveryMethod;
+  sku: string;
+  confirmed_by: string | null;
+  confirmed_at: string | null;
+  produced_main_qty: number;
+  produced_part_qty: number;
+  has_issue: boolean;
+  issue_note: string;
+  is_voided: boolean;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
+  idempotency_key?: string | null;
+  nature?: string;
+  attribute?: string;
+  unit?: string;
+  spec_summary?: string;
+}
+
+export interface SupplierItem {
+  id: string;
+  name: string;
+  supplier_type: string;
+  contact_name?: string;
+  phone?: string;
+  note?: string;
+  is_active: boolean;
+}
+
+export interface PurchaseOrderItem {
+  id: string;
+  po_no: string;
+  supplier_id: string;
+  supplier_name: string;
+  sku: string;
+  order_type: "一般庫存下訂" | "急件下訂";
+  ordered_qty: number;
+  received_qty: number;
+  remaining_qty: number;
+  order_date: string;
+  due_date: string;
+  is_confirmed: boolean;
+  confirmed_at: string | null;
+  is_closed: boolean;
+  supplier_note: string;
+  internal_note: string;
+  is_voided: boolean;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string;
+  created_at: string;
+  spec_summary?: string;
+  unit?: string;
+}
+
+export interface DepartmentItem {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export interface JobTitleItem {
+  id: string;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export interface StaffMemberItem {
+  id: string;
+  display_name: string;
+  department_id: string | null;
+  department_name?: string;
+  job_title: string;
+  factory_scope: "ALL" | "JS1" | "JSH" | "W3";
+  line_scope: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
+  supplier_name: string | null;
+  can_schedule: boolean;
+  can_confirm_mo: boolean;
+  can_order_supplier: boolean;
+  can_approve_audit: boolean;
+  can_reverse_tx: boolean;
+  can_void_docs: boolean;
+  can_manage_catalog: boolean;
+  is_active: boolean;
+}
+
+export interface InternalMessageItem {
+  id: string;
+  sender_name: string;
+  recipient_name: string;
+  recipient_names: string[];
+  content: string;
+  ref_type: "SCHEDULE" | "RESERVATION" | "PO" | "SKU" | null;
+  ref_id: string | null;
+  ref_label: string | null;
+  due_date: string | null;
+  due_period: string;
+  due_time: string;
+  is_read: boolean;
+  is_done: boolean;
+  created_at: string;
+}
+
+export interface TeamMemoItem {
+  id: string;
+  owner_name: string;
+  title: string;
+  content: string;
+  due_date: string | null;
+  is_pinned: boolean;
+  is_done: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type NavTabId =
+  | "catalog"
+  | "inventory"
+  | "schedules"
+  | "calendar"
+  | "reservations"
+  | "suppliers"
+  | "comms"
+  | "kiosk"
+  | "admin";

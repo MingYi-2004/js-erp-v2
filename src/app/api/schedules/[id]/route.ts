@@ -1,0 +1,201 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import type { DeliveryMethod, ScheduleStatus } from "@/types/erp";
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const { id } = await context.params;
+    const body = (await req.json()) as {
+      action?: "void" | "confirm" | "report" | "update";
+      voided_by?: string;
+      void_reason?: string;
+      operator_name?: string;
+      factory_code?: "JS1" | "JSH";
+      ship_date?: string;
+      customer_name?: string;
+      shanghua_mo_no?: string;
+      main_qty?: number;
+      part_qty?: number;
+      qty?: number;
+      attribute?: string;
+      spec_note?: string;
+      status?: ScheduleStatus;
+      delivery_method?: DeliveryMethod;
+      sku?: string;
+      produced_main_qty?: number;
+      produced_part_qty?: number;
+      has_issue?: boolean;
+      issue_note?: string;
+    };
+
+    const supabase = getSupabaseServerClient();
+
+    // 1. 軟刪除作廢（槓掉留底，不硬刪）
+    if (body.action === "void") {
+      const { data, error } = await supabase
+        .from("production_schedules")
+        .update({
+          is_voided: true,
+          voided_at: new Date().toISOString(),
+          voided_by: (body.voided_by || "靖聖 / 管理者(我)").trim(),
+          void_reason: (body.void_reason || "").trim(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    // 2. 現場組長 1 鍵確認接單
+    if (body.action === "confirm") {
+      const { data, error } = await supabase
+        .from("production_schedules")
+        .update({
+          status: "已確認接單",
+          confirmed_by: (body.operator_name || "現場組長").trim(),
+          confirmed_at: new Date().toISOString(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    // 3. 現場組長進度／完工／異常回報
+    if (body.action === "report") {
+      const patch: Record<string, unknown> = {};
+      if (body.status) patch.status = body.status;
+      if (typeof body.produced_main_qty === "number") {
+        patch.produced_main_qty = Math.max(0, Math.floor(body.produced_main_qty));
+      }
+      if (typeof body.produced_part_qty === "number") {
+        patch.produced_part_qty = Math.max(0, Math.floor(body.produced_part_qty));
+      }
+      if (typeof body.has_issue === "boolean") {
+        patch.has_issue = body.has_issue;
+      }
+      if (typeof body.issue_note === "string") {
+        patch.issue_note = body.issue_note.trim();
+      }
+
+      const { data, error } = await supabase
+        .from("production_schedules")
+        .update(patch)
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    // 4. 一般修改（含改期追蹤、切換公司送貨↔客戶自取、補單號）
+    const { data: current } = await supabase
+      .from("production_schedules")
+      .select("ship_date, original_ship_date")
+      .eq("id", id)
+      .single();
+
+    const patch: Record<string, unknown> = {};
+    if (body.factory_code === "JS1" || body.factory_code === "JSH") {
+      patch.factory_code = body.factory_code;
+    }
+    if (typeof body.customer_name === "string" && body.customer_name.trim()) {
+      patch.customer_name = body.customer_name.trim();
+    }
+    if (typeof body.shanghua_mo_no === "string") {
+      patch.shanghua_mo_no = body.shanghua_mo_no.trim();
+    }
+    if (typeof body.qty === "number" && body.qty > 0) {
+      let attr = (body.attribute || "").trim();
+      if (!attr && body.sku) {
+        const { data: cat } = await supabase
+          .from("product_catalog")
+          .select("attribute")
+          .eq("sku", body.sku.trim())
+          .maybeSingle();
+        attr = cat?.attribute || "";
+      }
+      const isPart = attr === "配件";
+      patch.main_qty = isPart ? 0 : Math.floor(body.qty);
+      patch.part_qty = isPart ? Math.floor(body.qty) : 0;
+    } else {
+      if (typeof body.main_qty === "number" && body.main_qty >= 0) {
+        patch.main_qty = Math.floor(body.main_qty);
+      }
+      if (typeof body.part_qty === "number" && body.part_qty >= 0) {
+        patch.part_qty = Math.floor(body.part_qty);
+      }
+    }
+    if (typeof body.spec_note === "string") {
+      patch.spec_note = body.spec_note.trim();
+    }
+    if (body.status) {
+      patch.status = body.status;
+    }
+    if (body.delivery_method === "公司送貨" || body.delivery_method === "客戶自取") {
+      patch.delivery_method = body.delivery_method;
+    }
+    if (typeof body.sku === "string") {
+      patch.sku = body.sku.trim();
+    }
+
+    // 改期自動記錄原日期並標示「日期有更動」
+    if (typeof body.ship_date === "string" && body.ship_date.trim()) {
+      const nextDate = body.ship_date.trim();
+      patch.ship_date = nextDate;
+      if (current && current.ship_date && current.ship_date !== nextDate) {
+        if (!current.original_ship_date) {
+          patch.original_ship_date = current.ship_date;
+        }
+        if (!body.status) {
+          patch.status = "日期有更動";
+        }
+      }
+    }
+
+    const firstTry = await supabase
+      .from("production_schedules")
+      .update(patch)
+      .eq("id", id)
+      .select()
+      .single();
+
+    if (firstTry.error) {
+      if (
+        firstTry.error.message.includes("delivery_method") ||
+        firstTry.error.message.includes("sku")
+      ) {
+        delete patch.delivery_method;
+        delete patch.sku;
+        const fbRes = await supabase
+          .from("production_schedules")
+          .update(patch)
+          .eq("id", id)
+          .select()
+          .single();
+        if (fbRes.error) return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
+        return NextResponse.json({ ok: true, item: fbRes.data });
+      }
+      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true, item: firstTry.data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "更新排程失敗" },
+      { status: 500 }
+    );
+  }
+}

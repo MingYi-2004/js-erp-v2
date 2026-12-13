@@ -1,0 +1,155 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import type { SiteCode } from "@/types/erp";
+
+const VALID_SITES = new Set<SiteCode>(["JS1", "JSH", "W3"]);
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const { id } = await context.params;
+    const body = (await req.json()) as {
+      action?: "void" | "update";
+      voided_by?: string;
+      void_reason?: string;
+      customer_project?: string;
+      mo_no?: string;
+      sales_order_no?: string;
+      site_code?: SiteCode;
+      original_qty?: number;
+      remaining_qty?: number;
+      due_date?: string;
+      note?: string;
+      edited_by?: string;
+    };
+
+    const supabase = getSupabaseServerClient();
+
+    // 軟刪除作廢（槓掉留底，不硬刪）
+    if (body.action === "void") {
+      const { data, error } = await supabase
+        .from("reservations")
+        .update({
+          is_voided: true,
+          status: "已作廢",
+          voided_at: new Date().toISOString(),
+          voided_by: (body.voided_by || "靖聖 / 管理者(我)").trim(),
+          void_reason: (body.void_reason || "").trim(),
+        })
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, item: data });
+    }
+
+    // 讀取原紀錄，計算已出貨量並保護不可低於已出貨量
+    const { data: current, error: fetchErr } = await supabase
+      .from("reservations")
+      .select("*")
+      .eq("id", id)
+      .single();
+
+    if (fetchErr || !current) {
+      return NextResponse.json({ error: "找不到該筆預扣單" }, { status: 404 });
+    }
+    if (current.is_voided) {
+      return NextResponse.json({ error: "已作廢單據無法修改" }, { status: 400 });
+    }
+
+    const shippedQty = Math.max(0, (current.original_qty ?? 0) - (current.remaining_qty ?? 0));
+    const patch: Record<string, unknown> = {};
+    const changeLogs: string[] = [];
+
+    if (typeof body.customer_project === "string" && body.customer_project.trim()) {
+      patch.customer_project = body.customer_project.trim();
+    }
+    if (body.site_code && VALID_SITES.has(body.site_code) && body.site_code !== current.site_code) {
+      patch.site_code = body.site_code;
+      changeLogs.push(`廠區 ${current.site_code}→${body.site_code}`);
+    }
+    if (typeof body.original_qty === "number" && Number.isInteger(body.original_qty)) {
+      if (body.original_qty < shippedQty || body.original_qty <= 0) {
+        return NextResponse.json(
+          { error: `新訂單量不可小於已出貨量（${shippedQty}）` },
+          { status: 400 }
+        );
+      }
+      const nextRem = body.original_qty - shippedQty;
+      patch.original_qty = body.original_qty;
+      patch.remaining_qty = nextRem;
+      patch.status = nextRem === 0 ? "已出完" : "進行中";
+      if (body.original_qty !== current.original_qty) {
+        changeLogs.push(`訂單量 ${current.original_qty}→${body.original_qty}`);
+      }
+    } else if (typeof body.remaining_qty === "number" && body.remaining_qty >= 0) {
+      patch.remaining_qty = Math.floor(body.remaining_qty);
+      patch.status = Math.floor(body.remaining_qty) === 0 ? "已出完" : "進行中";
+    }
+    if (typeof body.due_date === "string" && body.due_date.trim()) {
+      if (body.due_date.trim() !== current.due_date) {
+        changeLogs.push(`出貨日 ${current.due_date}→${body.due_date.trim()}`);
+      }
+      patch.due_date = body.due_date.trim();
+    }
+    if (typeof body.mo_no === "string") {
+      patch.mo_no = body.mo_no.trim();
+    }
+    if (typeof body.sales_order_no === "string") {
+      patch.sales_order_no = body.sales_order_no.trim();
+    }
+
+    const editor = (body.edited_by || "靖聖 / 管理者(我)").trim();
+    const baseNote = typeof body.note === "string" ? body.note.trim() : current.note || "";
+    if (changeLogs.length > 0) {
+      const now = new Date();
+      const stamp = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      const logEntry = `[${stamp} ${editor}改: ${changeLogs.join(", ")}]`;
+      patch.note = baseNote ? `${baseNote} ${logEntry}` : logEntry;
+    } else if (typeof body.note === "string") {
+      patch.note = baseNote;
+    }
+
+    const firstTry = await supabase
+      .from("reservations")
+      .update(patch)
+      .eq("id", id)
+      .select()
+      .single();
+
+    if (firstTry.error) {
+      if (
+        firstTry.error.message.includes("mo_no") ||
+        firstTry.error.message.includes("sales_order_no")
+      ) {
+        delete patch.mo_no;
+        delete patch.sales_order_no;
+        const fbRes = await supabase
+          .from("reservations")
+          .update(patch)
+          .eq("id", id)
+          .select()
+          .single();
+        if (fbRes.error) {
+          return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
+        }
+        return NextResponse.json({ ok: true, item: fbRes.data });
+      }
+      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true, item: firstTry.data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "更新預扣單失敗" },
+      { status: 500 }
+    );
+  }
+}

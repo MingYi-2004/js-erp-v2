@@ -1,0 +1,95 @@
+import crypto from "crypto";
+import type { NextRequest } from "next/server";
+
+export const SESSION_COOKIE_NAME = "js_erp_v2_session";
+export const SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60; // 30 天
+
+export interface SessionPayload {
+  kind: "staff" | "supplier";
+  id: string;
+  display_name: string;
+  is_admin: boolean;
+  department_name?: string;
+  job_title?: string;
+  factory_scope?: "ALL" | "JS1" | "JSH" | "W3";
+  line_scope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
+  supplier_name?: string;
+  can_schedule: boolean;
+  can_confirm_mo: boolean;
+  can_order_supplier: boolean;
+  can_approve_audit: boolean;
+  can_reverse_tx: boolean;
+  can_void_docs: boolean;
+  can_manage_catalog: boolean;
+  exp: number;
+}
+
+function getSigningSecret(): string {
+  return (
+    process.env.SESSION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    "jingsheng-erp-v2-local-dev-secret"
+  );
+}
+
+export function hashPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(plain, salt, 32).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(plain: string, storedHash: string | null | undefined): boolean {
+  if (!storedHash) {
+    // 帳號未設密碼 → 允許空白直接登入
+    return true;
+  }
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  const actualBuf = crypto.scryptSync(plain, salt, 32);
+  const expectedBuf = Buffer.from(expectedHex, "hex");
+  if (actualBuf.length !== expectedBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+export function signSessionToken(payload: SessionPayload): string {
+  const json = JSON.stringify(payload);
+  const encoded = Buffer.from(json, "utf8").toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+  return `${encoded}.${sig}`;
+}
+
+export function verifySessionToken(token: string | undefined | null): SessionPayload | null {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", getSigningSecret())
+    .update(encoded)
+    .digest("base64url");
+
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as SessionPayload;
+    if (!parsed || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function getSessionFromRequest(req: NextRequest): SessionPayload | null {
+  const cookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  return verifySessionToken(cookie);
+}

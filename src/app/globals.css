@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+:root {
+  --background: #F3EFE6;
+  --sidebar: #EAE5D9;
+  --card: #FAF8F3;
+  --border: #CFC9BA;
+  --foreground: #2C302E;
+  --muted-foreground: #6B6F6B;
+  --primary: #4A6B82;
+  --primary-foreground: #FAF8F3;
+  --secondary: #EFECE3;
+  --secondary-foreground: #3F4341;
+  --success: #3B6647;
+  --warning: #8C5E26;
+  --error: #A84A42;
+
+  /* 三廠護眼識別色（電子紙柔和版） */
+  --site-js1-bg: #E4EEF5;
+  --site-js1-text: #2B4C65;
+  --site-js1-border: #A8C3D6;
+
+  --site-jsh-bg: #E6EFE8;
+  --site-jsh-text: #2C5237;
+  --site-jsh-border: #A9C7B1;
+
+  --site-w3-bg: #E7E4DC;
+  --site-w3-text: #4B504D;
+  --site-w3-border: #C2BCB0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 14.5px;
+}
+
+html,
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: "Noto Sans TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+table {
+  border-collapse: collapse;
+}
+table th,
+table td {
+  vertical-align: middle;
+}
+table th {
+  white-space: nowrap;
+}
+
+select,
+input,
+textarea {
+  color-scheme: light;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  height: 6px;
+  width: 6px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+/* 單據作廢刪除線（槓掉留底樣式） */
+.doc-voided {
+  text-decoration: line-through;
+  color: var(--muted-foreground);
+  opacity: 0.72;
+}

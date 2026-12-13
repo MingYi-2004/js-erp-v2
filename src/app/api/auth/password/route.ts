@@ -1,0 +1,105 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getSessionFromRequest, hashPassword, verifyPassword } from "@/lib/auth";
+
+export async function POST(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  const session = getSessionFromRequest(req);
+  if (!session) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      mode?: "self" | "admin_reset";
+      target_kind?: "staff" | "supplier";
+      target_id?: string;
+      current_password?: string;
+      new_password?: string;
+      clear_password?: boolean;
+    };
+
+    const supabase = getSupabaseServerClient();
+
+    // 管理者重設他人或協力廠密碼
+    if (body.mode === "admin_reset") {
+      if (!session.is_admin) {
+        return NextResponse.json({ error: "僅管理者可重設密碼" }, { status: 403 });
+      }
+      const targetId = (body.target_id || "").trim();
+      if (!targetId) {
+        return NextResponse.json({ error: "缺少目標帳號 ID" }, { status: 400 });
+      }
+      const table = body.target_kind === "supplier" ? "suppliers" : "staff_members";
+      const nextHash = body.clear_password
+        ? null
+        : body.new_password?.trim()
+        ? hashPassword(body.new_password.trim())
+        : null;
+
+      const { error } = await supabase
+        .from(table)
+        .update({ password_hash: nextHash })
+        .eq("id", targetId);
+
+      if (error) {
+        if (error.message.includes("password_hash")) {
+          return NextResponse.json(
+            { error: "請先於 Supabase 執行 005_auth_passwords.sql" },
+            { status: 400 }
+          );
+        }
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    // 個人修改自己的密碼
+    const table = session.kind === "supplier" ? "suppliers" : "staff_members";
+    const { data: row, error: fetchErr } = await supabase
+      .from(table)
+      .select("id, password_hash")
+      .eq("id", session.id)
+      .single();
+
+    if (fetchErr || !row) {
+      return NextResponse.json(
+        {
+          error: fetchErr?.message?.includes("password_hash")
+            ? "請先於 Supabase 執行 005_auth_passwords.sql"
+            : "讀取帳號失敗",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (row.password_hash && !verifyPassword(String(body.current_password ?? ""), row.password_hash)) {
+      return NextResponse.json({ error: "目前密碼不正確" }, { status: 401 });
+    }
+
+    const nextHash = body.clear_password
+      ? null
+      : body.new_password?.trim()
+      ? hashPassword(body.new_password.trim())
+      : null;
+
+    const { error: updErr } = await supabase
+      .from(table)
+      .update({ password_hash: nextHash })
+      .eq("id", session.id);
+
+    if (updErr) {
+      return NextResponse.json({ error: updErr.message }, { status: 500 });
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "密碼更新失敗" },
+      { status: 500 }
+    );
+  }
+}

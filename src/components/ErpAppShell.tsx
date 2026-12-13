@@ -1,0 +1,3129 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Calendar,
+  Factory,
+  Search,
+  Package,
+  ClipboardList,
+  Truck,
+  MessageSquare,
+  Tablet,
+  ShieldCheck,
+  PanelRightClose,
+  PanelRightOpen,
+  Wifi,
+  WifiOff,
+  X,
+  StickyNote,
+  User,
+  Clock,
+  ArrowRightLeft,
+  RotateCcw,
+  Ban,
+  ChevronRight,
+  Pencil,
+  Loader2,
+} from "lucide-react";
+import {
+  SCHEDULE_STATUSES,
+  SITE_LABELS,
+  type ActiveInventoryItem,
+  type CatalogItem,
+  type DeliveryMethod,
+  type DepartmentItem,
+  type InventoryBalanceRow,
+  type NavTabId,
+  type ProductionScheduleItem,
+  type PurchaseOrderItem,
+  type ReservationItem,
+  type ScheduleStatus,
+  type SiteCode,
+  type StaffMemberItem,
+  type TransactionItem,
+} from "@/types/erp";
+import { CatalogLookupPanel } from "@/components/CatalogLookupPanel";
+import { InventoryPanel } from "@/components/InventoryPanel";
+import { SchedulesPanel } from "@/components/SchedulesPanel";
+import { ReservationsPanel } from "@/components/ReservationsPanel";
+import { KioskShippingPanel, type PickupSchedule } from "@/components/KioskShippingPanel";
+import { CalendarPanel } from "@/components/CalendarPanel";
+import { SuppliersPanel } from "@/components/SuppliersPanel";
+import { SupplierPortalShell } from "@/components/SupplierPortalShell";
+import { CommsPanel } from "@/components/CommsPanel";
+import { AdminPanel } from "@/components/AdminPanel";
+import {
+  LoginScreen,
+  type StaffLoginOption,
+  type SupplierLoginOption,
+} from "@/components/LoginScreen";
+import { PasswordModal } from "@/components/PasswordModal";
+import type { SessionPayload } from "@/lib/auth";
+import { StockActionModal } from "@/components/StockActionModal";
+import { SafeFormModal } from "@/components/SafeFormModal";
+import { NoticeDialog } from "@/components/NoticeDialog";
+import { QuantityInput } from "@/components/QuantityInput";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { getRestDayInfo } from "@/lib/twHolidays";
+
+interface NavItem {
+  id: NavTabId;
+  label: string;
+  mobileLabel?: string;
+  icon: React.ComponentType<{ className?: string }>;
+  stageTag?: string;
+  showInMobileBar?: boolean;
+}
+
+interface SupplierOption {
+  id: string;
+  name: string;
+  supplier_type: string;
+}
+
+interface ColleagueOption {
+  id: string;
+  name: string;
+  department: string;
+}
+
+interface PendingPoInfo {
+  id: string;
+  po_no: string;
+  supplier_name: string;
+  ordered_qty: number;
+  received_qty: number;
+  due_date: string;
+}
+
+interface LiveSkuStock {
+  js1_qty: number;
+  jsh_qty: number;
+  w3_qty: number;
+  total_on_hand: number;
+  safety_stock: number;
+  reserved_qty: number;
+  available_qty: number;
+  in_transit_qty?: number;
+  balances: InventoryBalanceRow[];
+  reservations?: ReservationItem[];
+  pending_pos?: PendingPoInfo[];
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: "catalog", label: "產編查詢", mobileLabel: "產編", icon: Search, showInMobileBar: true },
+  { id: "inventory", label: "廠房庫存", mobileLabel: "庫存", icon: Package, showInMobileBar: true },
+  { id: "calendar", label: "整合月曆", mobileLabel: "月曆", icon: Calendar, showInMobileBar: true },
+  { id: "schedules", label: "生產排程", mobileLabel: "排程", icon: Factory, showInMobileBar: true },
+  { id: "reservations", label: "客戶預扣", icon: ClipboardList },
+  { id: "kiosk", label: "客戶取貨", icon: Tablet },
+  { id: "suppliers", label: "協力廠下訂", icon: Truck },
+  { id: "comms", label: "通聯與備忘", mobileLabel: "通聯", icon: MessageSquare, showInMobileBar: true },
+  { id: "admin", label: "權限管理", icon: ShieldCheck },
+];
+
+const DEPARTMENTS = ["全部單位", "管理部", "生管課", "行政課", "業務課", "JS1廠務", "JSH廠務", "倉管", "外務"] as const;
+
+const DEMO_COLLEAGUES: ColleagueOption[] = [];
+
+const RIGHT_PANEL_KEY = "js_erp_v2_right_panel_open";
+const CURRENT_USER_NAME = "靖聖 / 管理者(我)";
+
+function getTaiwanTodayDisplay(): string {
+  const now = new Date();
+  const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const w = weekdays[now.getDay()];
+  return `${y}/${m}/${d} (${w})`;
+}
+
+function getNowTimeDisplay(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${y}/${m}/${d} ${hh}:${mm}`;
+}
+
+function formatDateTimeShort(iso: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${m}/${day} ${hh}:${mm}`;
+}
+
+export function ErpAppShell() {
+  const [activeTab, setActiveTab] = useState<NavTabId>("catalog");
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [isOnline, setIsOnline] = useState(true);
+  const [todayText, setTodayText] = useState("");
+  const [pendingComms, setPendingComms] = useState(0);
+  const [pendingMemos, setPendingMemos] = useState(0);
+
+  const [authLoading, setAuthLoading] = useState(true);
+  const [sessionUser, setSessionUser] = useState<SessionPayload | null>(null);
+  const [staffLoginOptions, setStaffLoginOptions] = useState<StaffLoginOption[]>([]);
+  const [supplierLoginOptions, setSupplierLoginOptions] = useState<SupplierLoginOption[]>([]);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+
+  const currentUserName = sessionUser?.display_name || CURRENT_USER_NAME;
+  const isAdminAccount = Boolean(sessionUser?.is_admin);
+  const canEditSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_catalog);
+  const canVoidDocs = Boolean(sessionUser?.is_admin || sessionUser?.can_void_docs);
+
+  const [suppliers, setSuppliers] = useState<SupplierOption[]>([]);
+  const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
+  const [selectedInvItem, setSelectedInvItem] = useState<ActiveInventoryItem | null>(null);
+  const [selectedReservation, setSelectedReservation] = useState<ReservationItem | null>(null);
+  const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
+  const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
+  const [supplierPortalName, setSupplierPortalName] = useState<string | null>(null);
+  const [previewSchedule, setPreviewSchedule] = useState<ProductionScheduleItem | null>(null);
+  const [scheduleFocusDate, setScheduleFocusDate] = useState<string | null>(null);
+  const [selectedPickup, setSelectedPickup] = useState<PickupSchedule | null>(null);
+  const [reservationHistory, setReservationHistory] = useState<TransactionItem[]>([]);
+  const [commsInitialTab, setCommsInitialTab] = useState<"messages" | "memos">("messages");
+  const [liveDepartments, setLiveDepartments] = useState<DepartmentItem[]>([]);
+  const [liveStaff, setLiveStaff] = useState<StaffMemberItem[]>([]);
+  const [orgRefreshSignal, setOrgRefreshSignal] = useState(0);
+  const [supplierRefreshSignal, setSupplierRefreshSignal] = useState(0);
+  const [commsRefreshSignal, setCommsRefreshSignal] = useState(0);
+  const [calendarRefreshSignal, setCalendarRefreshSignal] = useState(0);
+  const [commsSending, setCommsSending] = useState(false);
+
+  // 即時單筆 SKU 庫存、生管製作進度與流水帳（供右側詳情欄顯示）
+  const [liveStock, setLiveStock] = useState<LiveSkuStock | null>(null);
+  const [skuSchedules, setSkuSchedules] = useState<ProductionScheduleItem[]>([]);
+  const [skuTransactions, setSkuTransactions] = useState<TransactionItem[]>([]);
+  const [safetyDraft, setSafetyDraft] = useState<string>("");
+  const [savingSafety, setSavingSafety] = useState(false);
+
+  const [savingSupplier, setSavingSupplier] = useState(false);
+  const [supplierSavedTip, setSupplierSavedTip] = useState("");
+  const [catalogRefreshSignal, setCatalogRefreshSignal] = useState(0);
+  const [inventoryRefreshSignal, setInventoryRefreshSignal] = useState(0);
+  const [reservationRefreshSignal, setReservationRefreshSignal] = useState(0);
+  const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
+
+  const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+
+  // 庫存異動彈窗狀態
+  const [stockModalOpen, setStockModalOpen] = useState(false);
+  const [stockModalSku, setStockModalSku] = useState("");
+  const [stockModalSpec, setStockModalSpec] = useState("");
+  const [stockModalAction, setStockModalAction] = useState<"入庫" | "出貨" | "調撥" | "盤點">("入庫");
+
+  // 修改預扣單彈窗狀態
+  const [editResOpen, setEditResOpen] = useState(false);
+  const [editResQty, setEditResQty] = useState(1);
+  const [editResDueDate, setEditResDueDate] = useState("");
+  const [editResSite, setEditResSite] = useState<SiteCode>("JS1");
+  const [editResMoSuffix, setEditResMoSuffix] = useState("");
+  const [editResSoSuffix, setEditResSoSuffix] = useState("");
+  const [editResNote, setEditResNote] = useState("");
+  const [editResSaving, setEditResSaving] = useState(false);
+  const [editResError, setEditResError] = useState("");
+
+  // 同事通聯表單狀態
+  const [commsModalOpen, setCommsModalOpen] = useState(false);
+  const [assignedAtText, setAssignedAtText] = useState("");
+  const [commsDueDate, setCommsDueDate] = useState("");
+  const [commsDuePeriod, setCommsDuePeriod] = useState<"不限" | "上午" | "下午" | "指定時間">("不限");
+  const [commsDueTime, setCommsDueTime] = useState("14:00");
+  const [commsDeptFilter, setCommsDeptFilter] = useState<string>("全部單位");
+  const [commsRecipients, setCommsRecipients] = useState<string[]>([]);
+  const [commsDraft, setCommsDraft] = useState("");
+
+  // 修改生管排程彈窗狀態（完整對齊新增生管排程介面）
+  const [editSchedOpen, setEditSchedOpen] = useState(false);
+  const [editSchedCustomer, setEditSchedCustomer] = useState("");
+  const [editSchedDate, setEditSchedDate] = useState("");
+  const [editSchedFactory, setEditSchedFactory] = useState<"JS1" | "JSH">("JS1");
+  const [editSchedDelivery, setEditSchedDelivery] = useState<DeliveryMethod>("公司送貨");
+  const [editSchedMoSuffix, setEditSchedMoSuffix] = useState("");
+  const [editSchedSku, setEditSchedSku] = useState("");
+  const [editSchedSpec, setEditSchedSpec] = useState("");
+  const [editSchedAttr, setEditSchedAttr] = useState("");
+  const [editSchedUnit, setEditSchedUnit] = useState("支");
+  const [editSchedQty, setEditSchedQty] = useState(1);
+  const [editSchedSkuQuery, setEditSchedSkuQuery] = useState("");
+  const [editSchedSkuResults, setEditSchedSkuResults] = useState<CatalogItem[]>([]);
+  const [editSchedNote, setEditSchedNote] = useState("");
+  const [editSchedSaving, setEditSchedSaving] = useState(false);
+  const [editSchedError, setEditSchedError] = useState("");
+
+  // 統一「貼心提醒」彈窗狀態（徹底取代瀏覽器原生 confirm / prompt / alert）
+  const [noticeState, setNoticeState] = useState<{
+    open: boolean;
+    mode: "confirm" | "prompt" | "alert";
+    message: string;
+    confirmText?: string;
+    cancelText?: string;
+    placeholder?: string;
+    requiredInput?: boolean;
+    danger?: boolean;
+    onConfirm: (val?: string) => void;
+  }>({
+    open: false,
+    mode: "alert",
+    message: "",
+    onConfirm: () => {},
+  });
+
+  const closeNotice = () => setNoticeState((prev) => ({ ...prev, open: false }));
+
+  useEffect(() => {
+    setTodayText(getTaiwanTodayDisplay());
+    try {
+      const saved = window.localStorage.getItem(RIGHT_PANEL_KEY);
+      if (saved === "false") setRightPanelOpen(false);
+    } catch {
+      // ignore
+    }
+
+    setIsOnline(navigator.onLine);
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+
+    fetch("/api/suppliers", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
+      .catch(() => {});
+
+    fetch("/api/summary", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { pendingComms?: number; pendingMemos?: number }) => {
+        setPendingComms(j.pendingComms ?? 0);
+        setPendingMemos(j.pendingMemos ?? 0);
+      })
+      .catch(() => {});
+
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  const refreshAuthSession = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/session", { cache: "no-store" });
+      const json = (await res.json()) as {
+        authenticated?: boolean;
+        user?: SessionPayload | null;
+        staffOptions?: StaffLoginOption[];
+        supplierOptions?: SupplierLoginOption[];
+      };
+      setSessionUser(json.authenticated && json.user ? json.user : null);
+      setStaffLoginOptions(json.staffOptions ?? []);
+      setSupplierLoginOptions(json.supplierOptions ?? []);
+    } catch {
+      // ignore
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAuthSession();
+  }, [refreshAuthSession, orgRefreshSignal]);
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/session", { method: "DELETE" });
+    setSupplierPortalName(null);
+    setSessionUser(null);
+    void refreshAuthSession();
+  };
+
+  const refreshSummaryCounts = useCallback(() => {
+    fetch("/api/summary", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { pendingComms?: number; pendingMemos?: number }) => {
+        setPendingComms(j.pendingComms ?? 0);
+        setPendingMemos(j.pendingMemos ?? 0);
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    fetch("/api/admin/org", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { departments?: DepartmentItem[]; staff?: StaffMemberItem[] }) => {
+        setLiveDepartments((j.departments ?? []).filter((d) => d.is_active));
+        setLiveStaff((j.staff ?? []).filter((s) => s.is_active));
+      })
+      .catch(() => {});
+    fetch("/api/suppliers", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
+      .catch(() => {});
+  }, [orgRefreshSignal, supplierRefreshSignal]);
+
+  const focusedSku =
+    activeTab === "catalog"
+      ? selectedItem?.sku ?? null
+      : activeTab === "inventory"
+      ? selectedInvItem?.sku ?? null
+      : activeTab === "reservations" || activeTab === "kiosk"
+      ? selectedReservation?.sku ?? selectedPickup?.sku ?? null
+      : null;
+
+  const loadSkuLiveDetails = useCallback(async (sku: string) => {
+    try {
+      const [invRes, txRes, schedRes] = await Promise.all([
+        fetch(`/api/inventory?sku=${encodeURIComponent(sku)}`, { cache: "no-store" }),
+        fetch(`/api/transactions?sku=${encodeURIComponent(sku)}&limit=8`, { cache: "no-store" }),
+        fetch(`/api/schedules/lookup?sku=${encodeURIComponent(sku)}`, { cache: "no-store" }),
+      ]);
+      if (invRes.ok) {
+        const invJson = (await invRes.json()) as LiveSkuStock;
+        setLiveStock(invJson);
+        setSafetyDraft(String(invJson.safety_stock ?? 0));
+      }
+      if (txRes.ok) {
+        const txJson = (await txRes.json()) as { items?: TransactionItem[] };
+        setSkuTransactions(txJson.items ?? []);
+      }
+      if (schedRes.ok) {
+        const schedJson = (await schedRes.json()) as { items?: ProductionScheduleItem[] };
+        setSkuSchedules(schedJson.items ?? []);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!focusedSku) {
+      setLiveStock(null);
+      setSkuTransactions([]);
+      setSkuSchedules([]);
+      return;
+    }
+    void loadSkuLiveDetails(focusedSku);
+  }, [focusedSku, inventoryRefreshSignal, loadSkuLiveDetails]);
+
+  // 載入該預扣單的歷次出貨／異動歷史（供客戶預扣與平板出貨站右側詳情顯示）
+  useEffect(() => {
+    const resId = selectedReservation?.id;
+    if (!resId) {
+      setReservationHistory([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/transactions?refId=${encodeURIComponent(resId)}&limit=20`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { items?: TransactionItem[] }) => {
+        if (!cancelled) setReservationHistory(j.items ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setReservationHistory([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedReservation?.id, inventoryRefreshSignal, reservationRefreshSignal]);
+
+  const toggleRightPanel = () => {
+    setRightPanelOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RIGHT_PANEL_KEY, String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const clearSelections = () => {
+    setSelectedItem(null);
+    setSelectedInvItem(null);
+    setSelectedReservation(null);
+    setSelectedSchedule(null);
+    setSelectedPickup(null);
+    setMobileSheetOpen(false);
+  };
+
+  const handleJumpToReservation = (resItem: ReservationItem, specSummary: string, unit: string) => {
+    setSelectedReservation({
+      ...resItem,
+      spec_summary: resItem.spec_summary || specSummary,
+      unit: resItem.unit || unit,
+    });
+    setActiveTab("reservations");
+    setRightPanelOpen(true);
+    setMobileSheetOpen(true);
+  };
+
+  const handleSelectCatalogItem = (item: CatalogItem) => {
+    if (selectedItem?.id === item.id) {
+      setSelectedItem(null);
+      setMobileSheetOpen(false);
+      return;
+    }
+    setSelectedItem(item);
+    setSupplierSavedTip("");
+    setMobileSheetOpen(true);
+  };
+
+  const handleSelectInventoryItem = (item: ActiveInventoryItem) => {
+    if (selectedInvItem?.sku === item.sku) {
+      setSelectedInvItem(null);
+      setMobileSheetOpen(false);
+      return;
+    }
+    setSelectedInvItem(item);
+    setMobileSheetOpen(true);
+  };
+
+  const handleSelectReservation = (item: ReservationItem) => {
+    if (selectedReservation?.id === item.id) {
+      setSelectedReservation(null);
+      setMobileSheetOpen(false);
+      return;
+    }
+    setSelectedReservation(item);
+    setMobileSheetOpen(true);
+  };
+
+  const handleSelectSchedule = (item: ProductionScheduleItem) => {
+    if (selectedSchedule?.id === item.id) {
+      setSelectedSchedule(null);
+      setMobileSheetOpen(false);
+      return;
+    }
+    setSelectedSchedule(item);
+    setMobileSheetOpen(true);
+  };
+
+  // 修改排程彈窗：產品編號防抖搜尋
+  useEffect(() => {
+    if (!editSchedOpen || editSchedSku || !editSchedSkuQuery.trim()) {
+      setEditSchedSkuResults([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/catalog?q=${encodeURIComponent(editSchedSkuQuery.trim())}&pageSize=20&stockableOnly=true&smartPrefix=true`,
+          { cache: "no-store" }
+        );
+        const json = (await res.json()) as { items?: CatalogItem[] };
+        setEditSchedSkuResults(json.items ?? []);
+      } catch {
+        setEditSchedSkuResults([]);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [editSchedOpen, editSchedSku, editSchedSkuQuery]);
+
+  const openEditScheduleModal = (s: ProductionScheduleItem) => {
+    setEditSchedCustomer(s.customer_name);
+    setEditSchedDate(s.ship_date);
+    setEditSchedFactory(s.factory_code);
+    setEditSchedDelivery(s.delivery_method || "公司送貨");
+    setEditSchedMoSuffix((s.shanghua_mo_no || "").replace(/^OO/i, ""));
+    setEditSchedSku(s.sku || "");
+    setEditSchedSpec(s.spec_summary || s.sku || "");
+    setEditSchedAttr(s.attribute || "");
+    setEditSchedUnit(s.unit || "支");
+    setEditSchedQty(Math.max(1, s.main_qty + s.part_qty));
+    setEditSchedSkuQuery("");
+    setEditSchedSkuResults([]);
+    setEditSchedNote(s.spec_note || "");
+    setEditSchedError("");
+    setEditSchedOpen(true);
+  };
+
+  const handleSaveEditSchedule = async () => {
+    if (!selectedSchedule) return;
+    setEditSchedError("");
+    setEditSchedSaving(true);
+    try {
+      const res = await fetch(`/api/schedules/${encodeURIComponent(selectedSchedule.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update",
+          customer_name: editSchedCustomer.trim(),
+          ship_date: editSchedDate,
+          factory_code: editSchedFactory,
+          delivery_method: editSchedDelivery,
+          shanghua_mo_no: editSchedMoSuffix.trim() ? `OO${editSchedMoSuffix.trim()}` : "",
+          sku: editSchedSku,
+          attribute: editSchedAttr,
+          qty: editSchedQty,
+          spec_note: editSchedNote.trim(),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem; error?: string };
+      if (!res.ok || !json.ok || !json.item) {
+        setEditSchedError(json.error || "修改失敗");
+        return;
+      }
+      setSelectedSchedule({
+        ...selectedSchedule,
+        ...json.item,
+        delivery_method: editSchedDelivery,
+        sku: editSchedSku,
+        spec_summary: editSchedSpec,
+        unit: editSchedUnit,
+      });
+      setEditSchedOpen(false);
+      setScheduleRefreshSignal((n) => n + 1);
+      setInventoryRefreshSignal((n) => n + 1);
+    } catch {
+      setEditSchedError("連線失敗");
+    } finally {
+      setEditSchedSaving(false);
+    }
+  };
+
+  const handleQuickSchedulePatch = async (
+    s: ProductionScheduleItem,
+    patch: Record<string, unknown>
+  ) => {
+    const res = await fetch(`/api/schedules/${encodeURIComponent(s.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
+    if (res.ok && json.ok && json.item) {
+      setSelectedSchedule({
+        ...s,
+        ...json.item,
+        ...(patch.delivery_method ? { delivery_method: patch.delivery_method as DeliveryMethod } : {}),
+      });
+      setScheduleRefreshSignal((n) => n + 1);
+    }
+  };
+
+  const handleVoidSchedule = (s: ProductionScheduleItem) => {
+    setNoticeState({
+      open: true,
+      mode: "prompt",
+      message: `作廢排程「${s.customer_name} · ${s.shanghua_mo_no || "待補單號"}」｜操作人：${CURRENT_USER_NAME}`,
+      placeholder: "輸入作廢原因",
+      requiredInput: false,
+      confirmText: "確定作廢",
+      cancelText: "取消",
+      danger: true,
+      onConfirm: async (reason) => {
+        closeNotice();
+        const res = await fetch(`/api/schedules/${encodeURIComponent(s.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "void",
+            voided_by: currentUserName,
+            void_reason: (reason || "").trim() || "手動取消",
+          }),
+        });
+        const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
+        if (res.ok && json.ok && json.item) {
+          setSelectedSchedule({ ...s, ...json.item });
+          setScheduleRefreshSignal((n) => n + 1);
+          setInventoryRefreshSignal((n) => n + 1);
+        }
+      },
+    });
+  };
+
+  const handleMainBlankClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (!selectedItem && !selectedInvItem && !selectedReservation && !selectedSchedule && !selectedPickup) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest("tr, button, input, select, textarea, a, label, [data-keep-selection]")
+    ) {
+      return;
+    }
+    clearSelections();
+  };
+
+  const openStockActionModal = (
+    sku = "",
+    spec = "",
+    action: "入庫" | "出貨" | "調撥" | "盤點" = "入庫"
+  ) => {
+    setStockModalSku(sku);
+    setStockModalSpec(spec);
+    setStockModalAction(action);
+    setStockModalOpen(true);
+  };
+
+  const handleStockChanged = (sku?: string) => {
+    setInventoryRefreshSignal((n) => n + 1);
+    setReservationRefreshSignal((n) => n + 1);
+    if (sku && sku === focusedSku) {
+      void loadSkuLiveDetails(sku);
+    }
+  };
+
+  const handleReverseTransaction = (tx: TransactionItem) => {
+    setNoticeState({
+      open: true,
+      mode: "prompt",
+      message: `沖銷紀錄（${tx.action} ${tx.delta_qty > 0 ? "+" : ""}${tx.delta_qty}）｜操作人：${currentUserName}`,
+      placeholder: "輸入沖銷原因（必填）",
+      requiredInput: true,
+      confirmText: "確定沖銷",
+      cancelText: "取消",
+      danger: true,
+      onConfirm: async (reason) => {
+        const trimmedReason = (reason || "").trim();
+        if (!trimmedReason) return;
+        closeNotice();
+        try {
+          const res = await fetch("/api/transactions", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              tx_id: tx.id,
+              operator_name: CURRENT_USER_NAME,
+              reason: trimmedReason,
+            }),
+          });
+          const json = (await res.json()) as { ok?: boolean; error?: string };
+          if (!res.ok || !json.ok) {
+            setNoticeState({
+              open: true,
+              mode: "alert",
+              message: json.error || "沖銷失敗",
+              confirmText: "知道了",
+              onConfirm: closeNotice,
+            });
+            return;
+          }
+          handleStockChanged(tx.sku);
+        } catch {
+          setNoticeState({
+            open: true,
+            mode: "alert",
+            message: "連線失敗，請稍後重試",
+            confirmText: "知道了",
+            onConfirm: closeNotice,
+          });
+        }
+      },
+    });
+  };
+
+  const handleSaveSafetyStock = async (sku: string) => {
+    const val = Math.max(0, parseInt(safetyDraft || "0", 10) || 0);
+    setSavingSafety(true);
+    try {
+      const siteForSafety: SiteCode = liveStock?.balances[0]?.site_code || "JS1";
+      const res = await fetch("/api/inventory", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku,
+          site_code: siteForSafety,
+          safety_stock: val,
+        }),
+      });
+      if (res.ok) {
+        handleStockChanged(sku);
+      }
+    } finally {
+      setSavingSafety(false);
+    }
+  };
+
+  const openEditReservationModal = (r: ReservationItem) => {
+    setEditResQty(r.original_qty);
+    setEditResDueDate(r.due_date);
+    setEditResSite(r.site_code);
+    setEditResMoSuffix((r.mo_no || "").replace(/^OO/i, ""));
+    setEditResSoSuffix((r.sales_order_no || "").replace(/^IS/i, ""));
+    setEditResNote(r.note || "");
+    setEditResError("");
+    setEditResOpen(true);
+  };
+
+  const handleSaveEditReservation = async () => {
+    if (!selectedReservation) return;
+    setEditResError("");
+    setEditResSaving(true);
+    try {
+      const res = await fetch(`/api/reservations/${encodeURIComponent(selectedReservation.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update",
+          original_qty: editResQty,
+          due_date: editResDueDate,
+          site_code: editResSite,
+          mo_no: editResMoSuffix.trim() ? `OO${editResMoSuffix.trim()}` : "",
+          sales_order_no: editResSoSuffix.trim() ? `IS${editResSoSuffix.trim()}` : "",
+          note: editResNote.trim(),
+          edited_by: currentUserName,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; item?: ReservationItem; error?: string };
+      if (!res.ok || !json.ok || !json.item) {
+        setEditResError(json.error || "修改失敗");
+        return;
+      }
+      setSelectedReservation({
+        ...selectedReservation,
+        ...json.item,
+      });
+      setEditResOpen(false);
+      setReservationRefreshSignal((n) => n + 1);
+      setInventoryRefreshSignal((n) => n + 1);
+    } catch {
+      setEditResError("連線失敗，請稍後重試");
+    } finally {
+      setEditResSaving(false);
+    }
+  };
+
+  const handleVoidReservation = (r: ReservationItem) => {
+    setNoticeState({
+      open: true,
+      mode: "prompt",
+      message: `確定要作廢「${r.customer_project} · ${r.sku}」預扣單嗎？紀錄將保留並加上刪除線。`,
+      placeholder: "輸入作廢原因",
+      confirmText: "確定作廢",
+      cancelText: "取消",
+      danger: true,
+      onConfirm: async (reason) => {
+        closeNotice();
+        try {
+          const res = await fetch(`/api/reservations/${encodeURIComponent(r.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "void",
+              voided_by: currentUserName,
+              void_reason: (reason || "").trim() || "手動取消",
+            }),
+          });
+          const json = (await res.json()) as { ok?: boolean; item?: ReservationItem; error?: string };
+          if (!res.ok || !json.ok || !json.item) {
+            setNoticeState({
+              open: true,
+              mode: "alert",
+              message: json.error || "作廢失敗",
+              confirmText: "知道了",
+              onConfirm: closeNotice,
+            });
+            return;
+          }
+          setSelectedReservation({
+            ...r,
+            ...json.item,
+          });
+          setReservationRefreshSignal((n) => n + 1);
+          setInventoryRefreshSignal((n) => n + 1);
+        } catch {
+          setNoticeState({
+            open: true,
+            mode: "alert",
+            message: "連線失敗，請稍後重試",
+            confirmText: "知道了",
+            onConfirm: closeNotice,
+          });
+        }
+      },
+    });
+  };
+
+  const openCommsModal = () => {
+    setAssignedAtText(getNowTimeDisplay());
+    setCommsDueDate("");
+    setCommsDuePeriod("不限");
+    setCommsDueTime("14:00");
+    setCommsDeptFilter("全部單位");
+    setCommsRecipients([]);
+    setCommsDraft("");
+    setCommsModalOpen(true);
+  };
+
+  const toggleRecipient = (name: string) => {
+    setCommsRecipients((prev) =>
+      prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]
+    );
+  };
+
+  const handleSupplierChange = async (nextSupplier: string) => {
+    if (!selectedItem || !canEditSupplier) return;
+    setSavingSupplier(true);
+    setSupplierSavedTip("");
+    try {
+      const res = await fetch(`/api/catalog/${encodeURIComponent(selectedItem.sku)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ default_supplier: nextSupplier || null }),
+      });
+      const json = (await res.json()) as { ok?: boolean; item?: CatalogItem; error?: string };
+      if (!res.ok || !json.item) {
+        setSupplierSavedTip(json.error || "更新失敗");
+        return;
+      }
+      setSelectedItem(json.item);
+      setCatalogRefreshSignal((n) => n + 1);
+      setSupplierSavedTip("已更新");
+      setTimeout(() => setSupplierSavedTip(""), 2000);
+    } catch {
+      setSupplierSavedTip("連線失敗");
+    } finally {
+      setSavingSupplier(false);
+    }
+  };
+
+  const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
+
+  const dynamicDepartments =
+    liveDepartments.length > 0
+      ? ["全部單位", ...liveDepartments.map((d) => d.name)]
+      : [...DEPARTMENTS];
+
+  const dynamicColleagues: ColleagueOption[] =
+    liveStaff.length > 0
+      ? liveStaff.map((s) => ({
+          id: s.id,
+          name: s.display_name,
+          department: s.department_name || "未分配",
+        }))
+      : DEMO_COLLEAGUES;
+
+  const filteredColleagues =
+    commsDeptFilter === "全部單位"
+      ? dynamicColleagues
+      : dynamicColleagues.filter((c) => c.department === commsDeptFilter);
+
+  const handleSubmitQuickComms = async () => {
+    if (!commsDraft.trim() || commsRecipients.length === 0) return;
+    setCommsSending(true);
+    try {
+      const refSku = selectedItem?.sku || selectedInvItem?.sku || null;
+      const refLabel = selectedItem
+        ? `${selectedItem.sku} · ${selectedItem.spec_summary}`
+        : selectedInvItem
+        ? `${selectedInvItem.sku} · ${selectedInvItem.spec_summary}`
+        : null;
+      const res = await fetch("/api/comms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "message",
+          sender_name: currentUserName,
+          recipient_names: commsRecipients,
+          content: commsDraft.trim(),
+          due_date: commsDueDate || null,
+          due_period: commsDuePeriod,
+          due_time: commsDuePeriod === "指定時間" ? commsDueTime : "",
+          ref_type: refSku ? "SKU" : null,
+          ref_id: refSku,
+          ref_label: refLabel,
+        }),
+      });
+      if (res.ok) {
+        setCommsModalOpen(false);
+        setCommsDraft("");
+        setCommsRecipients([]);
+        refreshSummaryCounts();
+        setCommsRefreshSignal((n) => n + 1);
+      }
+    } finally {
+      setCommsSending(false);
+    }
+  };
+
+  const handlePoAction = async (
+    po: PurchaseOrderItem,
+    action: "confirm" | "close" | "void",
+    reason?: string
+  ) => {
+    try {
+      const res = await fetch(`/api/purchase-orders/${encodeURIComponent(po.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          voided_by: currentUserName,
+          void_reason: reason,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; item?: PurchaseOrderItem; error?: string };
+      if (!res.ok || !json.ok || !json.item) {
+        setNoticeState({
+          open: true,
+          mode: "alert",
+          message: json.error || "操作失敗",
+          confirmText: "知道了",
+          onConfirm: closeNotice,
+        });
+        return;
+      }
+      setSelectedPo({ ...po, ...json.item });
+      setSupplierRefreshSignal((n) => n + 1);
+      setInventoryRefreshSignal((n) => n + 1);
+      setCalendarRefreshSignal((n) => n + 1);
+    } catch {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "連線失敗，請稍後重試",
+        confirmText: "知道了",
+        onConfirm: closeNotice,
+      });
+    }
+  };
+
+  const handleVoidPo = (po: PurchaseOrderItem) => {
+    setNoticeState({
+      open: true,
+      mode: "prompt",
+      message: `確定要作廢協力廠訂單「${po.po_no} · ${po.supplier_name}」嗎？紀錄將保留並加上刪除線。`,
+      placeholder: "輸入作廢原因（必填）",
+      confirmText: "確定作廢",
+      cancelText: "取消",
+      danger: true,
+      requiredInput: true,
+      onConfirm: async (reason) => {
+        closeNotice();
+        await handlePoAction(po, "void", (reason || "").trim());
+      },
+    });
+  };
+
+  const isCommsDirty =
+    commsDraft.trim().length > 0 || commsRecipients.length > 0 || commsDueDate !== "";
+
+  const renderReservationInfoPanel = (r: ReservationItem, isKioskContext = false) => {
+    const shippedTotal = Math.max(0, r.original_qty - r.remaining_qty);
+    return (
+    <div className="space-y-3.5 text-xs">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className={`text-sm font-bold text-[var(--foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
+              {r.customer_project}
+            </p>
+            <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
+              {r.spec_summary || r.sku}
+            </p>
+            <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
+              {r.sku}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedReservation(null);
+              setMobileSheetOpen(false);
+            }}
+            aria-label="取消選取"
+            className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
+          <div>
+            <dt className="text-[var(--muted-foreground)]">出貨廠區</dt>
+            <dd className="font-semibold text-[var(--foreground)]">{SITE_LABELS[r.site_code]}</dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">預定出貨日</dt>
+            <dd className="font-mono font-semibold text-[var(--foreground)]">{r.due_date}</dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">原訂 / 已出 / 剩餘</dt>
+            <dd className="font-mono font-bold text-[var(--foreground)]">
+              {r.original_qty} / {shippedTotal} / {r.remaining_qty}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">製造單號</dt>
+            <dd className="font-mono font-medium text-[var(--foreground)]">
+              {r.mo_no || "-"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">銷貨單號</dt>
+            <dd className="font-mono font-medium text-[var(--foreground)]">
+              {r.sales_order_no || "-"}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[var(--muted-foreground)]">建單人 / 備註</dt>
+            <dd className="text-[var(--foreground)]">
+              {r.created_by}
+              {r.note ? ` · ${r.note}` : ""}
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      {/* 出貨異動歷史（原訂量與歷次分批／追加紀錄） */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-semibold text-[var(--foreground)]">出貨異動歷史</span>
+          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+            {reservationHistory.length} 筆
+          </span>
+        </div>
+        {reservationHistory.length === 0 ? (
+          <div className="text-[11px] text-[var(--muted-foreground)]">尚無出貨異動紀錄</div>
+        ) : (
+          <div className="space-y-1.5">
+            {reservationHistory.map((tx) => (
+              <div
+                key={tx.id}
+                className="flex items-start justify-between gap-2 border-t border-[var(--border)] pt-1.5 first:border-0 first:pt-0 text-[11px]"
+              >
+                <div className={`min-w-0 ${tx.is_reversed ? "doc-voided" : ""}`}>
+                  <div className="font-medium text-[var(--foreground)]">
+                    {SITE_LABELS[tx.site_code]} · {tx.action}{" "}
+                    <span
+                      className={`font-mono font-bold ${
+                        tx.delta_qty > 0 ? "text-[var(--success)]" : "text-[var(--error)]"
+                      }`}
+                    >
+                      {tx.delta_qty > 0 ? `+${tx.delta_qty}` : tx.delta_qty}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[var(--muted-foreground)]">
+                    {formatDateTimeShort(tx.created_at)} · {tx.operator_name}
+                  </div>
+                  {tx.note && (
+                    <div className="text-[10px] text-[var(--secondary-foreground)] break-words">
+                      {tx.note}
+                    </div>
+                  )}
+                </div>
+                {!tx.is_reversed && tx.action !== "沖銷" && (
+                  <button
+                    type="button"
+                    onClick={() => handleReverseTransaction(tx)}
+                    className="shrink-0 inline-flex items-center gap-0.5 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" />
+                    沖銷
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 當前庫存量與生管製作進度（不足時警告色提醒） */}
+      {liveStock && !r.is_voided && (() => {
+        const siteQty =
+          r.site_code === "JS1"
+            ? liveStock.js1_qty
+            : r.site_code === "JSH"
+            ? liveStock.jsh_qty
+            : liveStock.w3_qty;
+        const isShort = r.remaining_qty > siteQty;
+        return (
+          <div
+            className={`rounded-xl border p-3.5 space-y-2 ${
+              isShort
+                ? "border-[var(--error)] bg-red-50/70"
+                : "border-[var(--border)] bg-[var(--card)]"
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--foreground)]">現有庫存</span>
+              {isShort ? (
+                <span className="font-bold text-[var(--error)]">
+                  {SITE_LABELS[r.site_code]} 庫存不足（缺 {r.remaining_qty - siteQty}）
+                </span>
+              ) : (
+                <span className="font-semibold text-[var(--success)]">庫存充足</span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+              <div className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] py-1">
+                JS1{" "}
+                <strong className={liveStock.js1_qty < 0 ? "text-[var(--error)]" : ""}>
+                  {liveStock.js1_qty}
+                </strong>
+              </div>
+              <div className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] py-1">
+                JSH{" "}
+                <strong className={liveStock.jsh_qty < 0 ? "text-[var(--error)]" : ""}>
+                  {liveStock.jsh_qty}
+                </strong>
+              </div>
+              <div className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] py-1">
+                倉庫{" "}
+                <strong className={liveStock.w3_qty < 0 ? "text-[var(--error)]" : ""}>
+                  {liveStock.w3_qty}
+                </strong>
+              </div>
+            </div>
+            <div className="border-t border-[var(--border)] pt-2 space-y-1">
+              <div className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                生管製作進度
+              </div>
+              {skuSchedules.length === 0 ? (
+                <div className="text-[11px] text-[var(--muted-foreground)]">目前無進行中排程</div>
+              ) : (
+                skuSchedules.map((sc) => (
+                  <div
+                    key={sc.id}
+                    className="flex items-center justify-between gap-2 text-[11px] text-[var(--foreground)]"
+                  >
+                    <span className="truncate">
+                      {sc.factory_code} {sc.ship_date} · {sc.status}
+                    </span>
+                    <span className="font-mono font-bold shrink-0">
+                      {sc.main_qty + sc.part_qty}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 若已作廢：顯示作廢資訊與作廢人 */}
+      {r.is_voided ? (
+        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
+            <Ban className="h-3.5 w-3.5" />
+            此單已作廢
+          </div>
+          <div className="text-[var(--foreground)]">作廢人：{r.voided_by || "-"}</div>
+          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+            作廢時間：{formatDateTimeShort(r.voided_at)}
+          </div>
+          <div className="text-[var(--foreground)]">原因：{r.void_reason || "-"}</div>
+        </div>
+      ) : !isKioskContext ? (
+        <div className="space-y-2">
+          {r.remaining_qty > 0 && (
+            <button
+              type="button"
+              onClick={() => openStockActionModal(r.sku, r.spec_summary || "", "出貨")}
+              className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2.5 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              出貨扣除
+            </button>
+          )}
+          {r.remaining_qty > 0 && (
+            <button
+              type="button"
+              onClick={() => openEditReservationModal(r)}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
+            >
+              <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
+              修改預扣單
+            </button>
+          )}
+          {canVoidDocs && (
+            <button
+              type="button"
+              onClick={() => handleVoidReservation(r)}
+              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              作廢此單
+            </button>
+          )}
+        </div>
+      ) : null}
+    </div>
+    );
+  };
+
+  const renderSkuInfoPanel = (
+    sku: string,
+    specSummary: string,
+    unit: string,
+    catalogObj: CatalogItem | null,
+    invObj: ActiveInventoryItem | null
+  ) => {
+    const supplierNames = Array.from(
+      new Set([
+        ...suppliers.map((s) => s.name),
+        ...(catalogObj?.default_supplier ? [catalogObj.default_supplier] : []),
+      ])
+    );
+
+    return (
+      <div className="space-y-3.5 text-xs">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="font-mono text-base font-bold text-[var(--foreground)]">{sku}</p>
+              <p className="mt-0.5 text-[var(--secondary-foreground)]">{specSummary}</p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[11px]">
+                {unit}
+              </span>
+              <button
+                type="button"
+                onClick={clearSelections}
+                aria-label="取消選取"
+                className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {catalogObj && (
+            <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
+              <div>
+                <dt className="text-[var(--muted-foreground)]">性質 / 屬性</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.nature} {catalogObj.attribute && `/ ${catalogObj.attribute}`}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">材質</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.material || "-"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">寬度 / 高度</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {[catalogObj.w1_label, catalogObj.w2_label, catalogObj.w3_label]
+                    .filter(Boolean)
+                    .join("×") || "-"}{" "}
+                  {catalogObj.h_label && `/ ${catalogObj.h_label}`}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">厚度 / 表面</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.body_thickness || "-"} / {catalogObj.surface_treatment}
+                </dd>
+              </div>
+
+              <div className="col-span-2 pt-1">
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="supplier-select" className="text-[var(--muted-foreground)]">
+                    協力廠
+                  </label>
+                  {supplierSavedTip && (
+                    <span className="text-[11px] font-medium text-[var(--success)]">
+                      {supplierSavedTip}
+                    </span>
+                  )}
+                </div>
+                {canEditSupplier ? (
+                  <select
+                    id="supplier-select"
+                    disabled={savingSupplier}
+                    value={catalogObj.default_supplier || ""}
+                    onChange={(e) => void handleSupplierChange(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] disabled:opacity-50"
+                  >
+                    <option value="">-</option>
+                    {supplierNames.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="font-medium text-[var(--foreground)]">
+                    {catalogObj.default_supplier || "-"}
+                  </div>
+                )}
+              </div>
+            </dl>
+          )}
+        </div>
+
+        {/* 廠房庫存卡片（即時連動 Supabase） */}
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[var(--foreground)]">廠房庫存</span>
+            {liveStock && (
+              <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                預扣 {liveStock.reserved_qty} · 可用{" "}
+                <strong
+                  className={
+                    liveStock.available_qty < 0
+                      ? "text-[var(--error)]"
+                      : "text-[var(--foreground)]"
+                  }
+                >
+                  {liveStock.available_qty}
+                </strong>
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {(() => {
+              const j1 = liveStock ? liveStock.js1_qty : invObj ? invObj.js1_qty : null;
+              const jh = liveStock ? liveStock.jsh_qty : invObj ? invObj.jsh_qty : null;
+              const w3 = liveStock ? liveStock.w3_qty : invObj ? invObj.w3_qty : null;
+              return (
+                <>
+                  <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-2">
+                    <div className="text-[11px] font-medium text-[var(--site-js1-text)]">JS1</div>
+                    <div
+                      className={`mt-0.5 font-mono text-base font-bold ${
+                        j1 !== null && j1 < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                      }`}
+                    >
+                      {j1 !== null ? j1 : "—"}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] p-2">
+                    <div className="text-[11px] font-medium text-[var(--site-jsh-text)]">JSH</div>
+                    <div
+                      className={`mt-0.5 font-mono text-base font-bold ${
+                        jh !== null && jh < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                      }`}
+                    >
+                      {jh !== null ? jh : "—"}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-2">
+                    <div className="text-[11px] font-medium text-[var(--site-w3-text)]">倉庫</div>
+                    <div
+                      className={`mt-0.5 font-mono text-base font-bold ${
+                        w3 !== null && w3 < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                      }`}
+                    >
+                      {w3 !== null ? w3 : "—"}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
+          {/* 儲位/狀態/色號明細 */}
+          {liveStock && liveStock.balances.length > 0 && (
+            <div className="space-y-1 border-t border-[var(--border)] pt-2">
+              {liveStock.balances.map((b) => (
+                <div
+                  key={b.id}
+                  className="flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)]"
+                >
+                  <span className="truncate">
+                    {SITE_LABELS[b.site_code]} · {b.stock_condition}
+                    {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
+                    {b.storage_location ? ` (${b.storage_location})` : ""}
+                  </span>
+                  <span className="font-mono font-bold text-[var(--foreground)]">
+                    {b.on_hand_qty}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 安全庫存快速設定 */}
+          <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+            <span className="text-[11px] text-[var(--muted-foreground)]">安全庫存</span>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={safetyDraft}
+                onFocus={(e) => e.currentTarget.select()}
+                onClick={(e) => e.currentTarget.select()}
+                onChange={(e) => setSafetyDraft(e.target.value.replace(/[^0-9]/g, ""))}
+                className="w-16 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-right font-mono text-xs"
+              />
+              <button
+                type="button"
+                disabled={savingSafety}
+                onClick={() => void handleSaveSafetyStock(sku)}
+                className="rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--sidebar)] disabled:opacity-40"
+              >
+                儲存
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openStockActionModal(sku, specSummary, "入庫")}
+            className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5" />
+            入庫 / 出貨 / 調撥 / 盤點
+          </button>
+        </div>
+
+        {/* 進行中客戶預扣清單（點擊直接跳轉至客戶預扣頁並顯示詳情） */}
+        {liveStock && liveStock.reservations && liveStock.reservations.length > 0 && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--foreground)]">進行中預扣</span>
+              <span className="font-mono text-[11px] font-bold text-[var(--warning)]">
+                共 {liveStock.reserved_qty}
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {liveStock.reservations.map((resItem) => (
+                <button
+                  key={resItem.id}
+                  type="button"
+                  onClick={() => handleJumpToReservation(resItem, specSummary, unit)}
+                  className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-left hover:border-[var(--primary)] hover:bg-[var(--secondary)] transition-colors"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--foreground)] truncate">
+                      {resItem.customer_project}
+                      {resItem.mo_no ? ` · ${resItem.mo_no}` : ""}
+                    </div>
+                    <div className="text-[10px] text-[var(--muted-foreground)]">
+                      出貨廠區：{SITE_LABELS[resItem.site_code]} · {resItem.due_date}
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[var(--warning)]">
+                    <span>剩 {resItem.remaining_qty}</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 生管排程製作進度（點擊展開唯讀預覽浮動視窗，內含前往生管排程修改鈕） */}
+        {skuSchedules.length > 0 && (
+          <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3.5 space-y-1.5">
+            <div className="font-semibold text-[var(--site-js1-text)]">生管製作中</div>
+            {skuSchedules.map((sc) => (
+              <button
+                key={sc.id}
+                type="button"
+                onClick={() => setPreviewSchedule(sc)}
+                className="w-full flex items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--card)]/70 px-2.5 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--card)] transition-colors"
+              >
+                <span className="truncate">
+                  {sc.factory_code} {sc.ship_date} · {sc.customer_name} · {sc.status}
+                </span>
+                <span className="inline-flex items-center gap-0.5 font-mono font-bold shrink-0">
+                  {sc.main_qty + sc.part_qty}
+                  <ChevronRight className="h-3 w-3 text-[var(--muted-foreground)]" />
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* 協力廠排單明細 */}
+        {liveStock && liveStock.pending_pos && liveStock.pending_pos.length > 0 && (
+          <div className="rounded-xl border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-3.5 space-y-1.5">
+            <div className="font-semibold text-[var(--site-w3-text)]">協力廠排單</div>
+            {liveStock.pending_pos.map((po) => (
+              <div
+                key={po.id}
+                className="flex items-center justify-between gap-2 text-[11px] text-[var(--foreground)]"
+              >
+                <span className="truncate">
+                  {po.supplier_name} · {po.po_no}（{po.due_date}）
+                </span>
+                <span className="font-mono font-bold shrink-0">
+                  +{Math.max(0, po.ordered_qty - po.received_qty)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 近期異動流水帳（支援一鍵沖銷） */}
+        {skuTransactions.length > 0 && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+            <div className="font-semibold text-[var(--foreground)]">近期異動</div>
+            <div className="space-y-1.5">
+              {skuTransactions.map((tx) => (
+                <div
+                  key={tx.id}
+                  className="flex items-start justify-between gap-2 border-t border-[var(--border)] pt-1.5 first:border-0 first:pt-0 text-[11px]"
+                >
+                  <div className={`min-w-0 ${tx.is_reversed ? "doc-voided" : ""}`}>
+                    <div className="font-medium text-[var(--foreground)]">
+                      {SITE_LABELS[tx.site_code]} · {tx.action}{" "}
+                      <span
+                        className={`font-mono font-bold ${
+                          tx.delta_qty > 0 ? "text-[var(--success)]" : "text-[var(--error)]"
+                        }`}
+                      >
+                        {tx.delta_qty > 0 ? `+${tx.delta_qty}` : tx.delta_qty}
+                      </span>
+                    </div>
+                    <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                      {formatDateTimeShort(tx.created_at)} · {tx.operator_name}
+                      {tx.note ? ` · ${tx.note}` : ""}
+                    </div>
+                  </div>
+                  {!tx.is_reversed && tx.action !== "沖銷" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReverseTransaction(tx)}
+                      title="沖銷此筆異動"
+                      className="shrink-0 inline-flex items-center gap-0.5 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      沖銷
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={openCommsModal}
+          className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] transition-colors flex items-center justify-center gap-1.5"
+        >
+          <MessageSquare className="h-3.5 w-3.5 text-[var(--primary)]" />
+          @同事通聯
+        </button>
+      </div>
+    );
+  };
+
+  const renderScheduleInfoPanel = (s: ProductionScheduleItem) => (
+    <div className="space-y-3.5 text-xs">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className={`text-sm font-bold text-[var(--foreground)] ${s.is_voided ? "doc-voided" : ""}`}>
+              {s.customer_name}
+            </p>
+            <p className={`mt-0.5 font-mono text-xs font-semibold ${s.is_voided ? "doc-voided" : ""}`}>
+              {s.shanghua_mo_no || "待補單號"}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSchedule(null);
+              setMobileSheetOpen(false);
+            }}
+            aria-label="取消選取"
+            className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
+          <div>
+            <dt className="text-[var(--muted-foreground)]">生產廠區</dt>
+            <dd className="font-bold text-[var(--foreground)]">{s.factory_code}</dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">預定出貨日</dt>
+            <dd className="font-mono font-semibold text-[var(--foreground)]">
+              {s.ship_date}
+              {s.original_ship_date && (
+                <div className="text-[10px] text-[var(--error)]">原 {s.original_ship_date}</div>
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">主體 / 另件</dt>
+            <dd className="font-mono font-bold text-[var(--foreground)]">
+              {s.main_qty} / {s.part_qty}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">實產回報</dt>
+            <dd className="font-mono text-[var(--foreground)]">
+              {s.produced_main_qty} / {s.produced_part_qty}
+            </dd>
+          </div>
+          {s.sku && (
+            <div className="col-span-2">
+              <dt className="text-[var(--muted-foreground)]">綁定產編</dt>
+              <dd className="font-mono font-semibold text-[var(--foreground)]">{s.sku}</dd>
+            </div>
+          )}
+          <div className="col-span-2">
+            <dt className="text-[var(--muted-foreground)]">規格備註</dt>
+            <dd className="text-[var(--foreground)]">{s.spec_note || "-"}</dd>
+          </div>
+          {s.confirmed_by && (
+            <div className="col-span-2">
+              <dt className="text-[var(--muted-foreground)]">組長接單確認</dt>
+              <dd className="text-[var(--success)] font-medium">
+                {s.confirmed_by} · {formatDateTimeShort(s.confirmed_at)}
+              </dd>
+            </div>
+          )}
+        </dl>
+
+        {/* 快速切換：配送方式（公司送貨 ↔ 客戶自取）與進度狀態 */}
+        {!s.is_voided && (
+          <div className="space-y-2.5 border-t border-[var(--border)] pt-2.5">
+            <div className="space-y-1">
+              <span className="text-[var(--muted-foreground)]">配送方式</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() =>
+                      void handleQuickSchedulePatch(s, { action: "update", delivery_method: m })
+                    }
+                    className={`rounded-lg border py-1.5 text-xs font-bold transition-colors ${
+                      s.delivery_method === m
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[var(--muted-foreground)]">進度狀態</label>
+              <select
+                value={s.status}
+                onChange={(e) =>
+                  void handleQuickSchedulePatch(s, {
+                    action: "report",
+                    status: e.target.value as ScheduleStatus,
+                  })
+                }
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-semibold"
+              >
+                {SCHEDULE_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 異常紀錄卡片 */}
+      {s.has_issue && !s.is_voided && (
+        <div className="rounded-xl border border-[var(--error)] bg-red-50/80 p-3.5 space-y-2">
+          <div className="font-bold text-[var(--error)]">現場異常回報</div>
+          <div className="text-[var(--foreground)]">{s.issue_note || "未填寫說明"}</div>
+          <button
+            type="button"
+            onClick={() =>
+              void handleQuickSchedulePatch(s, {
+                action: "report",
+                has_issue: false,
+                issue_note: "",
+              })
+            }
+            className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
+          >
+            解除異常標記
+          </button>
+        </div>
+      )}
+
+      {/* 作廢紀錄或操作鈕 */}
+      {s.is_voided ? (
+        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
+            <Ban className="h-3.5 w-3.5" />
+            此單已作廢
+          </div>
+          <div className="text-[var(--foreground)]">作廢人：{s.voided_by || "-"}</div>
+          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+            作廢時間：{formatDateTimeShort(s.voided_at)}
+          </div>
+          <div className="text-[var(--foreground)]">原因：{s.void_reason || "-"}</div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={() => openEditScheduleModal(s)}
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
+          >
+            <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
+            修改 / 改期
+          </button>
+          {canVoidDocs && (
+            <button
+              type="button"
+              onClick={() => handleVoidSchedule(s)}
+              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              作廢此單
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderPoInfoPanel = (po: PurchaseOrderItem) => (
+    <div className="space-y-3.5 text-xs">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className={`font-mono text-sm font-bold text-[var(--foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
+              {po.po_no}
+            </p>
+            <p className={`mt-0.5 text-xs font-semibold text-[var(--foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
+              {po.spec_summary || po.sku}
+            </p>
+            <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
+              {po.sku}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedPo(null);
+              setMobileSheetOpen(false);
+            }}
+            aria-label="取消選取"
+            className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
+          <div>
+            <dt className="text-[var(--muted-foreground)]">協力廠</dt>
+            <dd className="font-bold text-[var(--foreground)]">{po.supplier_name}</dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">預計交期</dt>
+            <dd className="font-mono font-semibold text-[var(--foreground)]">{po.due_date}</dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">已收 / 訂購</dt>
+            <dd className="font-mono font-bold text-[var(--foreground)]">
+              {po.received_qty} / {po.ordered_qty} {po.unit || "支"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[var(--muted-foreground)]">下訂類型</dt>
+            <dd className={`font-bold ${po.order_type === "急件下訂" ? "text-[var(--error)]" : "text-[var(--foreground)]"}`}>
+              {po.order_type}
+            </dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[var(--muted-foreground)]">給協力廠備註</dt>
+            <dd className="text-[var(--foreground)]">{po.supplier_note || "-"}</dd>
+          </div>
+          <div className="col-span-2">
+            <dt className="text-[var(--muted-foreground)]">內部備註</dt>
+            <dd className="text-[var(--foreground)]">{po.internal_note || "-"}</dd>
+          </div>
+        </dl>
+      </div>
+
+      {po.is_voided ? (
+        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
+            <Ban className="h-3.5 w-3.5" />
+            此單已作廢
+          </div>
+          <div className="text-[var(--foreground)]">作廢人：{po.voided_by || "-"}</div>
+          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+            作廢時間：{formatDateTimeShort(po.voided_at)}
+          </div>
+          <div className="text-[var(--foreground)]">原因：{po.void_reason || "-"}</div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {!po.is_confirmed && !po.is_closed && (
+            <button
+              type="button"
+              onClick={() => void handlePoAction(po, "confirm")}
+              className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              標記協力廠已接單
+            </button>
+          )}
+          {!po.is_closed && (
+            <button
+              type="button"
+              onClick={() => openStockActionModal(po.sku, po.spec_summary || po.sku, "入庫")}
+              className="w-full rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-js1-text)]"
+            >
+              分批 / 全數收貨入庫
+            </button>
+          )}
+          {!po.is_closed && (
+            <button
+              type="button"
+              onClick={() => void handlePoAction(po, "close")}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--secondary)]"
+            >
+              手動結案
+            </button>
+          )}
+          {canVoidDocs && (
+            <button
+              type="button"
+              onClick={() => handleVoidPo(po)}
+              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+            >
+              <Ban className="h-3.5 w-3.5" />
+              作廢此單
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderInfoPanelContent = () => {
+    if (activeTab === "suppliers" && selectedPo) {
+      return renderPoInfoPanel(selectedPo);
+    }
+    if (activeTab === "schedules" && selectedSchedule) {
+      return renderScheduleInfoPanel(selectedSchedule);
+    }
+    if (activeTab === "reservations" && selectedReservation) {
+      return renderReservationInfoPanel(selectedReservation, false);
+    }
+    if (activeTab === "kiosk" && selectedReservation) {
+      return renderReservationInfoPanel(selectedReservation, true);
+    }
+    if (activeTab === "kiosk" && selectedPickup) {
+      return (
+        <div className="space-y-3.5 text-xs">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-[var(--foreground)]">
+                  {selectedPickup.customer_name}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)]">
+                  {selectedPickup.shanghua_mo_no || "待補單號"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedPickup(null);
+                  setMobileSheetOpen(false);
+                }}
+                aria-label="取消選取"
+                className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <dl className="grid grid-cols-2 gap-2 border-t border-[var(--border)] pt-2">
+              <div>
+                <dt className="text-[var(--muted-foreground)]">出貨廠區</dt>
+                <dd className="font-semibold">{selectedPickup.factory_code}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">預排交期</dt>
+                <dd className="font-mono font-semibold">{selectedPickup.ship_date}</dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">訂購數量</dt>
+                <dd className="font-mono font-bold">
+                  {selectedPickup.main_qty + selectedPickup.part_qty} {selectedPickup.unit || "支"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">製造進度</dt>
+                <dd className="font-semibold">{selectedPickup.status}</dd>
+              </div>
+              <div className="col-span-2">
+                <dt className="text-[var(--muted-foreground)]">完成時間</dt>
+                <dd className="font-mono font-medium">
+                  {selectedPickup.status === "已完成"
+                    ? formatDateTimeShort(selectedPickup.updated_at || selectedPickup.created_at || null)
+                    : "-"}
+                </dd>
+              </div>
+              <div className="col-span-2">
+                <dt className="text-[var(--muted-foreground)]">規格備註</dt>
+                <dd>{selectedPickup.spec_note || "-"}</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+      );
+    }
+    if (activeTab === "catalog" && selectedItem) {
+      return renderSkuInfoPanel(
+        selectedItem.sku,
+        selectedItem.spec_summary,
+        selectedItem.unit,
+        selectedItem,
+        null
+      );
+    }
+    if (activeTab === "inventory" && selectedInvItem) {
+      return renderSkuInfoPanel(
+        selectedInvItem.sku,
+        selectedInvItem.spec_summary,
+        selectedInvItem.unit,
+        null,
+        selectedInvItem
+      );
+    }
+
+    return (
+      <div className="space-y-3 text-xs text-[var(--muted-foreground)]">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4">
+          點選左側清單項目即可檢視詳情。
+        </div>
+      </div>
+    );
+  };
+
+  const showRightPanel = rightPanelOpen;
+  const hasMobileSelection = Boolean(
+    (activeTab === "catalog" && selectedItem) ||
+      (activeTab === "inventory" && selectedInvItem) ||
+      (activeTab === "schedules" && selectedSchedule) ||
+      ((activeTab === "reservations" || activeTab === "kiosk") &&
+        (selectedReservation || selectedPickup))
+  );
+
+  const currentAccountHasPassword =
+    sessionUser?.kind === "supplier"
+      ? Boolean(supplierLoginOptions.find((s) => s.id === sessionUser.id)?.has_password)
+      : Boolean(staffLoginOptions.find((s) => s.id === sessionUser?.id)?.has_password);
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[var(--background)] text-xs text-[var(--muted-foreground)]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        載入系統中...
+      </div>
+    );
+  }
+
+  if (!sessionUser) {
+    return (
+      <LoginScreen
+        staffOptions={staffLoginOptions}
+        supplierOptions={supplierLoginOptions}
+        onLoggedIn={(user) => {
+          setSessionUser(user);
+          void refreshAuthSession();
+        }}
+      />
+    );
+  }
+
+  // 協力廠真實登入 → 強制鎖定全頁隔離協力廠視角
+  if (sessionUser.kind === "supplier") {
+    return (
+      <>
+        <SupplierPortalShell
+          supplierName={sessionUser.supplier_name || sessionUser.display_name}
+          suppliers={[]}
+          todayText={todayText}
+          isOnline={isOnline}
+          isAdminPreview={false}
+          onChangeSupplier={() => {}}
+          onExitPreview={() => {}}
+          onOrderConfirmed={() => {}}
+          onOpenPassword={() => setPasswordModalOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+        <PasswordModal
+          open={passwordModalOpen}
+          displayName={sessionUser.display_name}
+          hasPassword={currentAccountHasPassword}
+          onClose={() => setPasswordModalOpen(false)}
+          onPasswordUpdated={() => void refreshAuthSession()}
+          onLogout={() => void handleLogout()}
+        />
+      </>
+    );
+  }
+
+  if (isAdminAccount && supplierPortalName) {
+    return (
+      <SupplierPortalShell
+        supplierName={supplierPortalName}
+        suppliers={suppliers.map((s) => ({ ...s, is_active: true }))}
+        todayText={todayText}
+        isOnline={isOnline}
+        isAdminPreview
+        onChangeSupplier={(next) => setSupplierPortalName(next)}
+        onExitPreview={() => setSupplierPortalName(null)}
+        onOrderConfirmed={() => {
+          setSupplierRefreshSignal((n) => n + 1);
+          setCalendarRefreshSignal((n) => n + 1);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-[var(--background)] text-[var(--foreground)]">
+      {/* 電腦端左欄（固定高度 sticky，確保權限管理始終固定於左下角） */}
+      <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:w-56 lg:w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)]">
+        <div className="border-b border-[var(--border)] px-3.5 py-3 space-y-2">
+          <div className="flex items-center justify-between gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPasswordModalOpen(true)}
+              title="修改個人密碼或登出"
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
+            >
+              <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+              <span className="truncate">{currentUserName}</span>
+            </button>
+            <span
+              className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+                isOnline
+                  ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                  : "border-[var(--error)] bg-red-50 text-[var(--error)]"
+              }`}
+            >
+              {isOnline ? <Wifi className="h-2.5 w-2.5" /> : <WifiOff className="h-2.5 w-2.5" />}
+              <span>{isOnline ? "已連線" : "離線"}</span>
+            </span>
+          </div>
+          <div className="text-[11px] font-mono text-[var(--muted-foreground)]">
+            {todayText || "—"}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCommsInitialTab("messages");
+                setActiveTab("comms");
+              }}
+              className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] hover:bg-[var(--secondary)]"
+            >
+              <span className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
+                <MessageSquare className="h-3 w-3 text-[var(--primary)]" />
+                通聯
+              </span>
+              <strong className="text-[var(--foreground)]">{pendingComms}</strong>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCommsInitialTab("memos");
+                setActiveTab("comms");
+              }}
+              className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] hover:bg-[var(--secondary)]"
+            >
+              <span className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
+                <StickyNote className="h-3 w-3 text-[var(--warning)]" />
+                備忘
+              </span>
+              <strong className="text-[var(--foreground)]">{pendingMemos}</strong>
+            </button>
+          </div>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scrollbar-thin">
+          {NAV_ITEMS.filter((i) => i.id !== "admin").map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  setMobileSheetOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                  isActive
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.stageTag && (
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {item.stageTag}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* 權限管理固定置於左側最下方（僅管理者可見） */}
+        {isAdminAccount && (() => {
+          const adminNav = NAV_ITEMS.find((i) => i.id === "admin");
+          if (!adminNav) return null;
+          const Icon = adminNav.icon;
+          const isActive = activeTab === "admin";
+          return (
+            <div className="border-t border-[var(--border)] p-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("admin");
+                  setMobileSheetOpen(false);
+                }}
+                className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                  isActive
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 truncate">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{adminNav.label}</span>
+                </span>
+                {adminNav.stageTag && (
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
+                      isActive
+                        ? "bg-white/20 text-white"
+                        : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {adminNav.stageTag}
+                  </span>
+                )}
+              </button>
+            </div>
+          );
+        })()}
+      </aside>
+
+      {/* 中間主區域 */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3.5 md:px-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <h1 className="truncate text-sm font-bold text-[var(--foreground)]">
+              {activeNav.label}
+            </h1>
+            <div className="hidden sm:inline-flex items-center gap-1 text-[10px]">
+              <span className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-js1-text)]">
+                JS1
+              </span>
+              <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-jsh-text)]">
+                JSH
+              </span>
+              <span className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-w3-text)]">
+                倉庫
+              </span>
+            </div>
+            <span className="md:hidden text-[11px] font-mono text-[var(--muted-foreground)]">
+              {todayText.slice(5)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab("comms")}
+              className="md:hidden inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-[11px] text-[var(--foreground)]"
+            >
+              <MessageSquare className="h-3 w-3 text-[var(--primary)]" />
+              {pendingComms + pendingMemos}
+            </button>
+
+            <span
+              className={`md:hidden inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                isOnline
+                  ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                  : "border-[var(--error)] bg-red-50 text-[var(--error)]"
+              }`}
+            >
+              {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              <span className="hidden sm:inline">{isOnline ? "已連線" : "離線"}</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={toggleRightPanel}
+              className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--sidebar)]"
+            >
+              {rightPanelOpen ? (
+                <>
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                  收合資訊欄
+                </>
+              ) : (
+                <>
+                  <PanelRightOpen className="h-3.5 w-3.5" />
+                  展開資訊欄
+                </>
+              )}
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 flex min-h-0">
+          <main
+            onClick={handleMainBlankClick}
+            className="flex-1 min-w-0 overflow-y-auto p-3 pb-20 md:p-4 md:pb-6 scrollbar-thin"
+          >
+            {activeTab === "catalog" ? (
+              <CatalogLookupPanel
+                selectedItem={selectedItem}
+                onSelectItem={handleSelectCatalogItem}
+                refreshSignal={catalogRefreshSignal}
+              />
+            ) : activeTab === "inventory" ? (
+              <InventoryPanel
+                selectedSku={selectedInvItem?.sku ?? null}
+                onSelectInventoryItem={handleSelectInventoryItem}
+                onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}
+                refreshSignal={inventoryRefreshSignal}
+              />
+            ) : activeTab === "schedules" ? (
+              <SchedulesPanel
+                selectedScheduleId={selectedSchedule?.id ?? null}
+                focusDate={scheduleFocusDate}
+                defaultFactoryScope={sessionUser.factory_scope}
+                defaultLineScope={sessionUser.line_scope}
+                onSelectSchedule={handleSelectSchedule}
+                isOnline={isOnline}
+                operatorName={currentUserName}
+                refreshSignal={scheduleRefreshSignal}
+                onChanged={() => {
+                  setInventoryRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "reservations" ? (
+              <ReservationsPanel
+                selectedReservationId={selectedReservation?.id ?? null}
+                onSelectReservation={handleSelectReservation}
+                isOnline={isOnline}
+                operatorName={currentUserName}
+                refreshSignal={reservationRefreshSignal}
+                onChanged={() => {
+                  setInventoryRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "kiosk" ? (
+              <KioskShippingPanel
+                isOnline={isOnline}
+                operators={liveStaff.length > 0 ? liveStaff.map((s) => s.display_name) : undefined}
+                selectedReservationId={selectedReservation?.id ?? null}
+                selectedPickupId={selectedPickup?.id ?? null}
+                onSelectReservation={(r) => {
+                  setSelectedReservation(r);
+                  if (r) setMobileSheetOpen(false);
+                }}
+                onSelectPickup={(s) => {
+                  setSelectedPickup(s);
+                }}
+                onShipped={(updatedRes) => {
+                  if (updatedRes) setSelectedReservation(updatedRes);
+                  setInventoryRefreshSignal((n) => n + 1);
+                  setReservationRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "calendar" ? (
+              <CalendarPanel
+                refreshSignal={calendarRefreshSignal + scheduleRefreshSignal + reservationRefreshSignal + supplierRefreshSignal}
+                onJumpToSchedule={(s) => {
+                  setScheduleFocusDate(s.ship_date);
+                  setSelectedSchedule(s);
+                  setActiveTab("schedules");
+                }}
+                onJumpToReservation={(r) => {
+                  setSelectedReservation(r);
+                  setActiveTab("reservations");
+                }}
+                onJumpToPo={(po) => {
+                  setSelectedPo(po);
+                  setActiveTab("suppliers");
+                }}
+              />
+            ) : activeTab === "suppliers" ? (
+              <SuppliersPanel
+                selectedPoId={selectedPo?.id ?? null}
+                onSelectPo={(po) => {
+                  setSelectedPo(po);
+                  if (po) setMobileSheetOpen(true);
+                }}
+                isOnline={isOnline}
+                isAdmin={isAdminAccount}
+                onEnterSupplierPortal={(name) => setSupplierPortalName(name)}
+                operatorName={currentUserName}
+                refreshSignal={supplierRefreshSignal}
+                onChanged={() => {
+                  setInventoryRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
+                  setSupplierRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "comms" ? (
+              <CommsPanel
+                operatorName={currentUserName}
+                initialSubTab={commsInitialTab}
+                refreshSignal={commsRefreshSignal + orgRefreshSignal}
+                onChanged={() => {
+                  refreshSummaryCounts();
+                }}
+              />
+            ) : (
+              <AdminPanel
+                refreshSignal={orgRefreshSignal}
+                onOrgChanged={() => {
+                  setOrgRefreshSignal((n) => n + 1);
+                  setCatalogRefreshSignal((n) => n + 1);
+                }}
+              />
+            )}
+          </main>
+
+          {showRightPanel && (
+            <aside className="hidden md:flex md:sticky md:top-12 md:h-[calc(100vh-3rem)] md:w-76 lg:w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--sidebar)] p-3.5 overflow-y-auto scrollbar-thin">
+              {renderInfoPanelContent()}
+            </aside>
+          )}
+        </div>
+      </div>
+
+      {/* 手機端底部 5 格固定導覽列 */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-5 border-t border-[var(--border)] bg-[var(--card)]">
+        {NAV_ITEMS.filter((i) => i.showInMobileBar).map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setActiveTab(item.id);
+                setMobileSheetOpen(false);
+              }}
+              className={`flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+                isActive ? "text-[var(--primary)] font-bold" : "text-[var(--muted-foreground)]"
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.mobileLabel || item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* 手機端底部滑出抽屜 */}
+      {mobileSheetOpen && hasMobileSelection && (
+        <div className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/35">
+          <div className="rounded-t-2xl border-t border-[var(--border)] bg-[var(--sidebar)] p-4 max-h-[82vh] overflow-y-auto scrollbar-thin">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-xs font-bold text-[var(--foreground)]">詳情</span>
+              <button
+                type="button"
+                onClick={() => setMobileSheetOpen(false)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-1.5 text-[var(--foreground)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {renderInfoPanelContent()}
+          </div>
+        </div>
+      )}
+
+      {/* 庫存異動彈窗 */}
+      <StockActionModal
+        open={stockModalOpen}
+        initialSku={stockModalSku}
+        initialSpec={stockModalSpec}
+        initialAction={stockModalAction}
+        isOnline={isOnline}
+        operatorName={currentUserName}
+        onClose={() => setStockModalOpen(false)}
+        onSuccess={(sku) => handleStockChanged(sku)}
+      />
+
+      {/* 同事通聯表單彈窗 */}
+      <SafeFormModal
+        open={commsModalOpen}
+        title="發送同事通聯"
+        subtitle={
+          selectedItem
+            ? `${selectedItem.sku} · ${selectedItem.spec_summary}`
+            : selectedInvItem
+            ? `${selectedInvItem.sku} · ${selectedInvItem.spec_summary}`
+            : undefined
+        }
+        isDirty={isCommsDirty}
+        onClose={() => setCommsModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (isCommsDirty) {
+                  setNoticeState({
+                    open: true,
+                    mode: "confirm",
+                    message: "尚有未儲存的內容，確定要離開嗎？",
+                    confirmText: "確定離開",
+                    cancelText: "繼續編輯",
+                    onConfirm: () => {
+                      closeNotice();
+                      setCommsModalOpen(false);
+                    },
+                  });
+                  return;
+                }
+                setCommsModalOpen(false);
+              }}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium text-[var(--foreground)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={commsSending || !commsDraft.trim() || commsRecipients.length === 0}
+              onClick={() => void handleSubmitQuickComms()}
+              className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {commsSending ? "送出中..." : `送出 (${commsRecipients.length} 人)`}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
+                <Clock className="h-3.5 w-3.5 text-[var(--primary)]" />
+                指派時間
+              </span>
+              <span className="font-mono">{assignedAtText}</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">
+                  希望完成 / 到達日期（選填）
+                </label>
+                <DatePickerInput
+                  value={commsDueDate}
+                  onChange={setCommsDueDate}
+                  className="py-1.5"
+                />
+              </div>
+
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">
+                  時段 / 指定時間
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={commsDuePeriod}
+                    onChange={(e) =>
+                      setCommsDuePeriod(
+                        e.target.value as "不限" | "上午" | "下午" | "指定時間"
+                      )
+                    }
+                    className="flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+                  >
+                    <option value="不限">不限</option>
+                    <option value="上午">上午</option>
+                    <option value="下午">下午</option>
+                    <option value="指定時間">指定時間</option>
+                  </select>
+                  {commsDuePeriod === "指定時間" && (
+                    <input
+                      type="time"
+                      value={commsDueTime}
+                      onChange={(e) => setCommsDueTime(e.target.value)}
+                      className="w-24 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs font-mono text-[var(--foreground)]"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2 border-t border-[var(--border)] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--foreground)]">
+                指派同事（可單選或複選）
+              </span>
+              {commsRecipients.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setCommsRecipients([])}
+                  className="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  清除已選 ({commsRecipients.length})
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-1">
+              {dynamicDepartments.map((dept) => (
+                <button
+                  key={dept}
+                  type="button"
+                  onClick={() => setCommsDeptFilter(dept)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
+                    commsDeptFilter === dept
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
+                  }`}
+                >
+                  {dept}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {filteredColleagues.map((col) => {
+                const picked = commsRecipients.includes(col.name);
+                return (
+                  <button
+                    key={col.id}
+                    type="button"
+                    onClick={() => toggleRecipient(col.name)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      picked
+                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                        : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    <span>{col.name}</span>
+                    <span className="text-[10px] opacity-70">{col.department}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
+            <label className="block font-semibold text-[var(--foreground)]">事件內容</label>
+            <textarea
+              rows={3}
+              value={commsDraft}
+              onChange={(e) => setCommsDraft(e.target.value)}
+              placeholder="輸入交辦事件"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 text-sm text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+        </div>
+      </SafeFormModal>
+
+      {/* 修改預扣單彈窗 */}
+      <SafeFormModal
+        open={editResOpen}
+        title="修改客戶預扣單"
+        subtitle={
+          selectedReservation
+            ? `${selectedReservation.customer_project} · ${selectedReservation.spec_summary || selectedReservation.sku}`
+            : undefined
+        }
+        isDirty={Boolean(
+          selectedReservation &&
+            (editResQty !== selectedReservation.original_qty ||
+              editResDueDate !== selectedReservation.due_date ||
+              editResSite !== selectedReservation.site_code ||
+              (editResMoSuffix.trim() ? `OO${editResMoSuffix.trim()}` : "") !==
+                (selectedReservation.mo_no || "") ||
+              (editResSoSuffix.trim() ? `IS${editResSoSuffix.trim()}` : "") !==
+                (selectedReservation.sales_order_no || "") ||
+              editResNote !== (selectedReservation.note || ""))
+        )}
+        onClose={() => setEditResOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditResOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={editResSaving || !isOnline}
+              onClick={() => void handleSaveEditReservation()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {editResSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              儲存修改
+            </button>
+          </>
+        }
+      >
+        {selectedReservation && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">
+                  製造單號（選填）
+                </label>
+                <div className="flex items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] focus-within:border-[var(--primary)]">
+                  <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 font-mono text-xs font-bold">
+                    OO
+                  </span>
+                  <input
+                    type="text"
+                    value={editResMoSuffix}
+                    onChange={(e) =>
+                      setEditResMoSuffix(e.target.value.replace(/^OO/i, "").replace(/\s+/g, ""))
+                    }
+                    placeholder="1151213001"
+                    className="w-full bg-transparent px-2.5 py-2 font-mono text-xs focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">
+                  銷貨單號（選填）
+                </label>
+                <div className="flex items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] focus-within:border-[var(--primary)]">
+                  <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 font-mono text-xs font-bold">
+                    IS
+                  </span>
+                  <input
+                    type="text"
+                    value={editResSoSuffix}
+                    onChange={(e) =>
+                      setEditResSoSuffix(e.target.value.replace(/^IS/i, "").replace(/\s+/g, ""))
+                    }
+                    placeholder="1151213001"
+                    className="w-full bg-transparent px-2.5 py-2 font-mono text-xs focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--foreground)]">
+                預定出貨日
+              </label>
+              <DatePickerInput value={editResDueDate} onChange={setEditResDueDate} />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block font-semibold text-[var(--foreground)]">出貨廠區</span>
+              <div className="grid grid-cols-3 gap-2">
+                {(["JS1", "JSH", "W3"] as SiteCode[]).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => setEditResSite(s)}
+                    className={`rounded-lg border-2 py-2 text-xs font-bold transition-all ${
+                      editResSite === s
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    {SITE_LABELS[s]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="font-semibold text-[var(--foreground)]">訂單量</label>
+                <span className="text-[11px] text-[var(--muted-foreground)]">
+                  已出 {Math.max(0, selectedReservation.original_qty - selectedReservation.remaining_qty)}
+                </span>
+              </div>
+              <QuantityInput
+                size="md"
+                min={Math.max(1, selectedReservation.original_qty - selectedReservation.remaining_qty)}
+                value={editResQty}
+                rightLabel={`數量(${selectedReservation.unit || "支"})`}
+                onChange={setEditResQty}
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
+              <input
+                type="text"
+                value={editResNote}
+                onChange={(e) => setEditResNote(e.target.value)}
+                placeholder="輸入備註"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+            </div>
+
+            {editResError && (
+              <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+                {editResError}
+              </div>
+            )}
+          </div>
+        )}
+      </SafeFormModal>
+
+      {/* 修改排程彈窗 */}
+      <SafeFormModal
+        open={editSchedOpen}
+        title="修改排程"
+        headerExtra={
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setEditSchedDelivery(m)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  editSchedDelivery === m
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        }
+        isDirty={Boolean(
+          selectedSchedule &&
+            (editSchedCustomer !== selectedSchedule.customer_name ||
+              editSchedDate !== selectedSchedule.ship_date ||
+              editSchedFactory !== selectedSchedule.factory_code ||
+              editSchedDelivery !== selectedSchedule.delivery_method ||
+              editSchedSku !== (selectedSchedule.sku || "") ||
+              editSchedQty !== selectedSchedule.main_qty + selectedSchedule.part_qty ||
+              editSchedNote !== (selectedSchedule.spec_note || ""))
+        )}
+        onClose={() => setEditSchedOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex-1 text-center">
+              {(() => {
+                const rest = getRestDayInfo(editSchedDate);
+                return rest.isRestDay ? (
+                  <span className="whitespace-nowrap text-[11px] font-bold text-[var(--error)]">
+                    預定出貨為休息日（{rest.label}）
+                  </span>
+                ) : null;
+              })()}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setEditSchedOpen(false)}
+                className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={editSchedSaving || !isOnline || !editSchedCustomer.trim()}
+                onClick={() => void handleSaveEditSchedule()}
+                className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              >
+                {editSchedSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                儲存修改
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="min-h-[420px] space-y-4 text-xs pb-12">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">客戶名稱</label>
+              <input
+                type="text"
+                value={editSchedCustomer}
+                onChange={(e) => setEditSchedCustomer(e.target.value)}
+                placeholder="輸入客戶名稱"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">預定出貨日</label>
+              <DatePickerInput value={editSchedDate} onChange={setEditSchedDate} />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <span className="mb-1 block font-semibold">生產廠區</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["JS1", "JSH"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setEditSchedFactory(f)}
+                    className={`rounded-lg border-2 py-2 text-xs font-bold ${
+                      editSchedFactory === f
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)]"
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <span className="mb-1 block font-semibold">配送方式</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setEditSchedDelivery(m)}
+                    className={`rounded-lg border-2 py-2 text-xs font-bold ${
+                      editSchedDelivery === m
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)]"
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block font-semibold">製造單號（選填）</label>
+            <div className="flex items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 font-mono text-xs font-bold">
+                OO
+              </span>
+              <input
+                type="text"
+                value={editSchedMoSuffix}
+                onChange={(e) =>
+                  setEditSchedMoSuffix(e.target.value.replace(/^OO/i, "").replace(/\s+/g, ""))
+                }
+                placeholder="1151213001"
+                className="w-full bg-transparent px-2.5 py-2 font-mono text-xs focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* 產品編號 + 單一數量欄（單位顯示於右側） */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2.5">
+            <label className="block font-semibold">產品編號</label>
+            {editSchedSku ? (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--primary)] bg-[var(--card)] px-2.5 py-1.5">
+                <div className="min-w-0">
+                  <div className="font-mono font-bold">{editSchedSku}</div>
+                  <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                    {editSchedSpec}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditSchedSku("");
+                    setEditSchedSpec("");
+                    setEditSchedAttr("");
+                    setEditSchedUnit("");
+                    setEditSchedSkuQuery("");
+                  }}
+                  className="shrink-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                >
+                  重選
+                </button>
+              </div>
+            ) : (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+                <input
+                  type="text"
+                  value={editSchedSkuQuery}
+                  onChange={(e) => setEditSchedSkuQuery(e.target.value)}
+                  placeholder="搜尋編號或規格"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] py-1.5 pl-8 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+                />
+                {editSchedSkuResults.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-44 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-xl scrollbar-thin">
+                    {editSchedSkuResults.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setEditSchedSku(c.sku);
+                          setEditSchedSpec(c.spec_summary);
+                          setEditSchedAttr(c.attribute);
+                          setEditSchedUnit(c.unit || "支");
+                          setEditSchedSkuResults([]);
+                        }}
+                        className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--secondary)]"
+                      >
+                        <div className="font-mono font-bold">{c.sku}</div>
+                        <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                          {c.spec_summary}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <QuantityInput
+              size="sm"
+              min={1}
+              value={editSchedQty}
+              rightLabel={editSchedUnit ? `數量(${editSchedUnit})` : "數量(支/只/片)"}
+              onChange={setEditSchedQty}
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
+            <input
+              type="text"
+              value={editSchedNote}
+              onChange={(e) => setEditSchedNote(e.target.value)}
+              placeholder="輸入備註"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+
+          {editSchedError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {editSchedError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      {/* 生管排程唯讀預覽浮動視窗（自廠房庫存點入，不可直接修改，底部提供前往生管排程修改鈕） */}
+      <SafeFormModal
+        open={Boolean(previewSchedule)}
+        title="生產排程預覽（唯讀）"
+        subtitle={
+          previewSchedule
+            ? `${previewSchedule.customer_name} · ${previewSchedule.shanghua_mo_no || "待補單號"}`
+            : undefined
+        }
+        closeOnBackdropClick={true}
+        onClose={() => setPreviewSchedule(null)}
+        maxWidthClass="max-w-md"
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPreviewSchedule(null)}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
+            >
+              關閉
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!previewSchedule) return;
+                const target = previewSchedule;
+                setPreviewSchedule(null);
+                setSelectedSchedule(target);
+                setScheduleFocusDate(target.ship_date);
+                setActiveTab("schedules");
+                setRightPanelOpen(true);
+              }}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+            >
+              <Pencil className="h-3 w-3" />
+              前往生產排程修改
+            </button>
+          </div>
+        }
+      >
+        {previewSchedule && (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+            <div>
+              <dt className="text-[var(--muted-foreground)]">生產廠區</dt>
+              <dd className="font-bold">{previewSchedule.factory_code}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">預排交期</dt>
+              <dd className="font-mono font-semibold">{previewSchedule.ship_date}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">製造進度</dt>
+              <dd className="font-semibold">{previewSchedule.status}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">配送方式</dt>
+              <dd className="font-semibold">{previewSchedule.delivery_method || "公司送貨"}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">訂購數量</dt>
+              <dd className="font-mono font-bold">
+                {previewSchedule.main_qty + previewSchedule.part_qty}{" "}
+                {previewSchedule.unit || "支"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">完成時間</dt>
+              <dd className="font-mono">
+                {previewSchedule.status === "已完成"
+                  ? formatDateTimeShort(previewSchedule.updated_at || previewSchedule.created_at)
+                  : "-"}
+              </dd>
+            </div>
+            <div className="col-span-2 border-t border-[var(--border)] pt-2">
+              <dt className="text-[var(--muted-foreground)]">產品編號 / 規格備註</dt>
+              <dd className="mt-0.5 font-mono text-[11px] font-semibold">
+                {previewSchedule.sku || "-"}
+              </dd>
+              <dd className="mt-0.5 text-[var(--foreground)]">
+                {previewSchedule.spec_summary || previewSchedule.spec_note || "-"}
+              </dd>
+            </div>
+          </dl>
+        )}
+      </SafeFormModal>
+
+      <PasswordModal
+        open={passwordModalOpen}
+        displayName={currentUserName}
+        hasPassword={currentAccountHasPassword}
+        onClose={() => setPasswordModalOpen(false)}
+        onPasswordUpdated={() => void refreshAuthSession()}
+        onLogout={() => void handleLogout()}
+      />
+
+      {/* 全站統一「貼心提醒」對話框 */}
+      <NoticeDialog
+        open={noticeState.open}
+        mode={noticeState.mode}
+        title="貼心提醒"
+        message={noticeState.message}
+        confirmText={noticeState.confirmText}
+        cancelText={noticeState.cancelText}
+        placeholder={noticeState.placeholder}
+        requiredInput={noticeState.requiredInput}
+        danger={noticeState.danger}
+        onConfirm={noticeState.onConfirm}
+        onCancel={closeNotice}
+      />
+    </div>
+  );
+}

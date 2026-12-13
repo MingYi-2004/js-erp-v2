@@ -1,0 +1,2214 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  Loader2,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  Camera,
+  CheckCircle2,
+  AlertTriangle,
+  Search,
+  Check,
+  Trash2,
+  AlertCircle,
+  LayoutList,
+  Grid3X3,
+  X,
+} from "lucide-react";
+import { SafeFormModal } from "@/components/SafeFormModal";
+import { NoticeDialog } from "@/components/NoticeDialog";
+import { QuantityInput } from "@/components/QuantityInput";
+import { DatePickerInput } from "@/components/DatePickerInput";
+import { getRestDayInfo } from "@/lib/twHolidays";
+import {
+  SITE_LABELS,
+  type CatalogItem,
+  type DeliveryMethod,
+  type ProductionScheduleItem,
+  type ScheduleStatus,
+  type SiteCode,
+} from "@/types/erp";
+
+const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
+type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
+const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
+
+interface ScheduleProductLine {
+  key: string;
+  factoryCode: "JS1" | "JSH";
+  category: LineCategoryFilter;
+  sku: string;
+  specSummary: string;
+  attribute: string;
+  unit: string;
+  qty: number;
+  query: string;
+  results: CatalogItem[];
+  searching: boolean;
+}
+
+function createEmptyLine(defaultFactory: "JS1" | "JSH" = "JS1"): ScheduleProductLine {
+  return {
+    key: `sl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    factoryCode: defaultFactory,
+    category: "全部",
+    sku: "",
+    specSummary: "",
+    attribute: "",
+    unit: "",
+    qty: 1,
+    query: "",
+    results: [],
+    searching: false,
+  };
+}
+
+interface ScheduleOrderGroup {
+  groupKey: string;
+  customer_name: string;
+  ship_date: string;
+  shanghua_mo_no: string;
+  delivery_method: DeliveryMethod;
+  created_at: string;
+  items: ProductionScheduleItem[];
+}
+
+function getScheduleGroupKey(item: ProductionScheduleItem): string {
+  const idem = (item.idempotency_key || "").trim();
+  const m = /^(.+)_\d+$/.exec(idem);
+  if (m) return `grp:${m[1]}`;
+  if (item.shanghua_mo_no) return `mo:${item.shanghua_mo_no}__${item.ship_date}`;
+  return `id:${item.id}`;
+}
+
+function groupSchedulesByOrder(list: ProductionScheduleItem[]): ScheduleOrderGroup[] {
+  const map = new Map<string, ScheduleOrderGroup>();
+  for (const item of list) {
+    const gk = getScheduleGroupKey(item);
+    const existing = map.get(gk);
+    if (existing) {
+      existing.items.push(item);
+      if (!existing.shanghua_mo_no && item.shanghua_mo_no) {
+        existing.shanghua_mo_no = item.shanghua_mo_no;
+      }
+      if (item.delivery_method === "客戶自取") {
+        existing.delivery_method = "客戶自取";
+      }
+    } else {
+      map.set(gk, {
+        groupKey: gk,
+        customer_name: item.customer_name,
+        ship_date: item.ship_date,
+        shanghua_mo_no: item.shanghua_mo_no,
+        delivery_method: item.delivery_method,
+        created_at: item.created_at,
+        items: [item],
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function formatShortDate(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10).replace(/-/g, "/");
+  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatMmDd(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+}
+
+const ELBOW_PATTERN =
+  /水平90|垂直90|45°|45L|45U|45D|L型|T型|U型|D型|X型|垂直上T|垂直下T|右側彎通|左側彎通|平行上T|平行下T|彎頭|三通|十字/;
+
+function detectProcessSteps(item: ProductionScheduleItem) {
+  const hay = `${item.spec_summary || ""} ${item.spec_note || ""}`.toUpperCase();
+  const needsPunching = /沖孔|沖底/.test(hay);
+  const isElbow = item.attribute === "彎頭" || ELBOW_PATTERN.test(hay);
+  const isStraight = !isElbow;
+  return { needsPunching, isElbow, isStraight };
+}
+
+function summarizeFourBuckets(rows: ProductionScheduleItem[]) {
+  let rackMain = 0;
+  let rackElbow = 0;
+  let trayMain = 0;
+  let trayElbow = 0;
+  for (const r of rows) {
+    if (r.is_voided) continue;
+    const qty = r.main_qty + r.part_qty;
+    const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`.toUpperCase();
+    const isElbow = r.attribute === "彎頭" || ELBOW_PATTERN.test(hay);
+    const isRack = r.nature === "線架" || hay.includes("線架");
+    if (isRack) {
+      if (isElbow) rackElbow += qty;
+      else rackMain += qty;
+    } else {
+      if (isElbow) trayElbow += qty;
+      else trayMain += qty;
+    }
+  }
+  return { rackMain, rackElbow, trayMain, trayElbow };
+}
+
+function formatIso(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function getMondayOfOffset(weekOffset: number): Date {
+  const now = new Date();
+  const day = now.getDay();
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diffToMonday + weekOffset * 7);
+}
+
+function addDays(base: Date, days: number): Date {
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + days);
+}
+
+function makeKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `sched_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function parseProjectAndSpec(specNote: string, specSummary?: string | null): {
+  projectName: string;
+  cleanSpec: string;
+} {
+  const parts = (specNote || "")
+    .split("｜")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let projectName = "";
+  const specParts: string[] = [];
+  for (const p of parts) {
+    if (p.startsWith("工程:")) {
+      projectName = p.slice(3).trim();
+    } else {
+      specParts.push(p);
+    }
+  }
+  const cleanSpec = (specSummary || "").trim() || specParts[0] || "";
+  return { projectName, cleanSpec };
+}
+
+function getStatusTextClass(status: ScheduleStatus): string {
+  switch (status) {
+    case "已完成":
+      return "text-[var(--success)]";
+    case "已確認接單":
+    case "交期確定":
+      return "text-[var(--primary)]";
+    case "日期有更動":
+      return "text-[var(--error)]";
+    case "裁板完成待沖孔":
+    case "部分完成":
+      return "text-[var(--warning)]";
+    default:
+      return "text-[var(--muted-foreground)]";
+  }
+}
+
+interface MatchedMoPreview {
+  schedule_id: string;
+  customer_name: string;
+  factory_code: string;
+  ship_date: string;
+  mo_no: string;
+}
+
+interface SchedulesPanelProps {
+  selectedScheduleId: string | null;
+  focusDate?: string | null;
+  defaultFactoryScope?: "ALL" | "JS1" | "JSH" | "W3";
+  defaultLineScope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
+  onSelectSchedule: (item: ProductionScheduleItem) => void;
+  isOnline: boolean;
+  operatorName?: string;
+  refreshSignal: number;
+  onChanged: () => void;
+}
+
+export function SchedulesPanel({
+  selectedScheduleId,
+  focusDate,
+  defaultFactoryScope = "ALL",
+  defaultLineScope = "ALL",
+  onSelectSchedule,
+  isOnline,
+  operatorName = "靖聖 / 管理者(我)",
+  refreshSignal,
+  onChanged,
+}: SchedulesPanelProps) {
+  const [subTab, setSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
+  const [weeklyViewMode, setWeeklyViewMode] = useState<"list" | "matrix">("list");
+  const [matrixFocus, setMatrixFocus] = useState<{
+    kind: "線架" | "線槽";
+    factory: "JS1" | "JSH" | "ALL";
+    date: string;
+    label: string;
+  } | null>(null);
+  const [weekOffset, setWeekOffset] = useState(0);
+
+  // 若從廠房庫存預覽跳轉而來，自動切換到該製單所在的週次
+  useEffect(() => {
+    if (!focusDate) return;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(focusDate);
+    if (!m) return;
+    const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const thisMon = getMondayOfOffset(0);
+    const diffDays = Math.floor((target.getTime() - thisMon.getTime()) / (1000 * 60 * 60 * 24));
+    const offset = Math.floor(diffDays / 7);
+    setWeekOffset(offset);
+    setSubTab("weekly");
+  }, [focusDate]);
+  const [factoryFilter, setFactoryFilter] = useState<"" | "JS1" | "JSH">(
+    defaultFactoryScope === "JS1" || defaultFactoryScope === "JSH" ? defaultFactoryScope : ""
+  );
+  const [lineFilter, setLineFilter] = useState<"全部產線" | "線槽" | "線架" | "燈槽" | "配件">(
+    defaultLineScope !== "ALL" ? defaultLineScope : "全部產線"
+  );
+  const [showVoided, setShowVoided] = useState(true);
+
+  const [weekItems, setWeekItems] = useState<ProductionScheduleItem[]>([]);
+  const [pendingMoItems, setPendingMoItems] = useState<ProductionScheduleItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  // 完整每週 7 天（週一～週日），徹底杜絕週末幽靈單
+  const weekDays = useMemo(() => {
+    const mon = getMondayOfOffset(weekOffset);
+    return Array.from({ length: 7 }, (_, i) => {
+      const d = addDays(mon, i);
+      const iso = formatIso(d);
+      const rest = getRestDayInfo(iso);
+      return {
+        iso,
+        rest,
+        label: `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} (${WEEKDAY_NAMES[d.getDay()]})`,
+      };
+    });
+  }, [weekOffset]);
+
+  const weekStartIso = weekDays[0].iso;
+  const weekEndIso = weekDays[6].iso;
+
+  const fetchSchedules = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg("");
+    try {
+      const params = new URLSearchParams({
+        weekStart: weekStartIso,
+        weekEnd: weekEndIso,
+        includeVoided: showVoided ? "true" : "false",
+      });
+      if (factoryFilter) params.set("factory", factoryFilter);
+
+      const [weekRes, pendingRes] = await Promise.all([
+        fetch(`/api/schedules?${params.toString()}`, { cache: "no-store" }),
+        fetch("/api/schedules?pendingMoOnly=true&includeVoided=false", { cache: "no-store" }),
+      ]);
+
+      const weekJson = (await weekRes.json()) as { items?: ProductionScheduleItem[]; error?: string };
+      const pendingJson = (await pendingRes.json()) as { items?: ProductionScheduleItem[] };
+
+      if (!weekRes.ok) {
+        setErrorMsg(weekJson.error || "讀取排程失敗");
+        setWeekItems([]);
+      } else {
+        setWeekItems(weekJson.items ?? []);
+      }
+      setPendingMoItems(pendingJson.items ?? []);
+    } catch {
+      setErrorMsg("連線失敗");
+      setWeekItems([]);
+    } finally {
+      setLoading(false);
+    }
+  }, [weekStartIso, weekEndIso, showVoided, factoryFilter]);
+
+  useEffect(() => {
+    void fetchSchedules();
+  }, [fetchSchedules, refreshSignal]);
+
+  // === 新增排程彈窗（支援多品項，自動依產編屬性歸類主體／彎頭）===
+  const [createOpen, setCreateOpen] = useState(false);
+  const [customerName, setCustomerName] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [shipDate, setShipDate] = useState(formatIso(new Date()));
+  const [factoryCode, setFactoryCode] = useState<"JS1" | "JSH">("JS1");
+  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("公司送貨");
+  const [moSuffix, setMoSuffix] = useState("");
+  const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
+  const [specNote, setSpecNote] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState("");
+  const searchTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const shipDateRestInfo = useMemo(() => getRestDayInfo(shipDate), [shipDate]);
+  const fullMoNo = moSuffix.trim() ? `OO${moSuffix.trim()}` : "";
+
+  // 製造單號雙向防重複
+  const [moConflict, setMoConflict] = useState<{
+    exists: boolean;
+    schedules: Array<{ id: string; factory_code: string; ship_date: string; customer_name: string }>;
+    reservations: Array<{ id: string; sku: string; site_code: SiteCode; customer_project: string }>;
+  }>({ exists: false, schedules: [], reservations: [] });
+  const [moConfirmOpen, setMoConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    if (fullMoNo.length < 4) {
+      setMoConflict({ exists: false, schedules: [], reservations: [] });
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/mo/check?mo=${encodeURIComponent(fullMoNo)}`, {
+          cache: "no-store",
+        });
+        const json = (await res.json()) as typeof moConflict;
+        setMoConflict({
+          exists: Boolean(json.exists),
+          schedules: json.schedules ?? [],
+          reservations: json.reservations ?? [],
+        });
+      } catch {
+        setMoConflict({ exists: false, schedules: [], reservations: [] });
+      }
+    }, 260);
+    return () => clearTimeout(timer);
+  }, [createOpen, fullMoNo]);
+
+  const openCreateModal = () => {
+    setCustomerName("");
+    setProjectName("");
+    setShipDate(formatIso(new Date()));
+    setFactoryCode("JS1");
+    setDeliveryMethod("公司送貨");
+    setMoSuffix("");
+    setLines([createEmptyLine()]);
+    setSpecNote("");
+    setMoConflict({ exists: false, schedules: [], reservations: [] });
+    setMoConfirmOpen(false);
+    setFormError("");
+    setIdempotencyKey(makeKey());
+    setCreateOpen(true);
+  };
+
+  const updateLine = (key: string, patch: Partial<ScheduleProductLine>) => {
+    setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  };
+
+  const addLine = () =>
+    setLines((prev) => {
+      const lastFac = prev[prev.length - 1]?.factoryCode ?? "JS1";
+      return [...prev, createEmptyLine(lastFac)];
+    });
+  const removeLine = (key: string) =>
+    setLines((prev) => (prev.length > 1 ? prev.filter((l) => l.key !== key) : prev));
+
+  const searchLineSku = (
+    key: string,
+    queryText: string,
+    overrideCategory?: LineCategoryFilter
+  ) => {
+    const target = lines.find((l) => l.key === key);
+    const cat = overrideCategory ?? target?.category ?? "全部";
+    updateLine(key, {
+      query: queryText,
+      ...(overrideCategory ? { category: overrideCategory } : {}),
+    });
+
+    const prevTimer = searchTimersRef.current[key];
+    if (prevTimer) clearTimeout(prevTimer);
+
+    const trimmed = queryText.trim();
+    if (!trimmed) {
+      updateLine(key, { results: [], searching: false });
+      return;
+    }
+
+    searchTimersRef.current[key] = setTimeout(async () => {
+      updateLine(key, { searching: true });
+      try {
+        const params = new URLSearchParams({
+          q: trimmed,
+          pageSize: "30",
+          stockableOnly: "true",
+          smartPrefix: "true",
+        });
+        if (cat === "線架" || cat === "線槽" || cat === "燈槽") {
+          params.set("nature", cat);
+        } else if (cat === "配件") {
+          params.set("attribute", "配件");
+        }
+        const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
+        const json = (await res.json()) as { items?: CatalogItem[] };
+        updateLine(key, { results: json.items ?? [], searching: false });
+      } catch {
+        updateLine(key, { results: [], searching: false });
+      }
+    }, 250);
+  };
+
+  const validLines = lines.filter((l) => l.sku && l.qty > 0);
+
+  const executeCreate = async () => {
+    setFormError("");
+    if (!isOnline) {
+      setFormError("目前離線，無法建立排程");
+      return;
+    }
+    if (!customerName.trim() || !shipDate || validLines.length === 0) {
+      setFormError("請填寫客戶名稱、預定出貨日，並選擇至少一項產品與數量");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/schedules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          factory_code: factoryCode,
+          ship_date: shipDate,
+          customer_name: customerName.trim(),
+          shanghua_mo_no: fullMoNo,
+          items: validLines.map((l) => ({
+            sku: l.sku,
+            qty: l.qty,
+            factory_code: l.factoryCode,
+            attribute: l.attribute,
+            spec_summary: l.specSummary,
+          })),
+          spec_note: [projectName.trim() ? `工程:${projectName.trim()}` : "", specNote.trim()]
+            .filter(Boolean)
+            .join("｜"),
+          delivery_method: deliveryMethod,
+          created_by: operatorName,
+          idempotency_key: idempotencyKey,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setFormError(json.error || "建立失敗");
+        return;
+      }
+      setCreateOpen(false);
+      onChanged();
+      void fetchSchedules();
+    } catch {
+      setFormError("連線失敗");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // === 待補單號工作台 ===
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const moInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [moDrafts, setMoDrafts] = useState<Record<string, string>>({});
+  const [savingMoId, setSavingMoId] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [importPreview, setImportPreview] = useState<{
+    parsedCount: number;
+    matched: MatchedMoPreview[];
+    unmatched: Array<{ customer: string; mo_no: string }>;
+  } | null>(null);
+  const [importTip, setImportTip] = useState("");
+
+  const handleExcelUpload = async (file: File) => {
+    setImportBusy(true);
+    setImportError("");
+    setImportPreview(null);
+    setImportTip("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/schedules/import-mo", {
+        method: "POST",
+        body: fd,
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        parsedCount?: number;
+        matched?: MatchedMoPreview[];
+        unmatched?: Array<{ customer: string; mo_no: string }>;
+      };
+      if (!res.ok || !json.ok) {
+        setImportError(json.error || "Excel 解析失敗");
+        return;
+      }
+      setImportPreview({
+        parsedCount: json.parsedCount ?? 0,
+        matched: json.matched ?? [],
+        unmatched: json.unmatched ?? [],
+      });
+    } catch {
+      setImportError("上傳失敗，請重試");
+    } finally {
+      setImportBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handlePasteScreenshot = async (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        e.preventDefault();
+        const blob = item.getAsFile();
+        if (!blob) return;
+        setImportBusy(true);
+        setImportError("");
+        setImportPreview(null);
+        setImportTip("");
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const s = String(reader.result || "");
+              resolve(s.includes(",") ? s.split(",")[1] : s);
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          const res = await fetch("/api/schedules/import-mo", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode: "ocr",
+              imageBase64: base64,
+              mimeType: blob.type || "image/png",
+            }),
+          });
+          const json = (await res.json()) as {
+            ok?: boolean;
+            error?: string;
+            parsedCount?: number;
+            matched?: MatchedMoPreview[];
+            unmatched?: Array<{ customer: string; mo_no: string }>;
+          };
+          if (!res.ok || !json.ok) {
+            setImportError(json.error || "圖片辨識失敗");
+            return;
+          }
+          setImportPreview({
+            parsedCount: json.parsedCount ?? 0,
+            matched: json.matched ?? [],
+            unmatched: json.unmatched ?? [],
+          });
+        } catch {
+          setImportError("圖片辨識連線失敗");
+        } finally {
+          setImportBusy(false);
+        }
+        return;
+      }
+    }
+  };
+
+  const handleCommitMatchedMos = async () => {
+    if (!importPreview || importPreview.matched.length === 0) return;
+    setImportBusy(true);
+    setImportError("");
+    try {
+      const res = await fetch("/api/schedules/import-mo", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "commit",
+          matches: importPreview.matched.map((m) => ({
+            schedule_id: m.schedule_id,
+            mo_no: m.mo_no,
+          })),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; updatedCount?: number; error?: string };
+      if (!res.ok || !json.ok) {
+        setImportError(json.error || "批次寫入失敗");
+        return;
+      }
+      setImportTip(`已成功補齊 ${json.updatedCount ?? 0} 筆製造單號`);
+      setImportPreview(null);
+      onChanged();
+      void fetchSchedules();
+    } catch {
+      setImportError("寫入失敗");
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const pendingMoGroups = useMemo(
+    () => groupSchedulesByOrder(pendingMoItems),
+    [pendingMoItems]
+  );
+
+  const handleRapidSaveMoGroup = async (group: ScheduleOrderGroup, idx: number) => {
+    const raw = (moDrafts[group.groupKey] || "").trim().replace(/^OO/i, "");
+    if (!raw) return;
+    const moVal = `OO${raw}`;
+    setSavingMoId(group.groupKey);
+    try {
+      await Promise.all(
+        group.items.map((it) =>
+          fetch(`/api/schedules/${encodeURIComponent(it.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "update", shanghua_mo_no: moVal }),
+          })
+        )
+      );
+      setMoDrafts((prev) => {
+        const next = { ...prev };
+        delete next[group.groupKey];
+        return next;
+      });
+      const nextGroup = pendingMoGroups[idx + 1];
+      if (nextGroup && moInputRefs.current[nextGroup.groupKey]) {
+        moInputRefs.current[nextGroup.groupKey]?.focus();
+      }
+      onChanged();
+      void fetchSchedules();
+    } finally {
+      setSavingMoId(null);
+    }
+  };
+
+  // === 組長看板 ===
+  const [issueTarget, setIssueTarget] = useState<ProductionScheduleItem | null>(null);
+
+  const handleLeaderConfirm = async (item: ProductionScheduleItem) => {
+    await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "confirm", operator_name: operatorName }),
+    });
+    onChanged();
+    void fetchSchedules();
+  };
+
+  const handleLeaderStatus = async (item: ProductionScheduleItem, status: ScheduleStatus) => {
+    await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "report",
+        status,
+        ...(status === "已完成"
+          ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
+          : {}),
+      }),
+    });
+    onChanged();
+    void fetchSchedules();
+  };
+
+  const handleReportIssue = async (reason?: string) => {
+    if (!issueTarget || !reason?.trim()) return;
+    await fetch(`/api/schedules/${encodeURIComponent(issueTarget.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "report",
+        has_issue: true,
+        issue_note: reason.trim(),
+      }),
+    });
+    setIssueTarget(null);
+    onChanged();
+    void fetchSchedules();
+  };
+
+  const isCreateDirty = Boolean(
+    customerName.trim() ||
+      projectName.trim() ||
+      moSuffix.trim() ||
+      specNote.trim() ||
+      lines.some((l) => l.sku || l.query.trim())
+  );
+
+  return (
+    <div className="space-y-3">
+      {/* 頂部切換列 */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setSubTab("weekly")}
+              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "weekly"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              雙廠週排程
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("pending_mo")}
+              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "pending_mo"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              待補單號 ({pendingMoGroups.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("leader")}
+              className={`rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "leader"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              組長看板
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {subTab === "weekly" && (
+              <>
+                <div className="grid w-[124px] grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("list")}
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md py-1 text-[10px] font-medium ${
+                      weeklyViewMode === "list"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
+                  >
+                    <LayoutList className="h-3 w-3" />
+                    清單
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("matrix")}
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md py-1 text-[10px] font-medium ${
+                      weeklyViewMode === "matrix"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
+                  >
+                    <Grid3X3 className="h-3 w-3" />
+                    矩陣
+                  </button>
+                </div>
+                <span className="h-5 w-px bg-[var(--border)]" />
+              </>
+            )}
+            <div className="flex w-[128px] items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => void fetchSchedules()}
+                aria-label="重新整理"
+                className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+              <button
+                type="button"
+                onClick={openCreateModal}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+              >
+                <Plus className="h-3 w-3" />
+                新增排程
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 週次與廠區篩選（週一～週日） */}
+        {subTab !== "pending_mo" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setWeekOffset((w) => w - 1)}
+                className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 hover:bg-[var(--secondary)]"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset(0)}
+                className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 font-mono font-semibold hover:bg-[var(--secondary)]"
+              >
+                {weekStartIso.slice(5)} ~ {weekEndIso.slice(5)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset((w) => w + 1)}
+                className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 hover:bg-[var(--secondary)]"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="grid w-[124px] grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                {(["", "JS1", "JSH"] as const).map((f) => (
+                  <button
+                    key={f || "ALL"}
+                    type="button"
+                    onClick={() => setFactoryFilter(f)}
+                    className={`whitespace-nowrap rounded-md py-1 text-[10px] font-medium transition-colors ${
+                      factoryFilter === f
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
+                  >
+                    {f || "全部"}
+                  </button>
+                ))}
+              </div>
+              {subTab === "leader" && (
+                <div className="inline-flex flex-wrap rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5 gap-0.5">
+                  {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
+                    <button
+                      key={ln}
+                      type="button"
+                      onClick={() => setLineFilter(ln)}
+                      className={`whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        lineFilter === ln
+                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      {ln}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {subTab === "weekly" && (
+                <>
+                  <span className="h-5 w-px bg-transparent" />
+                  <div className="flex w-[128px] justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowVoided((v) => !v)}
+                      className="whitespace-nowrap inline-flex w-full items-center justify-center gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px]"
+                    >
+                      {showVoided ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                      {showVoided ? "顯示已作廢" : "隱藏已作廢"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {errorMsg && (
+        <div className="rounded-xl border border-[var(--error)] bg-red-50 px-4 py-2.5 text-xs text-[var(--error)]">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* === 視圖 1：雙廠週排程（清單 / 上下雙表矩陣：上線架、下線槽）=== */}
+      {subTab === "weekly" && (
+        loading ? (
+          <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入中...
+          </div>
+        ) : weeklyViewMode === "matrix" ? (
+          <div className="space-y-4">
+            {(["線架", "線槽"] as const).map((lineKind) => {
+              const kindRows = weekItems.filter((r) => {
+                const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`;
+                const isRack = r.nature === "線架" || hay.includes("線架");
+                return lineKind === "線架" ? isRack : !isRack;
+              });
+
+              const factories: Array<"JS1" | "JSH"> =
+                factoryFilter === "JS1"
+                  ? ["JS1"]
+                  : factoryFilter === "JSH"
+                  ? ["JSH"]
+                  : ["JS1", "JSH"];
+
+              const calcCell = (rows: ProductionScheduleItem[]) => {
+                let main = 0;
+                let elbow = 0;
+                for (const r of rows) {
+                  if (r.is_voided) continue;
+                  const qty = r.main_qty + r.part_qty;
+                  const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`.toUpperCase();
+                  const isElbow = r.attribute === "彎頭" || ELBOW_PATTERN.test(hay);
+                  if (isElbow) elbow += qty;
+                  else main += qty;
+                }
+                return { main, elbow };
+              };
+
+              const weekTotal = calcCell(kindRows);
+
+              return (
+                <div
+                  key={lineKind}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+                >
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                    <span className="font-bold text-[var(--foreground)]">
+                      {lineKind} · 週產量矩陣
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      本週合計：主體 <strong className="text-[var(--foreground)]">{weekTotal.main}</strong>{" "}
+                      ／ 彎頭 <strong className="text-[var(--foreground)]">{weekTotal.elbow}</strong>
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px] border-collapse">
+                      <thead>
+                        <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                          <th className="w-14 px-2 py-2 font-semibold border-r border-[var(--border)]">
+                            廠區
+                          </th>
+                          {weekDays.map((day) => (
+                            <th
+                              key={day.iso}
+                              onClick={() =>
+                                setMatrixFocus({
+                                  kind: lineKind,
+                                  factory: "ALL",
+                                  date: day.iso,
+                                  label: day.label,
+                                })
+                              }
+                              className={`cursor-pointer px-1.5 py-2 font-mono font-semibold text-center border-r border-[var(--border)] hover:bg-[var(--secondary)] ${
+                                day.rest.isRestDay ? "text-[var(--error)] bg-red-50/40" : ""
+                              }`}
+                            >
+                              {day.label}
+                            </th>
+                          ))}
+                          <th className="w-20 px-2 py-2 font-semibold text-center bg-[var(--secondary)]/60">
+                            本週合計
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {factories.map((fac) => {
+                          const facAll = kindRows.filter((r) => r.factory_code === fac);
+                          const facTotal = calcCell(facAll);
+                          return (
+                            <tr key={fac}>
+                              <td className="px-2 py-2 font-bold border-r border-[var(--border)] bg-[var(--background)]/60">
+                                <span
+                                  className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                    fac === "JS1"
+                                      ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                      : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                                  }`}
+                                >
+                                  {fac}
+                                </span>
+                              </td>
+
+                              {weekDays.map((day) => {
+                                const cellRows = facAll.filter((r) => r.ship_date === day.iso);
+                                const cellSum = calcCell(cellRows);
+                                const isFocused =
+                                  matrixFocus?.kind === lineKind &&
+                                  matrixFocus?.date === day.iso &&
+                                  (matrixFocus?.factory === fac || matrixFocus?.factory === "ALL");
+                                const hasQty = cellSum.main > 0 || cellSum.elbow > 0;
+                                return (
+                                  <td
+                                    key={day.iso}
+                                    className={`p-1 border-r border-[var(--border)] text-center ${
+                                      day.rest.isRestDay ? "bg-red-50/20" : ""
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      data-keep-selection="true"
+                                      onClick={() =>
+                                        setMatrixFocus((prev) =>
+                                          prev &&
+                                          prev.kind === lineKind &&
+                                          prev.factory === fac &&
+                                          prev.date === day.iso
+                                            ? null
+                                            : {
+                                                kind: lineKind,
+                                                factory: fac,
+                                                date: day.iso,
+                                                label: day.label,
+                                              }
+                                        )
+                                      }
+                                      className={`w-full rounded-md py-1.5 px-1 font-mono transition-colors ${
+                                        isFocused
+                                          ? "bg-[var(--site-js1-bg)] ring-1 ring-[var(--primary)] text-[var(--site-js1-text)] font-bold"
+                                          : hasQty
+                                          ? "bg-[var(--background)] hover:bg-[var(--secondary)] text-[var(--foreground)]"
+                                          : "text-[var(--muted-foreground)]/40 hover:bg-[var(--secondary)]/50"
+                                      }`}
+                                    >
+                                      {cellRows.length === 0 ? (
+                                        "-"
+                                      ) : (
+                                        <div className="leading-tight">
+                                          <div>
+                                            主<strong>{cellSum.main}</strong>
+                                          </div>
+                                          <div>
+                                            彎<strong>{cellSum.elbow}</strong>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </button>
+                                  </td>
+                                );
+                              })}
+
+                              <td className="px-2 py-2 text-center font-mono bg-[var(--secondary)]/40 leading-tight">
+                                <div>
+                                  主<strong>{facTotal.main}</strong>
+                                </div>
+                                <div>
+                                  彎<strong>{facTotal.elbow}</strong>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                        {/* 雙廠合計列 */}
+                        <tr className="bg-[var(--secondary)]/50 font-mono text-[10px] font-semibold">
+                          <td className="px-2 py-2 font-sans text-[var(--foreground)] border-r border-[var(--border)]">
+                            合計
+                          </td>
+                          {weekDays.map((day) => {
+                            const daySum = calcCell(kindRows.filter((r) => r.ship_date === day.iso));
+                            return (
+                              <td
+                                key={day.iso}
+                                onClick={() =>
+                                  setMatrixFocus({
+                                    kind: lineKind,
+                                    factory: "ALL",
+                                    date: day.iso,
+                                    label: day.label,
+                                  })
+                                }
+                                className="cursor-pointer px-1 py-2 text-center border-r border-[var(--border)] hover:bg-[var(--secondary)]"
+                              >
+                                {daySum.main === 0 && daySum.elbow === 0 ? (
+                                  <span className="text-[var(--muted-foreground)]/40">-</span>
+                                ) : (
+                                  <span>
+                                    主{daySum.main}/彎{daySum.elbow}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
+                          <td className="px-2 py-2 text-center font-bold text-[var(--foreground)]">
+                            主{weekTotal.main}/彎{weekTotal.elbow}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* 點擊矩陣某日後，下方展開該日製作明細清單（點選即於右側顯示詳細內容） */}
+            {matrixFocus && (() => {
+              const focusRows = weekItems.filter((r) => {
+                if (r.ship_date !== matrixFocus.date) return false;
+                if (matrixFocus.factory !== "ALL" && r.factory_code !== matrixFocus.factory) {
+                  return false;
+                }
+                const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`;
+                const isRack = r.nature === "線架" || hay.includes("線架");
+                return matrixFocus.kind === "線架" ? isRack : !isRack;
+              });
+              return (
+                <div className="rounded-xl border border-[var(--primary)] bg-[var(--card)] overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs">
+                    <span className="font-bold text-[var(--site-js1-text)]">
+                      {matrixFocus.label} · {matrixFocus.kind}
+                      {matrixFocus.factory !== "ALL" ? ` · ${matrixFocus.factory}` : ""} 排程明細 ({focusRows.length} 筆)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setMatrixFocus(null)}
+                      aria-label="關閉明細"
+                      className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {focusRows.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[var(--muted-foreground)]">
+                      該時段尚無排程
+                    </div>
+                  ) : (
+                    <div className="p-2.5 space-y-2">
+                      {focusRows.map((r) => {
+                        const { projectName, cleanSpec } = parseProjectAndSpec(r.spec_note, r.spec_summary);
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            data-keep-selection="true"
+                            onClick={() => onSelectSchedule(r)}
+                            className={`w-full rounded-xl border-2 p-2.5 text-left transition-all ${
+                              selectedScheduleId === r.id
+                                ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
+                                : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                            }`}
+                          >
+                            <div className="flex items-stretch justify-between gap-3">
+                              <div className={`min-w-0 flex-1 flex flex-col justify-between gap-1 ${r.is_voided ? "doc-voided" : ""}`}>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                                    {r.customer_name}
+                                  </span>
+                                  {projectName && (
+                                    <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
+                                      工程名稱：{projectName}
+                                    </span>
+                                  )}
+                                  {r.has_issue && !r.is_voided && (
+                                    <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
+                                      異常
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-semibold text-[var(--foreground)] truncate">
+                                    {cleanSpec || r.sku || "-"}
+                                  </span>
+                                  <span className="shrink-0 whitespace-nowrap font-mono font-bold text-[var(--foreground)]">
+                                    {r.main_qty + r.part_qty} {r.unit || "支"}
+                                  </span>
+                                </div>
+                                <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                                  單號：{r.shanghua_mo_no || "待補單號"}
+                                </div>
+                              </div>
+
+                              <div className="shrink-0 flex flex-col items-end justify-between gap-1 border-l border-[var(--border)]/70 pl-2.5 text-right">
+                                <span className="whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--foreground)]">
+                                  {r.factory_code} · {r.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                </span>
+                                <span className="whitespace-nowrap font-mono text-[10px] text-[var(--muted-foreground)]">
+                                  建單 {formatMmDd(r.created_at)}
+                                </span>
+                                <span
+                                  className={`whitespace-nowrap text-[10px] font-bold ${
+                                    r.is_voided ? "text-[var(--muted-foreground)]" : getStatusTextClass(r.status)
+                                  }`}
+                                >
+                                  {r.is_voided ? "已作廢" : r.status}
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {weekDays.map((day) => {
+              const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
+              const js1Rows = dayRows.filter((i) => i.factory_code === "JS1");
+              const jshRows = dayRows.filter((i) => i.factory_code === "JSH");
+              const js1Summary = summarizeFourBuckets(js1Rows);
+              const jshSummary = summarizeFourBuckets(jshRows);
+
+              const factoriesToShow: Array<{
+                code: "JS1" | "JSH";
+                rows: ProductionScheduleItem[];
+                summary: ReturnType<typeof summarizeFourBuckets>;
+              }> = [];
+              if (!factoryFilter || factoryFilter === "JS1") {
+                factoriesToShow.push({ code: "JS1", rows: js1Rows, summary: js1Summary });
+              }
+              if (!factoryFilter || factoryFilter === "JSH") {
+                factoriesToShow.push({ code: "JSH", rows: jshRows, summary: jshSummary });
+              }
+
+              return (
+                <div
+                  key={day.iso}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+                >
+                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`font-mono font-bold ${
+                          day.rest.isRestDay ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                        }`}
+                      >
+                        {day.label}
+                      </span>
+                      {day.rest.isRestDay && (
+                        <span className="rounded border border-[var(--error)]/40 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--error)]">
+                          {day.rest.holidayName || "休息日"}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      共 {dayRows.filter((r) => !r.is_voided).length} 單
+                    </span>
+                  </div>
+
+                  <div
+                    className={`grid grid-cols-1 ${
+                      factoriesToShow.length === 2
+                        ? "lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
+                        : ""
+                    }`}
+                  >
+                    {factoriesToShow.map((fac) => (
+                      <div key={fac.code} className="p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between px-1 text-[11px]">
+                          <span
+                            className={`rounded border px-2 py-0.5 font-bold ${
+                              fac.code === "JS1"
+                                ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                            }`}
+                          >
+                            {fac.code}
+                          </span>
+                          <span
+                            className="font-mono text-[11px] text-[var(--muted-foreground)]"
+                            title={`線架主體 ${fac.summary.rackMain} / 線架彎頭 ${fac.summary.rackElbow} / 線槽主體 ${fac.summary.trayMain} / 線槽彎頭 ${fac.summary.trayElbow}`}
+                          >
+                            線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
+                            <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong> ｜ 線槽 主
+                            <strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
+                            <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                          </span>
+                        </div>
+
+                        {fac.rows.length === 0 ? (
+                          <div className="py-2 text-center text-[11px] text-[var(--muted-foreground)]/60">
+                            尚無排程
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {fac.rows.map((r) => {
+                              const selected = selectedScheduleId === r.id;
+                              const { projectName, cleanSpec } = parseProjectAndSpec(r.spec_note, r.spec_summary);
+                              return (
+                                <button
+                                  key={r.id}
+                                  type="button"
+                                  data-keep-selection="true"
+                                  onClick={() => onSelectSchedule(r)}
+                                  className={`w-full rounded-xl border-2 p-2.5 text-left transition-all ${
+                                    selected
+                                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
+                                      : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                                  }`}
+                                >
+                                  <div className="flex items-stretch justify-between gap-2.5">
+                                    {/* 左側上中下三層：公司名+工程名稱 / 品名+數量 / 單號 */}
+                                    <div
+                                      className={`min-w-0 flex-1 flex flex-col justify-between gap-1 ${
+                                        r.is_voided ? "doc-voided" : ""
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-2 min-w-0">
+                                        <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                                          {r.customer_name}
+                                        </span>
+                                        {projectName && (
+                                          <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
+                                            工程名稱：{projectName}
+                                          </span>
+                                        )}
+                                        {r.has_issue && !r.is_voided && (
+                                          <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
+                                            異常
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="font-semibold text-[var(--foreground)] truncate">
+                                          {r.original_ship_date ? `[原${r.original_ship_date}] ` : ""}
+                                          {cleanSpec || r.sku || "-"}
+                                        </span>
+                                        <span className="shrink-0 whitespace-nowrap font-mono font-bold text-[var(--foreground)]">
+                                          {r.main_qty + r.part_qty} {r.unit || "支"}
+                                        </span>
+                                      </div>
+
+                                      <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                                        單號：{r.shanghua_mo_no || "待補單號"}
+                                      </div>
+                                    </div>
+
+                                    {/* 右側上中下三層：配送方式 / 建單日期 / 進度狀態 */}
+                                    <div className="shrink-0 flex flex-col items-end justify-between gap-1 border-l border-[var(--border)]/70 pl-2.5 text-right">
+                                      <span className="whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
+                                        {r.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                      </span>
+                                      <span className="whitespace-nowrap font-mono text-[10px] text-[var(--muted-foreground)]">
+                                        {r.status === "已完成" && !r.is_voided
+                                          ? `完成 ${formatMmDd(r.updated_at || r.created_at)}`
+                                          : `建單 ${formatMmDd(r.created_at)}`}
+                                      </span>
+                                      <span
+                                        className={`whitespace-nowrap text-[10px] font-bold ${
+                                          r.is_voided
+                                            ? "text-[var(--muted-foreground)]"
+                                            : getStatusTextClass(r.status)
+                                        }`}
+                                      >
+                                        {r.is_voided ? "已作廢" : r.status}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {/* === 視圖 2：待補單號工作台 === */}
+      {subTab === "pending_mo" && (
+        <div onPaste={(e) => void handlePasteScreenshot(e)} className="space-y-3">
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleExcelUpload(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={importBusy}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              >
+                {importBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                )}
+                上傳Excel.xlsx檔
+              </button>
+
+              <div
+                tabIndex={0}
+                className="flex-1 min-w-[220px] flex items-center gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
+              >
+                <Camera className="h-4 w-4 shrink-0 text-[var(--primary)]" />
+                <span>拍照後點選此區，並 Ctrl+V貼上圖片</span>
+              </div>
+            </div>
+
+            {importTip && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-3 py-2 text-xs font-semibold text-[var(--success)]">
+                <CheckCircle2 className="h-4 w-4" />
+                {importTip}
+              </div>
+            )}
+
+            {importError && (
+              <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+                {importError}
+              </div>
+            )}
+
+            {importPreview && (
+              <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[var(--site-js1-text)]">
+                    解析 {importPreview.parsedCount} 筆，成功配對 {importPreview.matched.length} 筆
+                  </span>
+                  {importPreview.matched.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={importBusy}
+                      onClick={() => void handleCommitMatchedMos()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      一鍵寫入 ({importPreview.matched.length})
+                    </button>
+                  )}
+                </div>
+                {importPreview.matched.length > 0 && (
+                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                    {importPreview.matched.map((m) => (
+                      <div
+                        key={m.schedule_id}
+                        className="flex items-center justify-between rounded bg-[var(--card)] px-2.5 py-1.5 font-mono text-[11px]"
+                      >
+                        <span className="font-sans font-semibold">
+                          {m.customer_name}（{m.factory_code} · {m.ship_date}）
+                        </span>
+                        <strong className="text-[var(--primary)]">{m.mo_no}</strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+            {pendingMoGroups.length === 0 ? (
+              <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                所有排程均已完成單號填寫
+              </div>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                    <th className="px-3 py-2.5 font-semibold">預定出貨日</th>
+                    <th className="px-2.5 py-2.5 font-semibold">廠區</th>
+                    <th className="px-3 py-2.5 font-semibold">客戶與品項明細</th>
+                    <th className="px-3 py-2.5 font-semibold">輸入製造單號（Enter 一次寫入整單）</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {pendingMoGroups.map((group, idx) => {
+                    const factories = Array.from(new Set(group.items.map((i) => i.factory_code)));
+                    return (
+                      <tr key={group.groupKey} className="hover:bg-[var(--secondary)]/40">
+                        <td className="px-3 py-2.5 font-mono whitespace-nowrap align-top">
+                          {group.ship_date}
+                        </td>
+                        <td className="px-2.5 py-2.5 font-bold whitespace-nowrap align-top">
+                          {factories.join(" / ")}
+                        </td>
+                        <td className="px-3 py-2.5 align-top space-y-1">
+                          <div className="font-bold text-[var(--foreground)]">
+                            {group.customer_name}
+                            <span className="ml-1.5 text-[10px] font-normal text-[var(--muted-foreground)]">
+                              ({group.items.length} 項)
+                            </span>
+                          </div>
+                          <div className="space-y-0.5">
+                            {group.items.map((it) => (
+                              <div
+                                key={it.id}
+                                className="text-[11px] text-[var(--secondary-foreground)] truncate max-w-xs"
+                              >
+                                <span className="font-mono font-semibold text-[var(--foreground)]">
+                                  [{it.factory_code}]
+                                </span>{" "}
+                                {it.spec_summary || it.spec_note || it.sku} ×{" "}
+                                <strong className="font-mono">
+                                  {it.main_qty + it.part_qty}
+                                </strong>
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 align-top">
+                          <div className="flex items-center gap-1.5 max-w-[240px]">
+                            <div className="flex flex-1 items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] focus-within:border-[var(--primary)]">
+                              <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2 py-1.5 font-mono text-[11px] font-bold">
+                                OO
+                              </span>
+                              <input
+                                ref={(el) => {
+                                  moInputRefs.current[group.groupKey] = el;
+                                }}
+                                type="text"
+                                value={moDrafts[group.groupKey] || ""}
+                                onChange={(e) =>
+                                  setMoDrafts((prev) => ({
+                                    ...prev,
+                                    [group.groupKey]: e.target.value
+                                      .replace(/^OO/i, "")
+                                      .replace(/\s+/g, ""),
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void handleRapidSaveMoGroup(group, idx);
+                                  }
+                                }}
+                                placeholder="1151213001"
+                                className="w-full bg-transparent px-2 py-1.5 font-mono text-xs focus:outline-none"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              disabled={
+                                savingMoId === group.groupKey ||
+                                !(moDrafts[group.groupKey] || "").trim()
+                              }
+                              onClick={() => void handleRapidSaveMoGroup(group, idx)}
+                              className="rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-35"
+                            >
+                              儲存
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* === 視圖 3：現場組長看板（同張訂單整合為 1 張完整卡片＋未點「接單確認」鎖定工序按鈕）=== */}
+      {subTab === "leader" && (
+        <div className="space-y-2.5">
+          {weekDays.map((day) => {
+            const allDayNonVoided = weekItems.filter(
+              (i) => !i.is_voided && i.ship_date === day.iso
+            );
+            // 先按同張訂單整合，再過濾出「至少有一項符合當前產線篩選」的完整訂單（讓組長看得到整張單全貌）
+            const dayGroups = groupSchedulesByOrder(allDayNonVoided).filter((grp) => {
+              if (lineFilter === "全部產線") return true;
+              return grp.items.some((i) =>
+                lineFilter === "配件"
+                  ? i.attribute === "配件" || i.part_qty > 0
+                  : i.nature === lineFilter || (i.spec_note || "").includes(lineFilter)
+              );
+            });
+
+            return (
+              <div
+                key={day.iso}
+                className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+              >
+                <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono font-bold ${
+                        day.rest.isRestDay ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                      }`}
+                    >
+                      {day.label}
+                    </span>
+                    {day.rest.isRestDay && (
+                      <span className="rounded border border-[var(--error)]/40 bg-red-50 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--error)]">
+                        {day.rest.holidayName || "休息日"}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                    {dayGroups.length} 單
+                  </span>
+                </div>
+
+                {dayGroups.length === 0 ? (
+                  <div className="py-3 text-center text-[11px] text-[var(--muted-foreground)]/60">
+                    當日無排程
+                  </div>
+                ) : (
+                  <div className="p-2.5 space-y-2.5">
+                    {dayGroups.map((grp) => {
+                      const allDone = grp.items.every((it) => it.status === "已完成");
+                      const anyIssue = grp.items.some((it) => it.has_issue);
+                      const latestDoneDate = grp.items
+                        .map((i) => i.updated_at || i.created_at)
+                        .sort()
+                        .pop();
+                      const grpProjectName =
+                        grp.items
+                          .map((i) => parseProjectAndSpec(i.spec_note, i.spec_summary).projectName)
+                          .find(Boolean) || "";
+                      return (
+                        <div
+                          key={grp.groupKey}
+                          className="rounded-xl border-2 border-[var(--border)] bg-[var(--background)] overflow-hidden"
+                        >
+                          {/* 訂單主標頭 */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-[var(--foreground)]">
+                                {grp.customer_name}
+                              </span>
+                              {grpProjectName && (
+                                <span className="text-xs font-medium text-[var(--secondary-foreground)]">
+                                  工程名稱：{grpProjectName}
+                                </span>
+                              )}
+                              <span className="font-mono text-xs font-semibold text-[var(--muted-foreground)]">
+                                單號：{grp.shanghua_mo_no || "待補單號"}
+                              </span>
+                              {grp.delivery_method === "客戶自取" && (
+                                <span className="rounded border border-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary)]">
+                                  客戶自取
+                                </span>
+                              )}
+                              {anyIssue && (
+                                <span className="text-[10px] font-bold text-[var(--error)]">
+                                  有異常
+                                </span>
+                              )}
+                              <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                                建單 {formatMmDd(grp.created_at)}
+                              </span>
+                            </div>
+
+                            {allDone && (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--success)]">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                該單完成 · {formatShortDate(latestDoneDate)}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* 訂單內各品項（各廠組長獨立點選自家品項之「接單確認」與工序完成） */}
+                          <div className="divide-y divide-[var(--border)]">
+                            {grp.items.map((item) => {
+                              const steps = detectProcessSteps(item);
+                              const isPending = item.status === "待排";
+                              const isDone = item.status === "已完成";
+                              const isSelected = selectedScheduleId === item.id;
+                              return (
+                                <div
+                                  key={item.id}
+                                  data-keep-selection="true"
+                                  onClick={() => onSelectSchedule(item)}
+                                  className={`p-3 space-y-2 transition-colors ${
+                                    isSelected ? "bg-[var(--site-js1-bg)]/60" : ""
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                                          item.factory_code === "JS1"
+                                            ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                            : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                                        }`}
+                                      >
+                                        {item.factory_code}
+                                      </span>
+                                      {item.nature && (
+                                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
+                                          {item.nature}
+                                        </span>
+                                      )}
+                                      <span className="font-semibold text-[var(--foreground)]">
+                                        {item.spec_summary || item.spec_note || item.sku}
+                                      </span>
+                                      {steps.needsPunching && !isDone && (
+                                        <span className="rounded border border-[var(--warning)] bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-[var(--warning)]">
+                                          需協力廠沖孔
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="font-mono font-bold">
+                                        {item.main_qty + item.part_qty} {item.unit || "支"}
+                                      </span>
+                                      <span
+                                        className={`text-[11px] font-bold ${getStatusTextClass(
+                                          item.status
+                                        )}`}
+                                      >
+                                        {item.status}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {item.has_issue && item.issue_note && (
+                                    <div className="flex items-center gap-1.5 rounded-lg border border-[var(--error)] bg-red-50 px-2.5 py-1 text-xs font-semibold text-[var(--error)]">
+                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                      異常：{item.issue_note}
+                                    </div>
+                                  )}
+
+                                  <div
+                                    className="flex flex-wrap items-center gap-1.5"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {isPending && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleLeaderConfirm(item)}
+                                        className="whitespace-nowrap rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                                      >
+                                        接單確認
+                                      </button>
+                                    )}
+
+                                    {steps.needsPunching && !isDone && (
+                                      <button
+                                        type="button"
+                                        disabled={isPending}
+                                        onClick={() =>
+                                          void handleLeaderStatus(item, "裁板完成待沖孔")
+                                        }
+                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                          item.status === "裁板完成待沖孔"
+                                            ? "border-[var(--warning)] bg-amber-50 text-[var(--warning)]"
+                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                        }`}
+                                      >
+                                        裁板完成待沖孔
+                                      </button>
+                                    )}
+
+                                    {steps.isStraight && (
+                                      <button
+                                        type="button"
+                                        disabled={isPending}
+                                        onClick={() => void handleLeaderStatus(item, "已完成")}
+                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                          isDone
+                                            ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                        }`}
+                                      >
+                                        直式完成
+                                      </button>
+                                    )}
+
+                                    {steps.isElbow && (
+                                      <button
+                                        type="button"
+                                        disabled={isPending}
+                                        onClick={() => void handleLeaderStatus(item, "已完成")}
+                                        className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
+                                          isDone
+                                            ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                            : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
+                                        }`}
+                                      >
+                                        彎頭完成
+                                      </button>
+                                    )}
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setIssueTarget(item)}
+                                      className="ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
+                                    >
+                                      <AlertTriangle className="h-3 w-3" />
+                                      異常回報
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* === 新增排程彈窗（標題右方切換配送方式 + 底部正中央顯示休息日提醒）=== */}
+      <SafeFormModal
+        open={createOpen}
+        title="新增排程"
+        headerExtra={
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => setDeliveryMethod(m)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  deliveryMethod === m
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+        }
+        isDirty={isCreateDirty}
+        onClose={() => setCreateOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex-1 text-center">
+              {shipDateRestInfo.isRestDay && (
+                <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-bold text-[var(--error)]">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  預定出貨為休息日（{shipDateRestInfo.label}）
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setCreateOpen(false)}
+                className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={submitting || !isOnline || !customerName.trim() || validLines.length === 0}
+                onClick={() => {
+                  if (moConflict.exists) {
+                    setMoConfirmOpen(true);
+                    return;
+                  }
+                  void executeCreate();
+                }}
+                className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              >
+                {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
+                建立排程 ({validLines.length} 項)
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="min-h-[460px] space-y-4 text-xs pb-16">
+          {/* 第 1 列：客戶名稱（左） + 工程名稱（右，選填） */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">客戶名稱</label>
+              <input
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="輸入客戶名稱"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">工程名稱（選填）</label>
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                placeholder="輸入工程名稱"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* 第 2 列：製造單號 OO（左，選填） + 預定出貨日（右） */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">製造單號（選填）</label>
+              <div className="flex items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] focus-within:border-[var(--primary)]">
+                <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2.5 py-2 font-mono text-xs font-bold">
+                  OO
+                </span>
+                <input
+                  type="text"
+                  value={moSuffix}
+                  onChange={(e) =>
+                    setMoSuffix(e.target.value.replace(/^OO/i, "").replace(/\s+/g, ""))
+                  }
+                  placeholder="1151213001"
+                  className="w-full bg-transparent px-2.5 py-2 font-mono text-xs focus:outline-none"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">預定出貨日</label>
+              <DatePickerInput value={shipDate} onChange={setShipDate} />
+            </div>
+          </div>
+
+          {moConflict.exists && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50/80 p-2.5 space-y-1 text-[11px] text-[var(--error)]">
+              <div className="flex items-center gap-1 font-bold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                此製造單號（{fullMoNo}）已建立，請確認是否為同單拆廠：
+              </div>
+              {moConflict.schedules.map((s) => (
+                <div key={s.id} className="pl-4 text-[var(--foreground)]">
+                  · 生產排程：{s.customer_name}（{s.factory_code} · {s.ship_date}）
+                </div>
+              ))}
+              {moConflict.reservations.map((r) => (
+                <div key={r.id} className="pl-4 text-[var(--foreground)]">
+                  · 客戶預扣：{r.customer_project}（{r.sku} · {SITE_LABELS[r.site_code]}）
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 第 4 列：多品項產品編號清單（自動歸類主體／另件，只需填一格必填數量） */}
+          <div className="space-y-2 border-t border-[var(--border)] pt-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--foreground)]">
+                產品編號 ({lines.length})
+              </span>
+              <button
+                type="button"
+                onClick={addLine}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1 text-[11px] font-bold text-[var(--site-js1-text)] hover:opacity-90"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新增產品
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              {lines.map((line, idx) => (
+                <div
+                  key={line.key}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                        品項 #{idx + 1}
+                      </span>
+                      {/* 每個品項獨立選擇生產廠區 JS1 / JSH（支援同張單直式 JS1 + 彎頭 JSH） */}
+                      <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
+                        {(["JS1", "JSH"] as const).map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => updateLine(line.key, { factoryCode: f })}
+                            className={`rounded px-2 py-0.5 font-mono text-[10px] font-bold transition-colors ${
+                              line.factoryCode === f
+                                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                            }`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                      </div>
+                      {line.attribute && (
+                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--foreground)]">
+                          {line.attribute}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {!line.sku && (
+                        <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
+                          {LINE_CATEGORIES.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => {
+                                if (line.query.trim()) {
+                                  searchLineSku(line.key, line.query, cat);
+                                } else {
+                                  updateLine(line.key, { category: cat });
+                                }
+                              }}
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                                line.category === cat
+                                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {lines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeLine(line.key)}
+                          className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-[var(--error)] hover:underline"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          移除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {line.sku ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--primary)] bg-[var(--card)] px-2.5 py-1.5">
+                      <div className="min-w-0">
+                        <div className="font-mono font-bold text-[var(--foreground)]">
+                          {line.sku}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                          {line.specSummary}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateLine(line.key, {
+                            sku: "",
+                            specSummary: "",
+                            attribute: "",
+                            unit: "",
+                            query: "",
+                            results: [],
+                          })
+                        }
+                        className="shrink-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                      >
+                        重選
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="relative">
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+                        <input
+                          type="text"
+                          value={line.query}
+                          onChange={(e) => searchLineSku(line.key, e.target.value)}
+                          placeholder="搜尋編號或規格"
+                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] py-1.5 pl-8 pr-7 text-xs focus:border-[var(--primary)] focus:outline-none"
+                        />
+                        {line.searching && (
+                          <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-[var(--muted-foreground)]" />
+                        )}
+                      </div>
+                      {line.results.length > 0 && (
+                        <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-48 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-xl scrollbar-thin">
+                          {line.results.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() =>
+                                updateLine(line.key, {
+                                  sku: item.sku,
+                                  specSummary: item.spec_summary,
+                                  attribute: item.attribute,
+                                  unit: item.unit || "支",
+                                  results: [],
+                                })
+                              }
+                              className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--secondary)]"
+                            >
+                              <div className="font-mono font-bold">{item.sku}</div>
+                              <div className="truncate text-[11px] text-[var(--muted-foreground)]">
+                                {item.spec_summary}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 必填單一數量欄（單位顯示於右側） */}
+                  <QuantityInput
+                    size="sm"
+                    min={1}
+                    value={line.qty}
+                    rightLabel={line.unit ? `數量(${line.unit})` : "數量(支/只/片)"}
+                    onChange={(nextQty) => updateLine(line.key, { qty: nextQty })}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* 規格備註 */}
+          <div>
+            <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
+            <input
+              type="text"
+              value={specNote}
+              onChange={(e) => setSpecNote(e.target.value)}
+              placeholder="輸入備註"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+
+          {formError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {formError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      {/* 製造單號重複確認 */}
+      <NoticeDialog
+        open={moConfirmOpen}
+        mode="confirm"
+        title="貼心提醒"
+        message={`製造單號「${fullMoNo}」已存在，確定要建立（如拆廠排產）嗎？`}
+        confirmText="仍要建立"
+        cancelText="取消"
+        danger
+        onConfirm={() => {
+          setMoConfirmOpen(false);
+          void executeCreate();
+        }}
+        onCancel={() => setMoConfirmOpen(false)}
+      />
+
+      {/* 組長異常回報 */}
+      <NoticeDialog
+        open={Boolean(issueTarget)}
+        mode="prompt"
+        title="貼心提醒 · 現場異常回報"
+        message={
+          issueTarget
+            ? `回報「${issueTarget.customer_name} · ${issueTarget.shanghua_mo_no || "待補單號"}」生產異常：`
+            : ""
+        }
+        placeholder="輸入異常原因（必填）"
+        requiredInput
+        confirmText="送出異常"
+        cancelText="取消"
+        danger
+        onConfirm={(val) => void handleReportIssue(val)}
+        onCancel={() => setIssueTarget(null)}
+      />
+    </div>
+  );
+}

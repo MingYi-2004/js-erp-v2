@@ -1,0 +1,324 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import type { ActiveInventoryItem, InventoryBalanceRow, SiteCode } from "@/types/erp";
+
+const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
+
+export async function GET(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ items: [], total: 0 });
+  }
+
+  const { searchParams } = new URL(req.url);
+  const singleSku = (searchParams.get("sku") || "").trim();
+  const natureOrderRaw = (searchParams.get("natureOrder") || "").trim();
+  const hiddenRaw = (searchParams.get("hiddenNatures") || "").trim();
+  const hiddenSet = new Set(
+    hiddenRaw ? hiddenRaw.split(",").map((s) => s.trim()).filter(Boolean) : []
+  );
+  const q = (searchParams.get("q") || "").trim().toLowerCase();
+  const siteFilter = (searchParams.get("site") || "").trim() as SiteCode | "";
+  const alertOnly = searchParams.get("alertOnly") === "true";
+
+  try {
+    const supabase = getSupabaseServerClient();
+
+    // 單筆 SKU 即時查詢（供型錄查料右側詳情卡使用）
+    if (singleSku) {
+      const [balRes, resRes, poRes] = await Promise.all([
+        supabase.from("inventory_balances").select("*").eq("sku", singleSku),
+        supabase
+          .from("reservations")
+          .select("*")
+          .eq("sku", singleSku)
+          .eq("is_voided", false)
+          .gt("remaining_qty", 0)
+          .order("due_date", { ascending: true }),
+        supabase
+          .from("purchase_orders")
+          .select("id, po_no, supplier_name, ordered_qty, received_qty, due_date, is_confirmed")
+          .eq("sku", singleSku)
+          .eq("is_voided", false)
+          .eq("is_closed", false)
+          .order("due_date", { ascending: true }),
+      ]);
+
+      const balances = (balRes.data ?? []) as InventoryBalanceRow[];
+      const activeReservations = resRes.data ?? [];
+      const pendingPos = (poRes.data ?? []).filter(
+        (p) => (p.received_qty ?? 0) < (p.ordered_qty ?? 0)
+      );
+      let js1 = 0;
+      let jsh = 0;
+      let w3 = 0;
+      let safety = 0;
+      for (const b of balances) {
+        if (b.site_code === "JS1") js1 += b.on_hand_qty;
+        else if (b.site_code === "JSH") jsh += b.on_hand_qty;
+        else if (b.site_code === "W3") w3 += b.on_hand_qty;
+        if (b.safety_stock > safety) safety = b.safety_stock;
+      }
+      const reservedQty = activeReservations.reduce((s, r) => s + (r.remaining_qty || 0), 0);
+      const inTransitQty = pendingPos.reduce(
+        (s, p) => s + Math.max(0, (p.ordered_qty || 0) - (p.received_qty || 0)),
+        0
+      );
+
+      return NextResponse.json({
+        sku: singleSku,
+        js1_qty: js1,
+        jsh_qty: jsh,
+        w3_qty: w3,
+        total_on_hand: js1 + jsh + w3,
+        safety_stock: safety,
+        reserved_qty: reservedQty,
+        available_qty: js1 + jsh + w3 - reservedQty,
+        in_transit_qty: inTransitQty,
+        balances,
+        reservations: activeReservations,
+        pending_pos: pendingPos,
+      });
+    }
+
+    // 活躍品項總覽：只撈取有實體庫存、有設安全庫存、有進行中預扣或有在途訂單的料號
+    const [balRes, resRes, poRes, schedRes] = await Promise.all([
+      supabase
+        .from("inventory_balances")
+        .select("*")
+        .or("on_hand_qty.neq.0,safety_stock.gt.0"),
+      supabase
+        .from("reservations")
+        .select("sku, site_code, remaining_qty")
+        .eq("is_voided", false)
+        .gt("remaining_qty", 0),
+      supabase
+        .from("purchase_orders")
+        .select("sku, ordered_qty, received_qty")
+        .eq("is_voided", false)
+        .eq("is_closed", false),
+      supabase
+        .from("production_schedules")
+        .select("sku, factory_code, main_qty, part_qty")
+        .eq("is_voided", false)
+        .neq("status", "已完成")
+        .neq("sku", ""),
+    ]);
+
+    if (balRes.error) throw balRes.error;
+    if (resRes.error) throw resRes.error;
+
+    const balances = (balRes.data ?? []) as InventoryBalanceRow[];
+    const activeReservations = resRes.data ?? [];
+    const activePos = poRes.error ? [] : (poRes.data ?? []);
+    // 若尚未執行 003 migration 無 sku 欄位，優雅略過
+    const activeScheds = schedRes.error ? [] : (schedRes.data ?? []);
+
+    const activeSkuSet = new Set<string>();
+    for (const b of balances) activeSkuSet.add(b.sku);
+    for (const r of activeReservations) activeSkuSet.add(r.sku);
+    for (const p of activePos) {
+      if ((p.ordered_qty ?? 0) > (p.received_qty ?? 0)) activeSkuSet.add(p.sku);
+    }
+    for (const s of activeScheds) {
+      if (s.sku) activeSkuSet.add(s.sku);
+    }
+
+    const activeSkus = Array.from(activeSkuSet);
+    if (activeSkus.length === 0) {
+      return NextResponse.json({ items: [], total: 0 });
+    }
+
+    // 批次補齊型錄規格
+    const catalogMap = new Map<string, Record<string, unknown>>();
+    for (let i = 0; i < activeSkus.length; i += 200) {
+      const chunk = activeSkus.slice(i, i + 200);
+      const { data: catRows, error: catErr } = await supabase
+        .from("product_catalog")
+        .select(
+          "sku, nature, attribute, material, w1_label, w1_mm, h_label, form_type, body_thickness, spec_summary, unit, default_supplier"
+        )
+        .in("sku", chunk);
+      if (catErr) throw catErr;
+      for (const c of catRows ?? []) {
+        catalogMap.set(c.sku, c);
+      }
+    }
+
+    const balBySku = new Map<string, InventoryBalanceRow[]>();
+    for (const b of balances) {
+      const list = balBySku.get(b.sku) ?? [];
+      list.push(b);
+      balBySku.set(b.sku, list);
+    }
+
+    const resBySku = new Map<string, number>();
+    for (const r of activeReservations) {
+      resBySku.set(r.sku, (resBySku.get(r.sku) ?? 0) + (r.remaining_qty || 0));
+    }
+
+    const poBySku = new Map<string, number>();
+    for (const p of activePos) {
+      const rem = Math.max(0, (p.ordered_qty || 0) - (p.received_qty || 0));
+      if (rem > 0) poBySku.set(p.sku, (poBySku.get(p.sku) ?? 0) + rem);
+    }
+
+    const js1SchedBySku = new Map<string, number>();
+    const jshSchedBySku = new Map<string, number>();
+    for (const s of activeScheds) {
+      if (!s.sku) continue;
+      const qVal = (s.main_qty || 0) + (s.part_qty || 0);
+      if (s.factory_code === "JS1") {
+        js1SchedBySku.set(s.sku, (js1SchedBySku.get(s.sku) ?? 0) + qVal);
+      } else if (s.factory_code === "JSH") {
+        jshSchedBySku.set(s.sku, (jshSchedBySku.get(s.sku) ?? 0) + qVal);
+      }
+    }
+
+    const items: ActiveInventoryItem[] = [];
+    for (const sku of activeSkus) {
+      const cat = catalogMap.get(sku);
+      if (!cat) continue;
+      const nature = String(cat.nature || "其他");
+      if (hiddenSet.has(nature)) continue;
+
+      const skuBalances = balBySku.get(sku) ?? [];
+      let js1 = 0;
+      let jsh = 0;
+      let w3 = 0;
+      let safety = 0;
+      for (const b of skuBalances) {
+        if (b.site_code === "JS1") js1 += b.on_hand_qty;
+        else if (b.site_code === "JSH") jsh += b.on_hand_qty;
+        else if (b.site_code === "W3") w3 += b.on_hand_qty;
+        if (b.safety_stock > safety) safety = b.safety_stock;
+      }
+
+      if (siteFilter === "JS1" && js1 === 0) continue;
+      if (siteFilter === "JSH" && jsh === 0) continue;
+      if (siteFilter === "W3" && w3 === 0) continue;
+
+      const totalOnHand = js1 + jsh + w3;
+      const reservedQty = resBySku.get(sku) ?? 0;
+      const availableQty = totalOnHand - reservedQty;
+
+      let alertLevel: "red" | "yellow" | "ok" = "ok";
+      if (totalOnHand < 0 || (safety > 0 && totalOnHand < safety)) {
+        alertLevel = "red";
+      } else if (availableQty < 0 || (safety > 0 && availableQty < safety)) {
+        alertLevel = "yellow";
+      }
+
+      if (alertOnly && alertLevel === "ok") continue;
+
+      const specSummary = String(cat.spec_summary || "");
+      if (q) {
+        const hay = `${sku} ${specSummary} ${nature}`.toLowerCase();
+        const tokens = q.split(/\s+/).filter(Boolean);
+        if (!tokens.every((t) => hay.includes(t))) continue;
+      }
+
+      items.push({
+        sku,
+        nature,
+        attribute: String(cat.attribute || ""),
+        material: String(cat.material || ""),
+        w1_label: String(cat.w1_label || ""),
+        w1_mm: (cat.w1_mm as number | null) ?? null,
+        h_label: String(cat.h_label || ""),
+        form_type: String(cat.form_type || ""),
+        body_thickness: String(cat.body_thickness || ""),
+        spec_summary: specSummary,
+        unit: String(cat.unit || "支"),
+        default_supplier: (cat.default_supplier as string | null) ?? null,
+        js1_qty: js1,
+        jsh_qty: jsh,
+        w3_qty: w3,
+        js1_sched_qty: js1SchedBySku.get(sku) ?? 0,
+        jsh_sched_qty: jshSchedBySku.get(sku) ?? 0,
+        in_transit_qty: poBySku.get(sku) ?? 0,
+        total_on_hand: totalOnHand,
+        safety_stock: safety,
+        reserved_qty: reservedQty,
+        available_qty: availableQty,
+        alert_level: alertLevel,
+        balances: skuBalances,
+      });
+    }
+
+    // 依照個人性質順序 + 強制產品編號 0→9, A→Z 排序
+    const requestedOrder = natureOrderRaw
+      ? natureOrderRaw.split(",").map((s) => s.trim()).filter(Boolean)
+      : ["通用", "線槽", "線架", "燈槽"];
+    const orderList = Array.from(new Set([...requestedOrder, ...ALL_NATURES_FALLBACK]));
+
+    items.sort((a, b) => {
+      const ia = orderList.indexOf(a.nature);
+      const ib = orderList.indexOf(b.nature);
+      const ra = ia === -1 ? 999 : ia;
+      const rb = ib === -1 ? 999 : ib;
+      if (ra !== rb) return ra - rb;
+      return a.sku.localeCompare(b.sku, "en");
+    });
+
+    return NextResponse.json({ items, total: items.length });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "讀取庫存失敗", items: [], total: 0 },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+  try {
+    const body = (await req.json()) as {
+      sku?: string;
+      site_code?: SiteCode;
+      stock_condition?: string;
+      color_code?: string;
+      safety_stock?: number;
+      storage_location?: string;
+    };
+
+    const sku = (body.sku || "").trim();
+    const site = body.site_code;
+    if (!sku || !site) {
+      return NextResponse.json({ error: "請提供料號與廠區" }, { status: 400 });
+    }
+
+    const cond = (body.stock_condition || "成品").trim();
+    const color = (body.color_code || "無").trim() || "無";
+    const supabase = getSupabaseServerClient();
+
+    const { data, error } = await supabase
+      .from("inventory_balances")
+      .upsert(
+        {
+          sku,
+          site_code: site,
+          stock_condition: cond,
+          color_code: color,
+          ...(typeof body.safety_stock === "number"
+            ? { safety_stock: Math.max(0, Math.floor(body.safety_stock)) }
+            : {}),
+          ...(typeof body.storage_location === "string"
+            ? { storage_location: body.storage_location.trim() }
+            : {}),
+        },
+        { onConflict: "sku,site_code,stock_condition,color_code" }
+      )
+      .select()
+      .single();
+
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true, balance: data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "更新失敗" },
+      { status: 500 }
+    );
+  }
+}
