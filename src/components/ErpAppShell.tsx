@@ -25,6 +25,7 @@ import {
   ChevronRight,
   Pencil,
   Loader2,
+  Menu,
 } from "lucide-react";
 import {
   SCHEDULE_STATUSES,
@@ -210,6 +211,7 @@ export function ErpAppShell() {
   const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
 
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // 庫存異動彈窗狀態
   const [stockModalOpen, setStockModalOpen] = useState(false);
@@ -2209,7 +2211,15 @@ export function ErpAppShell() {
       {/* 中間主區域 */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3.5 md:px-4">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="開啟選單"
+              className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
             <h1 className="truncate text-sm font-bold text-[var(--foreground)]">
               {activeNav.label}
             </h1>
@@ -2418,6 +2428,131 @@ export function ErpAppShell() {
           );
         })}
       </nav>
+
+      {/* 手機直向完整左側選單抽屜（含全部功能頁、權限管理與個人密碼／登出） */}
+      {mobileNavOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex bg-black/35"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <div
+            className="flex h-full w-64 max-w-[82vw] flex-col border-r border-[var(--border)] bg-[var(--sidebar)] shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="border-b border-[var(--border)] px-3.5 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    setPasswordModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
+                >
+                  <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                  <span className="truncate">{currentUserName}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="關閉選單"
+                  className="rounded-md border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="text-[11px] font-mono text-[var(--muted-foreground)]">
+                {todayText || "—"}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCommsInitialTab("messages");
+                    setActiveTab("comms");
+                    setMobileNavOpen(false);
+                  }}
+                  className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px]"
+                >
+                  <span className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
+                    <MessageSquare className="h-3 w-3 text-[var(--primary)]" />
+                    通聯
+                  </span>
+                  <strong>{pendingComms}</strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCommsInitialTab("memos");
+                    setActiveTab("comms");
+                    setMobileNavOpen(false);
+                  }}
+                  className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px]"
+                >
+                  <span className="inline-flex items-center gap-1 text-[var(--muted-foreground)]">
+                    <StickyNote className="h-3 w-3 text-[var(--warning)]" />
+                    備忘
+                  </span>
+                  <strong>{pendingMemos}</strong>
+                </button>
+              </div>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scrollbar-thin">
+              {NAV_ITEMS.filter((i) => i.id !== "admin").map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileNavOpen(false);
+                      setMobileSheetOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                      isActive
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {isAdminAccount && (() => {
+              const adminNav = NAV_ITEMS.find((i) => i.id === "admin");
+              if (!adminNav) return null;
+              const Icon = adminNav.icon;
+              const isActive = activeTab === "admin";
+              return (
+                <div className="border-t border-[var(--border)] p-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab("admin");
+                      setMobileNavOpen(false);
+                      setMobileSheetOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                      isActive
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{adminNav.label}</span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
 
       {/* 手機端底部滑出抽屜 */}
       {mobileSheetOpen && hasMobileSelection && (
