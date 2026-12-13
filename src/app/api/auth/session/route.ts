@@ -12,101 +12,89 @@ import {
 export async function GET(req: NextRequest) {
   const session = getSessionFromRequest(req);
 
+  // 未登入時不回傳任何員工或協力廠名單，避免公開網址外洩組織資訊
+  if (!session) {
+    return NextResponse.json({
+      authenticated: false,
+      user: null,
+      hasPassword: false,
+    });
+  }
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({
-      authenticated: Boolean(session),
+      authenticated: true,
       user: session,
-      staffOptions: [],
-      supplierOptions: [],
-      migrationRequired: false,
+      hasPassword: false,
     });
   }
 
   try {
     const supabase = getSupabaseServerClient();
-    const [deptRes, staffRes, supRes] = await Promise.all([
-      supabase.from("departments").select("id, name, sort_order").order("sort_order", { ascending: true }),
-      supabase
-        .from("staff_members")
-        .select("*")
-        .eq("is_active", true)
-        .order("display_name", { ascending: true }),
-      supabase
+
+    if (session.kind === "supplier") {
+      const { data: sup } = await supabase
         .from("suppliers")
-        .select("id, name, supplier_type, is_active, password_hash")
-        .eq("is_active", true)
-        .order("name", { ascending: true }),
-    ]);
+        .select("id, name, is_active, password_hash")
+        .eq("id", session.id)
+        .maybeSingle();
 
-    const deptMap = new Map<string, string>();
-    for (const d of deptRes.data ?? []) deptMap.set(d.id, d.name);
-
-    // 若尚未執行 005_auth_passwords.sql（suppliers.password_hash 不存在），相容回退
-    let supList: Array<{ id: string; name: string; supplier_type: string; password_hash?: string | null }> =
-      supRes.data ?? [];
-    let migrationRequired = false;
-
-    if (supRes.error?.message?.includes("password_hash")) {
-      migrationRequired = true;
-      const fbSup = await supabase
-        .from("suppliers")
-        .select("id, name, supplier_type, is_active")
-        .eq("is_active", true)
-        .order("name", { ascending: true });
-      supList = fbSup.data ?? [];
-    }
-
-    const staffRows = staffRes.data ?? [];
-    if (staffRows.length > 0 && !("password_hash" in staffRows[0])) {
-      migrationRequired = true;
-    }
-
-    // 若已登入為內部同仁，即時刷新資料庫最新權限
-    let refreshedUser: SessionPayload | null = session;
-    if (session && session.kind === "staff") {
-      const liveMember = staffRows.find((s) => s.id === session.id);
-      if (liveMember) {
-        const isAdmin = Boolean(
-          liveMember.is_admin || String(liveMember.display_name || "").trim() === "陳明義"
-        );
-        refreshedUser = {
-          ...session,
-          display_name: liveMember.display_name,
-          is_admin: isAdmin,
-          department_name: liveMember.department_id
-            ? deptMap.get(liveMember.department_id) || "未分配"
-            : "未分配",
-          job_title: liveMember.job_title || "行政",
-          factory_scope: liveMember.factory_scope || "ALL",
-          line_scope: liveMember.line_scope || "ALL",
-          can_schedule: isAdmin || Boolean(liveMember.can_schedule),
-          can_confirm_mo: isAdmin || Boolean(liveMember.can_confirm_mo),
-          can_order_supplier: isAdmin || Boolean(liveMember.can_order_supplier),
-          can_approve_audit: isAdmin || Boolean(liveMember.can_approve_audit),
-          can_reverse_tx: isAdmin || Boolean(liveMember.can_reverse_tx),
-          can_void_docs: isAdmin || Boolean(liveMember.can_void_docs),
-          can_manage_catalog: isAdmin || Boolean(liveMember.can_manage_catalog),
-        };
+      if (!sup || !sup.is_active) {
+        return NextResponse.json({ authenticated: false, user: null, hasPassword: false });
       }
+
+      return NextResponse.json({
+        authenticated: true,
+        user: { ...session, display_name: sup.name, supplier_name: sup.name },
+        hasPassword: Boolean(sup.password_hash),
+      });
     }
+
+    const { data: liveMember } = await supabase
+      .from("staff_members")
+      .select("*")
+      .eq("id", session.id)
+      .maybeSingle();
+
+    if (!liveMember || !liveMember.is_active) {
+      return NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+    }
+
+    let deptName = session.department_name || "未分配";
+    if (liveMember.department_id) {
+      const { data: dept } = await supabase
+        .from("departments")
+        .select("name")
+        .eq("id", liveMember.department_id)
+        .maybeSingle();
+      if (dept?.name) deptName = dept.name;
+    }
+
+    const isAdmin = Boolean(
+      liveMember.is_admin || String(liveMember.display_name || "").trim() === "陳明義"
+    );
+
+    const refreshedUser: SessionPayload = {
+      ...session,
+      display_name: liveMember.display_name,
+      is_admin: isAdmin,
+      department_name: deptName,
+      job_title: liveMember.job_title || "行政",
+      factory_scope: liveMember.factory_scope || "ALL",
+      line_scope: liveMember.line_scope || "ALL",
+      can_schedule: isAdmin || Boolean(liveMember.can_schedule),
+      can_confirm_mo: isAdmin || Boolean(liveMember.can_confirm_mo),
+      can_order_supplier: isAdmin || Boolean(liveMember.can_order_supplier),
+      can_approve_audit: isAdmin || Boolean(liveMember.can_approve_audit),
+      can_reverse_tx: isAdmin || Boolean(liveMember.can_reverse_tx),
+      can_void_docs: isAdmin || Boolean(liveMember.can_void_docs),
+      can_manage_catalog: isAdmin || Boolean(liveMember.can_manage_catalog),
+    };
 
     return NextResponse.json({
-      authenticated: Boolean(refreshedUser),
+      authenticated: true,
       user: refreshedUser,
-      migrationRequired,
-      staffOptions: staffRows.map((s) => ({
-        id: s.id,
-        display_name: s.display_name,
-        department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
-        job_title: s.job_title || "行政",
-        has_password: Boolean(s.password_hash),
-      })),
-      supplierOptions: supList.map((s) => ({
-        id: s.id,
-        name: s.name,
-        supplier_type: s.supplier_type,
-        has_password: Boolean(s.password_hash),
-      })),
+      hasPassword: Boolean(liveMember.password_hash),
     });
   } catch (err) {
     return NextResponse.json(
@@ -114,8 +102,7 @@ export async function GET(req: NextRequest) {
         error: err instanceof Error ? err.message : "讀取登入狀態失敗",
         authenticated: false,
         user: null,
-        staffOptions: [],
-        supplierOptions: [],
+        hasPassword: false,
       },
       { status: 500 }
     );
@@ -130,18 +117,21 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       kind?: "staff" | "supplier";
-      id?: string;
+      name?: string;
       password?: string;
       remember?: boolean;
     };
 
     const kind = body.kind === "supplier" ? "supplier" : "staff";
-    const id = (body.id || "").trim();
+    const name = (body.name || "").trim();
     const password = String(body.password ?? "");
     const remember = body.remember !== false;
 
-    if (!id) {
-      return NextResponse.json({ error: "請選擇登入帳號" }, { status: 400 });
+    if (!name) {
+      return NextResponse.json(
+        { error: kind === "supplier" ? "請輸入協力廠名稱" : "請輸入姓名" },
+        { status: 400 }
+      );
     }
 
     const supabase = getSupabaseServerClient();
@@ -152,16 +142,12 @@ export async function POST(req: NextRequest) {
       const { data: sup, error } = await supabase
         .from("suppliers")
         .select("*")
-        .eq("id", id)
+        .eq("name", name)
         .eq("is_active", true)
-        .single();
+        .maybeSingle();
 
-      if (error || !sup) {
-        return NextResponse.json({ error: "找不到該協力廠帳號" }, { status: 404 });
-      }
-
-      if (!verifyPassword(password, sup.password_hash)) {
-        return NextResponse.json({ error: "密碼錯誤，請重新輸入" }, { status: 401 });
+      if (error || !sup || !verifyPassword(password, sup.password_hash)) {
+        return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
       }
 
       payload = {
@@ -183,16 +169,12 @@ export async function POST(req: NextRequest) {
       const { data: member, error } = await supabase
         .from("staff_members")
         .select("*")
-        .eq("id", id)
+        .eq("display_name", name)
         .eq("is_active", true)
-        .single();
+        .maybeSingle();
 
-      if (error || !member) {
-        return NextResponse.json({ error: "找不到該同仁帳號" }, { status: 404 });
-      }
-
-      if (!verifyPassword(password, member.password_hash)) {
-        return NextResponse.json({ error: "密碼錯誤，請重新輸入" }, { status: 401 });
+      if (error || !member || !verifyPassword(password, member.password_hash)) {
+        return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
       }
 
       let deptName = "未分配";

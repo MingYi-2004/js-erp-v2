@@ -53,11 +53,7 @@ import { SuppliersPanel } from "@/components/SuppliersPanel";
 import { SupplierPortalShell } from "@/components/SupplierPortalShell";
 import { CommsPanel } from "@/components/CommsPanel";
 import { AdminPanel } from "@/components/AdminPanel";
-import {
-  LoginScreen,
-  type StaffLoginOption,
-  type SupplierLoginOption,
-} from "@/components/LoginScreen";
+import { LoginScreen } from "@/components/LoginScreen";
 import { PasswordModal } from "@/components/PasswordModal";
 import type { SessionPayload } from "@/lib/auth";
 import { StockActionModal } from "@/components/StockActionModal";
@@ -171,8 +167,7 @@ export function ErpAppShell() {
 
   const [authLoading, setAuthLoading] = useState(true);
   const [sessionUser, setSessionUser] = useState<SessionPayload | null>(null);
-  const [staffLoginOptions, setStaffLoginOptions] = useState<StaffLoginOption[]>([]);
-  const [supplierLoginOptions, setSupplierLoginOptions] = useState<SupplierLoginOption[]>([]);
+  const [currentAccountHasPassword, setCurrentAccountHasPassword] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
   const currentUserName = sessionUser?.display_name || CURRENT_USER_NAME;
@@ -321,12 +316,10 @@ export function ErpAppShell() {
       const json = (await res.json()) as {
         authenticated?: boolean;
         user?: SessionPayload | null;
-        staffOptions?: StaffLoginOption[];
-        supplierOptions?: SupplierLoginOption[];
+        hasPassword?: boolean;
       };
       setSessionUser(json.authenticated && json.user ? json.user : null);
-      setStaffLoginOptions(json.staffOptions ?? []);
-      setSupplierLoginOptions(json.supplierOptions ?? []);
+      setCurrentAccountHasPassword(Boolean(json.hasPassword));
     } catch {
       // ignore
     } finally {
@@ -2007,11 +2000,6 @@ export function ErpAppShell() {
         (selectedReservation || selectedPickup))
   );
 
-  const currentAccountHasPassword =
-    sessionUser?.kind === "supplier"
-      ? Boolean(supplierLoginOptions.find((s) => s.id === sessionUser.id)?.has_password)
-      : Boolean(staffLoginOptions.find((s) => s.id === sessionUser?.id)?.has_password);
-
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--background)] text-xs text-[var(--muted-foreground)]">
@@ -2024,8 +2012,6 @@ export function ErpAppShell() {
   if (!sessionUser) {
     return (
       <LoginScreen
-        staffOptions={staffLoginOptions}
-        supplierOptions={supplierLoginOptions}
         onLoggedIn={(user) => {
           setSessionUser(user);
           void refreshAuthSession();

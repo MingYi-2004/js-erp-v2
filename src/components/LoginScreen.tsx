@@ -1,61 +1,25 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { Lock, LogIn, Loader2, Building2, Users, KeyRound } from "lucide-react";
+import React, { useState } from "react";
+import { LogIn, Loader2, Building2, Users, KeyRound, User } from "lucide-react";
 import type { SessionPayload } from "@/lib/auth";
 
-export interface StaffLoginOption {
-  id: string;
-  display_name: string;
-  department_name: string;
-  job_title: string;
-  has_password: boolean;
-}
-
-export interface SupplierLoginOption {
-  id: string;
-  name: string;
-  supplier_type: string;
-  has_password: boolean;
-}
-
 interface LoginScreenProps {
-  staffOptions: StaffLoginOption[];
-  supplierOptions: SupplierLoginOption[];
   onLoggedIn: (user: SessionPayload) => void;
 }
 
-export function LoginScreen({
-  staffOptions,
-  supplierOptions,
-  onLoggedIn,
-}: LoginScreenProps) {
+export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   const [kind, setKind] = useState<"staff" | "supplier">("staff");
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [accountName, setAccountName] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  const selectedStaff = useMemo(
-    () => (kind === "staff" ? staffOptions.find((s) => s.id === selectedId) ?? null : null),
-    [kind, staffOptions, selectedId]
-  );
-
-  const selectedSupplier = useMemo(
-    () => (kind === "supplier" ? supplierOptions.find((s) => s.id === selectedId) ?? null : null),
-    [kind, supplierOptions, selectedId]
-  );
-
-  const requiresPassword =
-    kind === "staff"
-      ? Boolean(selectedStaff?.has_password)
-      : Boolean(selectedSupplier?.has_password);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId) {
-      setErrorMsg("請先選擇登入帳號");
+    if (!accountName.trim()) {
+      setErrorMsg(kind === "supplier" ? "請輸入協力廠名稱" : "請輸入姓名");
       return;
     }
     setErrorMsg("");
@@ -66,7 +30,7 @@ export function LoginScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind,
-          id: selectedId,
+          name: accountName.trim(),
           password,
           remember,
         }),
@@ -77,7 +41,7 @@ export function LoginScreen({
         error?: string;
       };
       if (!res.ok || !json.ok || !json.user) {
-        setErrorMsg(json.error || "登入失敗");
+        setErrorMsg(json.error || "帳號或密碼錯誤");
         return;
       }
       onLoggedIn(json.user);
@@ -93,7 +57,7 @@ export function LoginScreen({
       <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-sm overflow-hidden">
         <div className="border-b border-[var(--border)] bg-[var(--sidebar)] px-6 py-5 text-center space-y-1">
           <h1 className="text-base font-bold text-[var(--foreground)]">靖聖輔助型 ERP V2</h1>
-          <p className="text-xs text-[var(--muted-foreground)]">請選擇登入身份</p>
+          <p className="text-xs text-[var(--muted-foreground)]">請輸入帳號登入</p>
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4 text-xs">
@@ -103,7 +67,7 @@ export function LoginScreen({
               type="button"
               onClick={() => {
                 setKind("staff");
-                setSelectedId("");
+                setAccountName("");
                 setPassword("");
                 setErrorMsg("");
               }}
@@ -120,7 +84,7 @@ export function LoginScreen({
               type="button"
               onClick={() => {
                 setKind("supplier");
-                setSelectedId("");
+                setAccountName("");
                 setPassword("");
                 setErrorMsg("");
               }}
@@ -135,78 +99,46 @@ export function LoginScreen({
             </button>
           </div>
 
-          {/* 選擇帳號 */}
+          {/* 手動輸入帳號 */}
           <div>
             <label className="mb-1.5 block font-semibold">
-              {kind === "staff" ? "選擇同仁姓名" : "選擇協力廠"}
+              {kind === "staff" ? "姓名" : "協力廠名稱"}
             </label>
-            {kind === "staff" ? (
-              <select
-                value={selectedId}
+            <div className="relative">
+              <User className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                autoFocus
+                autoComplete="username"
+                value={accountName}
                 onChange={(e) => {
-                  setSelectedId(e.target.value);
-                  setPassword("");
+                  setAccountName(e.target.value);
                   setErrorMsg("");
                 }}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-xs font-medium focus:border-[var(--primary)] focus:outline-none"
-              >
-                <option value="">請選擇姓名</option>
-                {staffOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.display_name}（{s.department_name} · {s.job_title}）
-                    {s.has_password ? " 🔒" : ""}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <select
-                value={selectedId}
-                onChange={(e) => {
-                  setSelectedId(e.target.value);
-                  setPassword("");
-                  setErrorMsg("");
-                }}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 text-xs font-medium focus:border-[var(--primary)] focus:outline-none"
-              >
-                <option value="">請選擇協力廠</option>
-                {supplierOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}（{s.supplier_type}）{s.has_password ? " 🔒" : ""}
-                  </option>
-                ))}
-              </select>
-            )}
+                placeholder={kind === "staff" ? "輸入姓名" : "輸入協力廠名稱"}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2.5 pl-9 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
           </div>
 
-          {/* 密碼欄：依帳號是否有設密碼動態顯示 */}
-          {selectedId && (
-            <div>
-              <label className="mb-1.5 flex items-center justify-between font-semibold">
-                <span className="inline-flex items-center gap-1">
-                  <Lock className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  登入密碼
-                </span>
-                {!requiresPassword && (
-                  <span className="font-normal text-[11px] text-[var(--success)]">
-                    未設密碼，可直接登入
-                  </span>
-                )}
-              </label>
-              {requiresPassword && (
-                <div className="relative">
-                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-                  <input
-                    type="password"
-                    autoFocus
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="輸入個人密碼"
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2.5 pl-9 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
-                  />
-                </div>
-              )}
+          {/* 手動輸入密碼 */}
+          <div>
+            <label className="mb-1.5 block font-semibold">密碼</label>
+            <div className="relative">
+              <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setErrorMsg("");
+                }}
+                placeholder="輸入密碼（未設密碼可留空）"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2.5 pl-9 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
             </div>
-          )}
+          </div>
 
           <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--secondary-foreground)]">
             <input
@@ -226,7 +158,7 @@ export function LoginScreen({
 
           <button
             type="submit"
-            disabled={submitting || !selectedId || (requiresPassword && !password)}
+            disabled={submitting || !accountName.trim()}
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] py-2.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
           >
             {submitting ? (
