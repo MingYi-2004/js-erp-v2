@@ -49,6 +49,8 @@ export function DatePickerInput({
 
   const [viewYear, setViewYear] = useState(initialParsed.y);
   const [viewMonth, setViewMonth] = useState(initialParsed.m);
+  const [pickerMode, setPickerMode] = useState<"day" | "month" | "year">("day");
+  const [decadeStart, setDecadeStart] = useState(() => Math.floor(initialParsed.y / 12) * 12);
 
   const restInfo = useMemo(() => getRestDayInfo(value), [value]);
 
@@ -57,6 +59,8 @@ export function DatePickerInput({
     const p = parseIso(value) || parseIso(todayIso)!;
     setViewYear(p.y);
     setViewMonth(p.m);
+    setDecadeStart(Math.floor(p.y / 12) * 12);
+    setPickerMode("day");
   }, [open, value, todayIso]);
 
   useEffect(() => {
@@ -128,56 +132,63 @@ export function DatePickerInput({
 
       {open && (
         <div className="absolute left-0 top-full z-[65] mt-1.5 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 shadow-xl">
-          <div className="mb-2 flex items-center justify-between">
-            <button
-              type="button"
-              onClick={() => shiftMonth(-1)}
-              className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-            </button>
-            <span className="text-xs font-bold text-[var(--foreground)]">
-              {viewYear} 年 {viewMonth + 1} 月
-            </span>
-            <button
-              type="button"
-              onClick={() => shiftMonth(1)}
-              className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
-            >
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold mb-1">
-            {WEEKDAYS.map((w, idx) => (
-              <div
-                key={w}
-                className={`py-1 ${
-                  idx === 0 || idx === 6 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"
-                }`}
-              >
-                {w}
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-7 gap-0.5 text-center">
-            {calendarCells.map((cell, idx) => {
-              if (!cell.day) return <div key={`empty_${idx}`} />;
-              const isSelected = cell.iso === value;
-              const isToday = cell.iso === todayIso;
-              const cellRest = getRestDayInfo(cell.iso);
-              return (
+          {pickerMode === "day" ? (
+            <>
+              <div className="mb-2 flex items-center justify-between">
                 <button
-                  key={cell.iso}
                   type="button"
-                  title={cellRest.holidayName || (cellRest.isWeekend ? cellRest.label : undefined)}
-                  onClick={() => {
-                    onChange(cell.iso);
-                    setOpen(false);
-                  }}
-                  className={`relative h-7 rounded-md font-mono text-xs transition-colors ${
-                    isSelected
+                  onClick={() => shiftMonth(-1)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickerMode("month")}
+                  title="點選切換月份與年份"
+                  className="rounded-md px-2 py-0.5 text-xs font-bold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  {viewYear} 年 {viewMonth + 1} 月
+                </button>
+                <button
+                  type="button"
+                  onClick={() => shiftMonth(1)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold mb-1">
+                {WEEKDAYS.map((w, idx) => (
+                  <div
+                    key={w}
+                    className={`py-1 ${
+                      idx === 0 || idx === 6 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {w}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-7 gap-0.5 text-center">
+                {calendarCells.map((cell, idx) => {
+                  if (!cell.day) return <div key={`empty_${idx}`} />;
+                  const isSelected = cell.iso === value;
+                  const isToday = cell.iso === todayIso;
+                  const cellRest = getRestDayInfo(cell.iso);
+                  return (
+                    <button
+                      key={cell.iso}
+                      type="button"
+                      title={cellRest.holidayName || (cellRest.isWeekend ? cellRest.label : undefined)}
+                      onClick={() => {
+                        onChange(cell.iso);
+                        setOpen(false);
+                      }}
+                      className={`relative h-7 rounded-md font-mono text-xs transition-colors ${
+                        isSelected
                       ? "bg-[var(--primary)] font-bold text-[var(--primary-foreground)]"
                       : isToday
                       ? "border border-[var(--primary)] bg-[var(--site-js1-bg)] font-semibold text-[var(--site-js1-text)]"
@@ -193,7 +204,102 @@ export function DatePickerInput({
                 </button>
               );
             })}
-          </div>
+            </div>
+            </>
+          ) : pickerMode === "month" ? (
+            <>
+              <div className="mb-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setViewYear((y) => y - 1)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDecadeStart(Math.floor(viewYear / 12) * 12);
+                    setPickerMode("year");
+                  }}
+                  title="點選切換年份"
+                  className="rounded-md px-2 py-0.5 font-mono text-xs font-bold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  {viewYear} 年
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewYear((y) => y + 1)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {Array.from({ length: 12 }, (_, m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setViewMonth(m);
+                      setPickerMode("day");
+                    }}
+                    className={`rounded-lg border py-2 font-mono text-xs font-semibold transition-colors ${
+                      m === viewMonth
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    {m + 1} 月
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="mb-2 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setDecadeStart((d) => d - 12)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="font-mono text-xs font-bold text-[var(--foreground)]">
+                  {decadeStart} ~ {decadeStart + 11}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setDecadeStart((d) => d + 12)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {Array.from({ length: 12 }, (_, idx) => {
+                  const y = decadeStart + idx;
+                  return (
+                    <button
+                      key={y}
+                      type="button"
+                      onClick={() => {
+                        setViewYear(y);
+                        setPickerMode("month");
+                      }}
+                      className={`rounded-lg border py-2 font-mono text-xs font-semibold transition-colors ${
+                        y === viewYear
+                          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                      }`}
+                    >
+                      {y}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
 
           <div className="mt-2 flex items-center justify-between border-t border-[var(--border)] pt-2">
             <button

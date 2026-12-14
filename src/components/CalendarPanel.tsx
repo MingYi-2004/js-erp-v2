@@ -10,6 +10,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
+import { YearMonthPopover } from "@/components/YearMonthPopover";
 import {
   SITE_LABELS,
   type ProductionScheduleItem,
@@ -176,9 +177,14 @@ export function CalendarPanel({
           >
             <ChevronLeft className="h-3.5 w-3.5" />
           </button>
-          <span className="min-w-[108px] text-center font-mono text-xs font-bold text-[var(--foreground)]">
-            {year} 年 {String(monthIndex + 1).padStart(2, "0")} 月
-          </span>
+          <YearMonthPopover
+            year={year}
+            monthIndex={monthIndex}
+            onChange={(nextY, nextM) => {
+              setYear(nextY);
+              setMonthIndex(nextM);
+            }}
+          />
           <button
             type="button"
             onClick={nextMonth}
