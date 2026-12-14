@@ -19,6 +19,7 @@ import {
   AlertCircle,
   LayoutList,
   Grid3X3,
+  Folder,
   X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
@@ -753,7 +754,199 @@ export function SchedulesPanel({
   return (
     <div className="space-y-3">
       {/* 頂部切換列 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2.5">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3">
+        {/* 手機版精簡三排工具列 */}
+        <div className="md:hidden space-y-2">
+          {/* 第 1 排：日期切換 / 重整 / 新增排程 */}
+          <div className="flex items-center justify-between gap-1.5">
+            {subTab !== "pending_mo" ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset((w) => w - 1)}
+                  aria-label="上一週"
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 hover:bg-[var(--secondary)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset(0)}
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 font-mono text-[11px] font-semibold hover:bg-[var(--secondary)] whitespace-nowrap"
+                >
+                  {weekStartIso.slice(5)} ~ {weekEndIso.slice(5)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWeekOffset((w) => w + 1)}
+                  aria-label="下一週"
+                  className="rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 hover:bg-[var(--secondary)]"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <span className="text-xs font-bold text-[var(--foreground)]">
+                待補單號 ({pendingMoGroups.length})
+              </span>
+            )}
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void fetchSchedules()}
+                aria-label="重新整理"
+                className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+              {canSchedule && (
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  排程
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 第 2 排：雙廠 / 待補 / 組長 + 清單/矩陣純圖示切換 */}
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setSubTab("weekly")}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-bold transition-colors ${
+                  subTab === "weekly"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)]"
+                }`}
+              >
+                雙廠
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab("pending_mo")}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-bold transition-colors ${
+                  subTab === "pending_mo"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)]"
+                }`}
+              >
+                待補({pendingMoGroups.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab("leader")}
+                className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-bold transition-colors ${
+                  subTab === "leader"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)]"
+                }`}
+              >
+                組長
+              </button>
+            </div>
+
+            {subTab === "weekly" && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="h-4 w-px bg-[var(--border)]" />
+                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("list")}
+                    aria-label="清單檢視"
+                    title="清單檢視"
+                    className={`rounded-md px-2 py-1 ${
+                      weeklyViewMode === "list"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    <LayoutList className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("matrix")}
+                    aria-label="矩陣檢視"
+                    title="矩陣檢視"
+                    className={`rounded-md px-2 py-1 ${
+                      weeklyViewMode === "matrix"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    <Grid3X3 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 第 3 排：廠區切換 + 顯示作廢（眼睛＋歷史資料夾圖示） */}
+          {subTab !== "pending_mo" && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="grid w-[132px] grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                {(["", "JS1", "JSH"] as const).map((f) => (
+                  <button
+                    key={f || "ALL"}
+                    type="button"
+                    onClick={() => setFactoryFilter(f)}
+                    className={`whitespace-nowrap rounded-md py-1 text-[11px] font-medium transition-colors ${
+                      factoryFilter === f
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {f || "全部"}
+                  </button>
+                ))}
+              </div>
+
+              {subTab === "weekly" && (
+                <button
+                  type="button"
+                  onClick={() => setShowVoided((v) => !v)}
+                  aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
+                  title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                    showVoided
+                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                      : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  <Folder className="h-3.5 w-3.5" />
+                </button>
+              )}
+
+              {subTab === "leader" && (
+                <div className="inline-flex flex-wrap rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5 gap-0.5">
+                  {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
+                    <button
+                      key={ln}
+                      type="button"
+                      onClick={() => setLineFilter(ln)}
+                      className={`whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                        lineFilter === ln
+                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "text-[var(--muted-foreground)]"
+                      }`}
+                    >
+                      {ln}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* 電腦版原精準對齊工具列 */}
+        <div className="hidden md:block space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
             <button
@@ -926,6 +1119,7 @@ export function SchedulesPanel({
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {errorMsg && (

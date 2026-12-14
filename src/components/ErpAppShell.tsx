@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Calendar,
   Factory,
@@ -27,6 +27,10 @@ import {
   Loader2,
   Menu,
   Smartphone,
+  ArrowUp,
+  ArrowDown,
+  Pin,
+  Check,
 } from "lucide-react";
 import {
   SCHEDULE_STATUSES,
@@ -114,12 +118,15 @@ const NAV_ITEMS: NavItem[] = [
   { id: "inventory", label: "廠房庫存", mobileLabel: "庫存", icon: Package, showInMobileBar: true },
   { id: "calendar", label: "整合月曆", mobileLabel: "月曆", icon: Calendar, showInMobileBar: true },
   { id: "schedules", label: "生產排程", mobileLabel: "排程", icon: Factory, showInMobileBar: true },
-  { id: "reservations", label: "客戶預扣", icon: ClipboardList },
-  { id: "kiosk", label: "客戶取貨", icon: Tablet },
-  { id: "suppliers", label: "協力廠下訂", icon: Truck },
+  { id: "reservations", label: "客戶預扣", mobileLabel: "預扣", icon: ClipboardList },
+  { id: "kiosk", label: "客戶取貨", mobileLabel: "取貨", icon: Tablet },
+  { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: Truck },
   { id: "comms", label: "通聯與備忘", mobileLabel: "通聯", icon: MessageSquare, showInMobileBar: true },
-  { id: "admin", label: "權限管理", icon: ShieldCheck },
+  { id: "admin", label: "權限管理", mobileLabel: "權限", icon: ShieldCheck },
 ];
+
+const DEFAULT_MOBILE_BAR_IDS: NavTabId[] = ["catalog", "inventory", "calendar", "schedules", "comms"];
+const MAX_MOBILE_BAR_ITEMS = 5;
 
 const DEPARTMENTS = ["全部單位", "管理部", "生管課", "行政課", "業務課", "JS1廠務", "JSH廠務", "倉管", "外務"] as const;
 
@@ -244,6 +251,187 @@ export function ErpAppShell() {
 
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // 手機端：自訂底部 5 格快捷列（依帳號獨立記住，展開選單永遠維持系統順序）
+  const [mobileBarIds, setMobileBarIds] = useState<NavTabId[]>(DEFAULT_MOBILE_BAR_IDS);
+  const [editingQuickBar, setEditingQuickBar] = useState(false);
+  const [quickBarTip, setQuickBarTip] = useState("");
+
+  // 手機端：置中詳情浮窗左右滑動關閉手勢
+  const [detailSwipeX, setDetailSwipeX] = useState(0);
+  const detailTouchRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+
+  // 手機端：防誤滑退出（連續兩次滑動返回，第一次顯示「再次滑動退出」）
+  const [exitToastVisible, setExitToastVisible] = useState(false);
+  const exitArmedRef = useRef(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const overlayStateRef = useRef({
+    mobileSheetOpen: false,
+    mobileNavOpen: false,
+    previewScheduleOpen: false,
+  });
+
+  useEffect(() => {
+    overlayStateRef.current = {
+      mobileSheetOpen,
+      mobileNavOpen,
+      previewScheduleOpen: Boolean(previewSchedule),
+    };
+  }, [mobileSheetOpen, mobileNavOpen, previewSchedule]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    // 放入哨兵歷史紀錄，攔截第一次左/右滑動返回
+    try {
+      window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+    } catch {
+      // ignore
+    }
+
+    const onPopState = () => {
+      const ov = overlayStateRef.current;
+      if (ov.mobileSheetOpen) {
+        setMobileSheetOpen(false);
+        try {
+          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ov.mobileNavOpen) {
+        setMobileNavOpen(false);
+        setEditingQuickBar(false);
+        try {
+          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ov.previewScheduleOpen) {
+        setPreviewSchedule(null);
+        try {
+          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (exitArmedRef.current) {
+        if (exitTimerRef.current) window.clearTimeout(exitTimerRef.current);
+        exitArmedRef.current = false;
+        setExitToastVisible(false);
+        window.history.back();
+        return;
+      }
+
+      exitArmedRef.current = true;
+      setExitToastVisible(true);
+      try {
+        window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+      } catch {
+        // ignore
+      }
+      if (exitTimerRef.current) window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = window.setTimeout(() => {
+        exitArmedRef.current = false;
+        setExitToastVisible(false);
+      }, 2200);
+    };
+
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      if (exitTimerRef.current) window.clearTimeout(exitTimerRef.current);
+    };
+  }, []);
+
+  const mobileBarStorageKey = `js_erp_v2_mobile_bar_${sessionUser?.id || sessionUser?.display_name || "default"}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(mobileBarStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed
+            .filter((id): id is NavTabId => typeof id === "string" && NAV_ITEMS.some((n) => n.id === id))
+            .slice(0, MAX_MOBILE_BAR_ITEMS);
+          if (valid.length > 0) {
+            setMobileBarIds(valid);
+            return;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setMobileBarIds(DEFAULT_MOBILE_BAR_IDS);
+  }, [mobileBarStorageKey]);
+
+  const availableQuickNavItems = useMemo(() => {
+    const adminItem = isAdminAccount ? NAV_ITEMS.find((i) => i.id === "admin") : undefined;
+    return adminItem ? [...visibleNavItems, adminItem] : visibleNavItems;
+  }, [visibleNavItems, isAdminAccount]);
+
+  const mobileBarItems = useMemo(() => {
+    const allowedMap = new Map(availableQuickNavItems.map((item) => [item.id, item]));
+    const picked: NavItem[] = [];
+    for (const id of mobileBarIds) {
+      const found = allowedMap.get(id);
+      if (found && !picked.some((p) => p.id === id)) {
+        picked.push(found);
+      }
+      if (picked.length >= MAX_MOBILE_BAR_ITEMS) break;
+    }
+    if (picked.length === 0) {
+      return availableQuickNavItems.slice(0, MAX_MOBILE_BAR_ITEMS);
+    }
+    return picked;
+  }, [availableQuickNavItems, mobileBarIds]);
+
+  const saveMobileBarIds = (next: NavTabId[]) => {
+    setMobileBarIds(next);
+    try {
+      window.localStorage.setItem(mobileBarStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const togglePinQuickBarItem = (id: NavTabId) => {
+    setQuickBarTip("");
+    const allowedIds = new Set(availableQuickNavItems.map((i) => i.id));
+    const current = mobileBarIds.filter((x) => allowedIds.has(x));
+    if (current.includes(id)) {
+      if (current.length <= 1) {
+        setQuickBarTip("至少需保留 1 組快捷");
+        return;
+      }
+      saveMobileBarIds(current.filter((x) => x !== id));
+      return;
+    }
+    if (current.length >= MAX_MOBILE_BAR_ITEMS) {
+      setQuickBarTip(`最多 ${MAX_MOBILE_BAR_ITEMS} 組，請先取消一組`);
+      return;
+    }
+    saveMobileBarIds([...current, id]);
+  };
+
+  const moveQuickBarItem = (id: NavTabId, dir: -1 | 1) => {
+    const allowedIds = new Set(availableQuickNavItems.map((i) => i.id));
+    const current = mobileBarIds.filter((x) => allowedIds.has(x));
+    const idx = current.indexOf(id);
+    if (idx < 0) return;
+    const target = idx + dir;
+    if (target < 0 || target >= current.length) return;
+    const next = [...current];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    saveMobileBarIds(next);
+  };
 
   // 庫存異動彈窗狀態
   const [stockModalOpen, setStockModalOpen] = useState(false);
@@ -2453,17 +2641,14 @@ export function ErpAppShell() {
         </div>
       </div>
 
-      {/* 手機端底部固定導覽列（依該帳號可見頁面動態呈現） */}
+      {/* 手機端底部固定導覽列（依員工自訂最多 5 組快捷） */}
       <nav
         className="md:hidden fixed bottom-0 inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--card)]"
         style={{
-          gridTemplateColumns: `repeat(${Math.max(
-            1,
-            visibleNavItems.filter((i) => i.showInMobileBar).length
-          )}, minmax(0, 1fr))`,
+          gridTemplateColumns: `repeat(${Math.max(1, mobileBarItems.length)}, minmax(0, 1fr))`,
         }}
       >
-        {visibleNavItems.filter((i) => i.showInMobileBar).map((item) => {
+        {mobileBarItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.id;
           return (
@@ -2479,17 +2664,21 @@ export function ErpAppShell() {
               }`}
             >
               <Icon className="h-4 w-4" />
-              <span>{item.mobileLabel || item.label}</span>
+              <span className="truncate max-w-full px-0.5">{item.mobileLabel || item.label}</span>
             </button>
           );
         })}
       </nav>
 
-      {/* 手機直向完整左側選單抽屜（含全部功能頁、權限管理與個人密碼／登出） */}
+      {/* 手機直向完整左側選單抽屜（永遠維持系統排序，支援點擊「排列快捷列」自訂底部 5 格） */}
       {mobileNavOpen && (
         <div
           className="md:hidden fixed inset-0 z-50 flex bg-black/35"
-          onClick={() => setMobileNavOpen(false)}
+          onClick={() => {
+            setMobileNavOpen(false);
+            setEditingQuickBar(false);
+            setQuickBarTip("");
+          }}
         >
           <div
             className="flex h-full w-64 max-w-[82vw] flex-col border-r border-[var(--border)] bg-[var(--sidebar)] shadow-xl"
@@ -2501,6 +2690,7 @@ export function ErpAppShell() {
                   type="button"
                   onClick={() => {
                     setMobileNavOpen(false);
+                    setEditingQuickBar(false);
                     setPasswordModalOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
@@ -2510,15 +2700,45 @@ export function ErpAppShell() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMobileNavOpen(false)}
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    setEditingQuickBar(false);
+                    setQuickBarTip("");
+                  }}
                   aria-label="關閉選單"
                   className="rounded-md border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="text-[11px] font-mono text-[var(--muted-foreground)]">
-                {todayText || "—"}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-mono text-[var(--muted-foreground)]">
+                  {todayText || "—"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingQuickBar((v) => !v);
+                    setQuickBarTip("");
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    editingQuickBar
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]"
+                  }`}
+                >
+                  {editingQuickBar ? (
+                    <>
+                      <Check className="h-3 w-3" />
+                      完成排列
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="h-3 w-3" />
+                      排列快捷列
+                    </>
+                  )}
+                </button>
               </div>
               <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                 <button
@@ -2527,6 +2747,7 @@ export function ErpAppShell() {
                     setCommsInitialTab("messages");
                     setActiveTab("comms");
                     setMobileNavOpen(false);
+                    setEditingQuickBar(false);
                   }}
                   className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px]"
                 >
@@ -2542,6 +2763,7 @@ export function ErpAppShell() {
                     setCommsInitialTab("memos");
                     setActiveTab("comms");
                     setMobileNavOpen(false);
+                    setEditingQuickBar(false);
                   }}
                   className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px]"
                 >
@@ -2554,27 +2776,106 @@ export function ErpAppShell() {
               </div>
             </div>
 
+            {/* 編輯模式：顯示目前底部快捷列順序（僅調底部列，不改動下方系統選單順序） */}
+            {editingQuickBar && (
+              <div className="border-b border-[var(--border)] bg-[var(--card)] px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-[var(--foreground)]">
+                    底部快捷列 ({mobileBarItems.length}/{MAX_MOBILE_BAR_ITEMS})
+                  </span>
+                  <span className="text-[10px] text-[var(--muted-foreground)]">點擊下方項目增減</span>
+                </div>
+                {quickBarTip && (
+                  <div className="text-[10px] font-medium text-[var(--error)]">{quickBarTip}</div>
+                )}
+                <div className="space-y-1">
+                  {mobileBarItems.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-1 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px]"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--primary)] text-[10px] font-bold text-[var(--primary-foreground)]">
+                          {idx + 1}
+                        </span>
+                        <span className="truncate font-medium text-[var(--foreground)]">
+                          {item.label}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveQuickBarItem(item.id, -1)}
+                          aria-label="往左移"
+                          className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === mobileBarItems.length - 1}
+                          onClick={() => moveQuickBarItem(item.id, 1)}
+                          aria-label="往右移"
+                          className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePinQuickBarItem(item.id)}
+                          aria-label="移出快捷列"
+                          className="rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 主選單永遠維持系統固定順序 */}
             <nav className="flex-1 overflow-y-auto p-2.5 space-y-1 scrollbar-thin">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
+                const pinIndex = mobileBarItems.findIndex((b) => b.id === item.id);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      if (editingQuickBar) {
+                        togglePinQuickBarItem(item.id);
+                        return;
+                      }
                       setActiveTab(item.id);
                       setMobileNavOpen(false);
                       setMobileSheetOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                      isActive
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                      !editingQuickBar && isActive
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {editingQuickBar && (
+                      pinIndex >= 0 ? (
+                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--primary)] px-1.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                          {pinIndex + 1}
+                        </span>
+                      ) : (
+                        <span className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                          加入
+                        </span>
+                      )
+                    )}
                   </button>
                 );
               })}
@@ -2585,23 +2886,41 @@ export function ErpAppShell() {
               if (!adminNav) return null;
               const Icon = adminNav.icon;
               const isActive = activeTab === "admin";
+              const pinIndex = mobileBarItems.findIndex((b) => b.id === adminNav.id);
               return (
                 <div className="border-t border-[var(--border)] p-2.5">
                   <button
                     type="button"
                     onClick={() => {
+                      if (editingQuickBar) {
+                        togglePinQuickBarItem(adminNav.id);
+                        return;
+                      }
                       setActiveTab("admin");
                       setMobileNavOpen(false);
                       setMobileSheetOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                      isActive
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                      !editingQuickBar && isActive
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{adminNav.label}</span>
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{adminNav.label}</span>
+                    </span>
+                    {editingQuickBar && (
+                      pinIndex >= 0 ? (
+                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--primary)] px-1.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                          {pinIndex + 1}
+                        </span>
+                      ) : (
+                        <span className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                          加入
+                        </span>
+                      )
+                    )}
                   </button>
                 </div>
               );
@@ -2610,22 +2929,82 @@ export function ErpAppShell() {
         </div>
       )}
 
-      {/* 手機端底部滑出抽屜 */}
+      {/* 手機端置中浮出詳情視窗（點空白處或左/右滑動即可關閉） */}
       {mobileSheetOpen && hasMobileSelection && (
-        <div className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/35">
-          <div className="rounded-t-2xl border-t border-[var(--border)] bg-[var(--sidebar)] p-4 max-h-[82vh] overflow-y-auto scrollbar-thin">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-xs font-bold text-[var(--foreground)]">詳情</span>
+        <div
+          className="md:hidden fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3.5"
+          onClick={() => {
+            setDetailSwipeX(0);
+            setMobileSheetOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (!t) return;
+              detailTouchRef.current = { x: t.clientX, y: t.clientY, active: false };
+            }}
+            onTouchMove={(e) => {
+              const st = detailTouchRef.current;
+              const t = e.touches[0];
+              if (!st || !t) return;
+              const dx = t.clientX - st.x;
+              const dy = t.clientY - st.y;
+              if (!st.active) {
+                if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                  st.active = true;
+                } else {
+                  return;
+                }
+              }
+              setDetailSwipeX(dx);
+            }}
+            onTouchEnd={() => {
+              const st = detailTouchRef.current;
+              detailTouchRef.current = null;
+              if (st?.active && Math.abs(detailSwipeX) > 72) {
+                setDetailSwipeX(0);
+                setMobileSheetOpen(false);
+                return;
+              }
+              setDetailSwipeX(0);
+            }}
+            style={{
+              transform: detailSwipeX ? `translateX(${detailSwipeX}px)` : undefined,
+              opacity: detailSwipeX ? Math.max(0.35, 1 - Math.abs(detailSwipeX) / 260) : 1,
+              transition: detailSwipeX ? "none" : "transform 160ms ease, opacity 160ms ease",
+            }}
+            className="flex w-full max-w-[370px] max-h-[78vh] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--sidebar)] shadow-2xl"
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-[var(--foreground)]">詳情</span>
+                <span className="text-[10px] text-[var(--muted-foreground)]">左右滑或點空白關閉</span>
+              </div>
               <button
                 type="button"
-                onClick={() => setMobileSheetOpen(false)}
-                className="rounded-lg border border-[var(--border)] bg-[var(--card)] p-1.5 text-[var(--foreground)]"
+                onClick={() => {
+                  setDetailSwipeX(0);
+                  setMobileSheetOpen(false);
+                }}
+                aria-label="關閉詳情"
+                className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            {renderInfoPanelContent()}
+            <div className="mobile-detail-body flex-1 overflow-y-auto p-3 scrollbar-thin">
+              {renderInfoPanelContent()}
+            </div>
           </div>
+        </div>
+      )}
+
+      {/* 防誤滑退出提示 */}
+      {exitToastVisible && (
+        <div className="fixed bottom-16 left-1/2 z-[60] -translate-x-1/2 rounded-full bg-[var(--foreground)]/90 px-4 py-1.5 text-xs font-medium text-[var(--card)] shadow-lg pointer-events-none whitespace-nowrap">
+          再次滑動退出
         </div>
       )}
 

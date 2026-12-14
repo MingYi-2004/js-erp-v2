@@ -491,72 +491,77 @@ export function ReservationsPanel({
 
   return (
     <div className="space-y-3">
-      {/* 頂部工具列（比照客戶取貨：書籤頁切換 + 搜尋 + 新增預扣） */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+      {/* 頂部工具列（手機第 1 排搜尋＋重整＋建檔、第 2 排書籤；電腦維持單排） */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+        <div className="flex items-center gap-1.5 md:contents">
+          <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜尋客戶、單號或編號"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+
           <button
             type="button"
-            onClick={() => setResTab("active")}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-              resTab === "active"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
+            onClick={() => void fetchReservations()}
+            aria-label="重新整理"
+            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-4"
           >
-            進行中預扣單 ({activeReservations.length})
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
+
           <button
             type="button"
-            onClick={() => setResTab("history")}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-              resTab === "history"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
+            onClick={openCreateModal}
+            className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
           >
-            已取貨 / 已作廢 ({historyReservations.length})
+            <Plus className="h-3.5 w-3.5" />
+            <span className="md:hidden">預扣</span>
+            <span className="hidden md:inline">新增預扣</span>
           </button>
         </div>
 
-        <div className="relative flex-1 min-w-[180px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-          <input
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="搜尋客戶、單號或編號"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-3 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2 md:contents">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+            <button
+              type="button"
+              onClick={() => setResTab("active")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                resTab === "active"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              進行中預扣單 ({activeReservations.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setResTab("history")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                resTab === "history"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              已取貨 / 已作廢 ({historyReservations.length})
+            </button>
+          </div>
+
+          {resTab === "history" && (
+            <button
+              type="button"
+              onClick={() => setShowVoided((v) => !v)}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-3"
+            >
+              {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              {showVoided ? "顯示已作廢" : "隱藏已作廢"}
+            </button>
+          )}
         </div>
-
-        {resTab === "history" && (
-          <button
-            type="button"
-            onClick={() => setShowVoided((v) => !v)}
-            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)]"
-          >
-            {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            {showVoided ? "顯示已作廢" : "隱藏已作廢"}
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => void fetchReservations()}
-          aria-label="重新整理"
-          className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-        </button>
-
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          新增預扣
-        </button>
       </div>
 
       {errorMsg && (

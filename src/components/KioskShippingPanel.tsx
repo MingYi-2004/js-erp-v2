@@ -682,16 +682,38 @@ export function KioskShippingPanel({
         </div>
       )}
 
-      {/* 頂部全寬切換列與搜尋欄（比照客戶預扣統一版型） */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+      {/* 頂部全寬切換列與搜尋欄（手機第 1 排搜尋＋重整、第 2 排書籤；電腦維持單排） */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+        <div className="flex items-center gap-1.5 md:contents">
+          <div className="relative flex-1 min-w-0 md:min-w-[200px] md:order-2">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="搜尋客戶、單號或品名"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void loadLists()}
+            aria-label="重新整理"
+            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        <div className="inline-flex self-start rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
           <button
             type="button"
             onClick={() => {
               setMode("reservation");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               mode === "reservation"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -705,7 +727,7 @@ export function KioskShippingPanel({
               setMode("pickup");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               mode === "pickup"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -719,7 +741,7 @@ export function KioskShippingPanel({
               setMode("history");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               mode === "history"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -728,26 +750,6 @@ export function KioskShippingPanel({
             取貨紀錄
           </button>
         </div>
-
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-          <input
-            type="text"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="搜尋客戶、單號或品名"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-3 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-          />
-        </div>
-
-        <button
-          type="button"
-          onClick={() => void loadLists()}
-          aria-label="重新整理"
-          className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
-        </button>
       </div>
 
       {/* 全寬主視窗：點擊任一列直接在下方展開操作區 */}

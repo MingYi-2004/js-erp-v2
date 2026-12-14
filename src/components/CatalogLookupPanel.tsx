@@ -13,6 +13,9 @@ import {
   ArrowRight,
   Eye,
   EyeOff,
+  ChevronDown,
+  ChevronUp,
+  X,
 } from "lucide-react";
 import type { CatalogItem, CatalogSearchResponse } from "@/types/erp";
 
@@ -63,6 +66,7 @@ export function CatalogLookupPanel({
   const [w1, setW1] = useState("");
   const [h, setH] = useState("");
   const [bodyThickness, setBodyThickness] = useState("");
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [stockableOnly, setStockableOnly] = useState(true);
   const [page, setPage] = useState(1);
 
@@ -251,31 +255,79 @@ export function CatalogLookupPanel({
     windowPages.push(p);
   }
 
+  const activeFilterChips: Array<{ key: string; label: string; onRemove: () => void }> = [];
+  if (nature) activeFilterChips.push({ key: "nature", label: nature, onRemove: () => { setNature(""); setPage(1); } });
+  if (attribute) activeFilterChips.push({ key: "attribute", label: attribute, onRemove: () => { setAttribute(""); setPage(1); } });
+  if (material) activeFilterChips.push({ key: "material", label: material, onRemove: () => { setMaterial(""); setPage(1); } });
+  if (w1) activeFilterChips.push({ key: "w1", label: w1, onRemove: () => { setW1(""); setPage(1); } });
+  if (h) activeFilterChips.push({ key: "h", label: h, onRemove: () => { setH(""); setPage(1); } });
+  if (bodyThickness) activeFilterChips.push({ key: "thick", label: bodyThickness, onRemove: () => { setBodyThickness(""); setPage(1); } });
+  if (!stockableOnly) activeFilterChips.push({ key: "allSku", label: "含非庫存料號", onRemove: () => { setStockableOnly(true); setPage(1); } });
+
   return (
     <div className="space-y-3">
-      <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5">
-        {/* 第一排：搜尋框 + 清除 */}
-        <div className="flex gap-2">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--muted-foreground)]" />
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 md:p-3.5 space-y-2.5">
+        {/* 第一排：搜尋框 + 手機篩選展開鈕 + 清除 */}
+        <div className="flex items-center gap-1.5 md:gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="pointer-events-none absolute left-2.5 md:left-3 top-1/2 h-3.5 w-3.5 md:h-4 md:w-4 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜尋編號或規格"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-9 pr-3 text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 md:py-2 pl-8 md:pl-9 pr-2.5 text-xs md:text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
           <button
             type="button"
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            className={`md:hidden inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              mobileFiltersOpen || activeFilterChips.length > 0
+                ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>篩選{activeFilterChips.length > 0 ? `(${activeFilterChips.length})` : ""}</span>
+            {mobileFiltersOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
             onClick={clearFilters}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--sidebar)] whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 md:px-3 py-1.5 md:py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--sidebar)] whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            清除
+            <span className="hidden sm:inline">清除</span>
           </button>
         </div>
 
+        {/* 手機收合狀態：顯示已選條件小標籤與筆數 */}
+        {!mobileFiltersOpen && (
+          <div className="md:hidden flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+            <div className="flex flex-wrap items-center gap-1">
+              {activeFilterChips.map((chip) => (
+                <button
+                  key={chip.key}
+                  type="button"
+                  onClick={chip.onRemove}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+                >
+                  <span>{chip.label}</span>
+                  <X className="h-2.5 w-2.5" />
+                </button>
+              ))}
+            </div>
+            {result?.configured && (
+              <span className="ml-auto font-mono">
+                <strong className="text-[var(--foreground)]">{result.total.toLocaleString()}</strong> 筆
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* 第二～四排：桌面永遠展開，手機點擊「篩選」縮放展開 */}
+        <div className={`${mobileFiltersOpen ? "block" : "hidden"} md:block space-y-2.5`}>
         {/* 第二排：四大性質快捷切換 */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -483,6 +535,7 @@ export function CatalogLookupPanel({
               {result.elapsedMs} ms
             </span>
           )}
+        </div>
         </div>
       </section>
 

@@ -297,73 +297,78 @@ export function CommsPanel({
         </div>
       )}
 
-      {/* 頂部書籤列與搜尋 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+      {/* 頂部書籤列與搜尋（手機第 1 排搜尋＋重整＋新增、第 2 排書籤；電腦維持單排） */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+        <div className="flex items-center gap-1.5 md:contents">
+          <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder={subTab === "messages" ? "搜尋同事或內容" : "搜尋標題或內容"}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+
           <button
             type="button"
-            onClick={() => setSubTab("messages")}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "messages"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
+            onClick={() => void loadData()}
+            aria-label="重新整理"
+            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-4"
           >
-            同事通聯 ({openCountMsgs})
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
+
           <button
             type="button"
-            onClick={() => setSubTab("memos")}
-            className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "memos"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
+            onClick={() => openComposer(subTab)}
+            className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
           >
-            個人備忘錄 ({openCountMemos})
+            <Plus className="h-3.5 w-3.5" />
+            <span className="md:hidden">{subTab === "messages" ? "通聯" : "備忘"}</span>
+            <span className="hidden md:inline">{subTab === "messages" ? "發送通聯" : "新增備忘"}</span>
           </button>
         </div>
 
-        <div className="relative flex-1 min-w-[180px]">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-          <input
-            type="text"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder={subTab === "messages" ? "搜尋同事或內容" : "搜尋標題或內容"}
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2 md:contents">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+            <button
+              type="button"
+              onClick={() => setSubTab("messages")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "messages"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              同事通聯 ({openCountMsgs})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("memos")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "memos"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              個人備忘錄 ({openCountMemos})
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowDone((v) => !v)}
+            className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium md:order-3 ${
+              showDone
+                ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+            }`}
+          >
+            {showDone ? "隱藏已完成" : "顯示已完成"}
+          </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setShowDone((v) => !v)}
-          className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-            showDone
-              ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-              : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
-          }`}
-        >
-          {showDone ? "隱藏已完成" : "顯示已完成"}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void loadData()}
-          aria-label="重新整理"
-          className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => openComposer(subTab)}
-          className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          {subTab === "messages" ? "發送通聯" : "新增備忘"}
-        </button>
       </div>
 
       {/* 主內容 */}

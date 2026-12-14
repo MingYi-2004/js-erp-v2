@@ -501,20 +501,41 @@ export function InventoryPanel({
     <div className="space-y-3">
       {/* 頂部工具列 */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-            <input
-              type="text"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="搜尋編號或規格"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-3 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-            />
+        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+          {/* 手機第 1 排：搜尋欄 + 重整 + 入出庫；電腦維持單排原順序 */}
+          <div className="flex items-center gap-1.5 md:contents">
+            <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="搜尋編號或規格"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void fetchInventory()}
+              aria-label="重新整理"
+              className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenStockAction()}
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-4"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              入出庫
+            </button>
           </div>
 
-          {/* 視圖切換：清單 / 矩陣 / 配件 */}
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+          {/* 視圖切換：清單 / 矩陣 / 配件（手機第 2 排、電腦接在搜尋後） */}
+          <div className="inline-flex self-start rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
             <button
               type="button"
               onClick={() => setViewMode("list")}
@@ -552,24 +573,6 @@ export function InventoryPanel({
               配件 ({accessoryItems.length})
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => void fetchInventory()}
-            aria-label="重新整理"
-            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenStockAction()}
-            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            入出庫
-          </button>
         </div>
 
         {/* 篩選列 */}

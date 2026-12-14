@@ -45,6 +45,7 @@ body {
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
+  overscroll-behavior-x: none;
 }
 
 table {
@@ -78,4 +79,9 @@ textarea {
   text-decoration: line-through;
   color: var(--muted-foreground);
   opacity: 0.72;
+}
+
+/* 手機置中詳情浮窗已有外層單一關閉鈕，隱藏內層重複的取消選取鈕 */
+.mobile-detail-body [aria-label="取消選取"] {
+  display: none;
 }
