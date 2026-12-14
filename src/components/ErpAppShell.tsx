@@ -185,7 +185,7 @@ export function ErpAppShell() {
   const canEditSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_catalog);
   const canVoidDocs = Boolean(sessionUser?.is_admin || sessionUser?.can_void_docs);
   const canSchedule = Boolean(sessionUser?.is_admin || sessionUser?.can_schedule);
-  const canConfirmMo = Boolean(sessionUser?.is_admin || sessionUser?.can_confirm_mo);
+  const canConfirmMo = Boolean(sessionUser?.can_confirm_mo);
   const canOrderSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_order_supplier);
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
   const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);

@@ -963,21 +963,34 @@ export function AdminPanel({
                             {m.department_name || "-"}
                           </td>
                           <td className="px-3 py-2.5">
-                            <div className="flex flex-wrap gap-1">
-                              {SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key])).map((p) => (
-                                <span
-                                  key={String(p.key)}
-                                  className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
-                                >
-                                  {p.label}
+                            {m.display_name.trim() === "陳明義" ? (
+                              <div className="flex flex-wrap gap-1">
+                                <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
+                                  最高權限（全開放）
                                 </span>
-                              ))}
-                              {SUMMARY_PERM_BADGES.every((p) => !m[p.key]) && (
-                                <span className="text-[11px] text-[var(--muted-foreground)]">
-                                  僅檢視
-                                </span>
-                              )}
-                            </div>
+                                {m.can_confirm_mo && (
+                                  <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
+                                    組長接單
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap gap-1">
+                                {SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key])).map((p) => (
+                                  <span
+                                    key={String(p.key)}
+                                    className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+                                  >
+                                    {p.label}
+                                  </span>
+                                ))}
+                                {SUMMARY_PERM_BADGES.every((p) => !m[p.key]) && (
+                                  <span className="text-[11px] text-[var(--muted-foreground)]">
+                                    僅檢視
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
                             <button
@@ -1055,7 +1068,18 @@ export function AdminPanel({
                             </div>
                           </div>
                           <div className="flex flex-wrap gap-1">
-                            {activePerms.length === 0 ? (
+                            {m.display_name.trim() === "陳明義" ? (
+                              <>
+                                <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
+                                  最高權限（全開放）
+                                </span>
+                                {m.can_confirm_mo && (
+                                  <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
+                                    組長接單
+                                  </span>
+                                )}
+                              </>
+                            ) : activePerms.length === 0 ? (
                               <span className="text-[10px] text-[var(--muted-foreground)]">
                                 僅檢視（無寫入權限）
                               </span>
@@ -1328,163 +1352,192 @@ export function AdminPanel({
             </div>
           </div>
 
-          <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">頁面與操作權限</span>
-              <div className="flex items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStVisibleTabs([...BASIC_DEFAULT_TABS]);
+          {editingStaff?.display_name.trim() === "陳明義" ? (
+            <div className="space-y-2.5 border-t border-[var(--border)] pt-2.5">
+              <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-3 py-2 text-xs text-[var(--site-js1-text)]">
+                <strong>最高權限管理者</strong>：全站頁面與所有操作權限一律開放，無需逐項調整。
+              </div>
+              <label className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
+                <div>
+                  <div className="font-semibold text-[var(--foreground)]">組長接單開關</div>
+                  <div className="text-[11px] text-[var(--muted-foreground)]">
+                    開啟後可於組長看板執行接單確認與完工回報；關閉時僅檢視避免誤觸
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(stPerms.can_confirm_mo)}
+                  onChange={(e) =>
                     setStPerms((prev) => ({
                       ...prev,
-                      can_manage_catalog: false,
-                      can_stock_tx: false,
-                      can_schedule: false,
-                      can_confirm_mo: false,
-                      can_reserve: false,
-                      can_ship_kiosk: false,
-                      can_order_supplier: false,
-                    }));
-                  }}
-                  className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  基本三頁
-                </button>
-                <span className="text-[var(--border)]">|</span>
-                <button
-                  type="button"
-                  onClick={() => setStVisibleTabs([...ALL_STANDARD_TABS])}
-                  className="font-medium text-[var(--primary)] hover:underline"
-                >
-                  全部可見
-                </button>
-              </div>
-            </div>
-
-            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--background)]">
-              {PAGE_PERM_MATRIX.map((cfg) => {
-                const isVisible = stVisibleTabs.includes(cfg.id);
-                const isOp = cfg.opKey ? Boolean(stPerms[String(cfg.opKey)]) : false;
-                const mode: "hide" | "view" | "op" = !isVisible
-                  ? "hide"
-                  : cfg.opKey && isOp
-                  ? "op"
-                  : "view";
-
-                const setMode = (next: "hide" | "view" | "op") => {
-                  if (next === "hide") {
-                    setStVisibleTabs((prev) =>
-                      prev.length > 1 ? prev.filter((x) => x !== cfg.id) : prev
-                    );
-                    if (cfg.opKey) {
-                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
-                    }
-                    if (cfg.id === "schedules") {
-                      setStPerms((prev) => ({ ...prev, can_confirm_mo: false }));
-                    }
-                  } else if (next === "view") {
-                    setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
-                    if (cfg.opKey) {
-                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
-                    }
-                  } else {
-                    setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
-                    if (cfg.opKey) {
-                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: true }));
-                    }
+                      can_confirm_mo: e.target.checked,
+                    }))
                   }
-                };
-
-                return (
-                  <div
-                    key={cfg.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
-                  >
-                    <div className="flex items-center gap-2 min-w-[84px]">
-                      <span className="font-medium text-[var(--foreground)]">{cfg.label}</span>
-                      {cfg.id === "schedules" && isVisible && (
-                        <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(stPerms.can_confirm_mo)}
-                            onChange={(e) =>
-                              setStPerms((prev) => ({
-                                ...prev,
-                                can_confirm_mo: e.target.checked,
-                              }))
-                            }
-                          />
-                          <span>組長接單</span>
-                        </label>
-                      )}
-                    </div>
-                    <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[11px]">
-                      <button
-                        type="button"
-                        onClick={() => setMode("hide")}
-                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                          mode === "hide"
-                            ? "bg-[var(--secondary)] text-[var(--foreground)] font-bold"
-                            : "text-[var(--muted-foreground)]"
-                        }`}
-                      >
-                        隱藏
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMode("view")}
-                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                          mode === "view"
-                            ? "bg-[var(--primary)] text-[var(--primary-foreground)] font-bold"
-                            : "text-[var(--muted-foreground)]"
-                        }`}
-                      >
-                        {cfg.viewLabel}
-                      </button>
-                      {cfg.opKey && cfg.opLabel && (
-                        <button
-                          type="button"
-                          onClick={() => setMode("op")}
-                          className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                            mode === "op"
-                              ? "bg-[var(--success)] text-white font-bold"
-                              : "text-[var(--muted-foreground)]"
-                          }`}
-                        >
-                          {cfg.opLabel}
-                        </button>
-                      )}
-                    </div>
+                  className="h-4 w-4 accent-[var(--primary)]"
+                />
+              </label>
+            </div>
+          ) : (
+            <>
+              <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">頁面與操作權限</span>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStVisibleTabs([...BASIC_DEFAULT_TABS]);
+                        setStPerms((prev) => ({
+                          ...prev,
+                          can_manage_catalog: false,
+                          can_stock_tx: false,
+                          can_schedule: false,
+                          can_confirm_mo: false,
+                          can_reserve: false,
+                          can_ship_kiosk: false,
+                          can_order_supplier: false,
+                        }));
+                      }}
+                      className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    >
+                      基本三頁
+                    </button>
+                    <span className="text-[var(--border)]">|</span>
+                    <button
+                      type="button"
+                      onClick={() => setStVisibleTabs([...ALL_STANDARD_TABS])}
+                      className="font-medium text-[var(--primary)] hover:underline"
+                    >
+                      全部可見
+                    </button>
                   </div>
-                );
-              })}
-            </div>
-          </div>
+                </div>
 
-          <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-            <div className="font-semibold">跨頁高風險特權</div>
-            <div className="grid grid-cols-3 gap-2">
-              {HIGH_RISK_PERMS.map((p) => (
-                <label
-                  key={String(p.key)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    checked={Boolean(stPerms[String(p.key)])}
-                    onChange={(e) =>
-                      setStPerms((prev) => ({
-                        ...prev,
-                        [String(p.key)]: e.target.checked,
-                      }))
-                    }
-                  />
-                  <span>{p.label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
+                <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--background)]">
+                  {PAGE_PERM_MATRIX.map((cfg) => {
+                    const isVisible = stVisibleTabs.includes(cfg.id);
+                    const isOp = cfg.opKey ? Boolean(stPerms[String(cfg.opKey)]) : false;
+                    const mode: "hide" | "view" | "op" = !isVisible
+                      ? "hide"
+                      : cfg.opKey && isOp
+                      ? "op"
+                      : "view";
+
+                    const setMode = (next: "hide" | "view" | "op") => {
+                      if (next === "hide") {
+                        setStVisibleTabs((prev) =>
+                          prev.length > 1 ? prev.filter((x) => x !== cfg.id) : prev
+                        );
+                        if (cfg.opKey) {
+                          setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
+                        }
+                        if (cfg.id === "schedules") {
+                          setStPerms((prev) => ({ ...prev, can_confirm_mo: false }));
+                        }
+                      } else if (next === "view") {
+                        setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
+                        if (cfg.opKey) {
+                          setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
+                        }
+                      } else {
+                        setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
+                        if (cfg.opKey) {
+                          setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: true }));
+                        }
+                      }
+                    };
+
+                    return (
+                      <div
+                        key={cfg.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+                      >
+                        <div className="flex items-center gap-2 min-w-[84px]">
+                          <span className="font-medium text-[var(--foreground)]">{cfg.label}</span>
+                          {cfg.id === "schedules" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_confirm_mo)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_confirm_mo: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>組長接單</span>
+                            </label>
+                          )}
+                        </div>
+                        <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setMode("hide")}
+                            className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                              mode === "hide"
+                                ? "bg-[var(--secondary)] text-[var(--foreground)] font-bold"
+                                : "text-[var(--muted-foreground)]"
+                            }`}
+                          >
+                            隱藏
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMode("view")}
+                            className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                              mode === "view"
+                                ? "bg-[var(--primary)] text-[var(--primary-foreground)] font-bold"
+                                : "text-[var(--muted-foreground)]"
+                            }`}
+                          >
+                            {cfg.viewLabel}
+                          </button>
+                          {cfg.opKey && cfg.opLabel && (
+                            <button
+                              type="button"
+                              onClick={() => setMode("op")}
+                              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                                mode === "op"
+                                  ? "bg-[var(--success)] text-white font-bold"
+                                  : "text-[var(--muted-foreground)]"
+                              }`}
+                            >
+                              {cfg.opLabel}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+                <div className="font-semibold">跨頁高風險特權</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {HIGH_RISK_PERMS.map((p) => (
+                    <label
+                      key={String(p.key)}
+                      className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(stPerms[String(p.key)])}
+                        onChange={(e) =>
+                          setStPerms((prev) => ({
+                            ...prev,
+                            [String(p.key)]: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{p.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
             <div className="flex items-center justify-between">

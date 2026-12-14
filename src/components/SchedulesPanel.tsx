@@ -1828,7 +1828,7 @@ export function SchedulesPanel({
             };
 
             const canConfirmItemByDispatch = (item: ProductionScheduleItem): boolean => {
-              if (isAdmin) return true;
+              if (isAdmin) return canConfirmMo;
               const lineType = classifyItemLine(item);
               const rule = dispatchAssignments.find(
                 (d) => d.factory_code === item.factory_code && d.line_type === lineType
