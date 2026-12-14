@@ -90,6 +90,7 @@ export function SupplierPortalShell({
   }, [loadSupplierOrders]);
 
   const handleConfirmPo = async (poId: string) => {
+    if (isAdminPreview) return;
     setConfirmingId(poId);
     try {
       const res = await fetch(`/api/purchase-orders/${encodeURIComponent(poId)}`, {
@@ -291,7 +292,7 @@ export function SupplierPortalShell({
           {isAdminPreview && (
             <div className="flex items-center gap-2 shrink-0">
               <span className="hidden sm:inline text-[11px] font-semibold text-[var(--primary)]">
-                管理者預覽：
+                協力廠預覽（唯讀）：
               </span>
               <select
                 value={supplierName}
@@ -481,6 +482,10 @@ export function SupplierPortalShell({
                                     <CheckCircle2 className="h-3.5 w-3.5" />
                                     已接單
                                   </span>
+                                ) : isAdminPreview ? (
+                                  <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                                    待確認
+                                  </span>
                                 ) : (
                                   <button
                                     type="button"
@@ -648,6 +653,10 @@ export function SupplierPortalShell({
                             <span className="text-[11px] font-bold text-[var(--success)]">已結案</span>
                           ) : po.is_confirmed ? (
                             <span className="text-[11px] font-bold text-[var(--success)]">已接單</span>
+                          ) : isAdminPreview ? (
+                            <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                              待確認
+                            </span>
                           ) : (
                             <button
                               type="button"

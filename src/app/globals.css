@@ -35,6 +35,7 @@
 
 html {
   font-size: 14.5px;
+  scrollbar-gutter: stable;
 }
 
 html,

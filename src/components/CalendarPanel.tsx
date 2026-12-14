@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   RefreshCw,
   Loader2,
   Calendar as CalendarIcon,
@@ -52,6 +54,7 @@ export function CalendarPanel({
   const [monthIndex, setMonthIndex] = useState(now.getMonth());
   const [filter, setFilter] = useState<CalendarFilter>("all");
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [mobileWeekCollapsed, setMobileWeekCollapsed] = useState(false);
 
   const [schedules, setSchedules] = useState<ProductionScheduleItem[]>([]);
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
@@ -164,10 +167,16 @@ export function CalendarPanel({
   const totalSelectedCount =
     visibleSchedules.length + visibleReservations.length + visiblePos.length;
 
+  const mobileSelectedWeekRowIndex = useMemo(() => {
+    const idx = calendarCells.findIndex((c) => c.iso === selectedDate);
+    if (idx < 0) return 0;
+    return Math.floor(idx / 7);
+  }, [calendarCells, selectedDate]);
+
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col h-[calc(100dvh-8.25rem)] md:h-auto md:block space-y-2.5 md:space-y-3">
       {/* 頂部月份切換與篩選列 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -238,27 +247,31 @@ export function CalendarPanel({
         </div>
       </div>
 
-      {/* 月曆格子 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+      {/* 月曆格子（手機緊湊佔比 35~40% 且可收合為單週；電腦維持大格） */}
+      <div className="shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
         <div className="grid grid-cols-7 border-b border-[var(--border)] bg-[var(--secondary)] text-center text-[11px] font-bold">
           {WEEK_HEADERS.map((w, idx) => (
             <div
               key={w}
-              className={`py-2 ${idx >= 5 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"}`}
+              className={`py-1.5 md:py-2 ${idx >= 5 ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"}`}
             >
-              週{w}
+              <span className="md:hidden">{w}</span>
+              <span className="hidden md:inline">週{w}</span>
             </div>
           ))}
         </div>
 
         {loading ? (
-          <div className="flex items-center justify-center py-16 text-xs text-[var(--muted-foreground)]">
+          <div className="flex items-center justify-center py-10 md:py-16 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             載入月曆中...
           </div>
         ) : (
           <div className="grid grid-cols-7 divide-x divide-y divide-[var(--border)]">
-            {calendarCells.map((cell) => {
+            {calendarCells.map((cell, cellIdx) => {
+              const rowIdx = Math.floor(cellIdx / 7);
+              const hiddenOnMobileCollapsed =
+                mobileWeekCollapsed && rowIdx !== mobileSelectedWeekRowIndex;
               const rest = getRestDayInfo(cell.iso);
               const dayEvents = eventsByDate.get(cell.iso);
               const sCount =
@@ -280,7 +293,9 @@ export function CalendarPanel({
                   key={cell.iso}
                   type="button"
                   onClick={() => setSelectedDate(cell.iso)}
-                  className={`min-h-[82px] p-1.5 text-left align-top transition-colors flex flex-col justify-between ${
+                  className={`${
+                    hiddenOnMobileCollapsed ? "hidden md:flex" : "flex"
+                  } min-h-[48px] md:min-h-[82px] p-1 md:p-1.5 text-left align-top transition-colors flex-col justify-between ${
                     isSelected
                       ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
                       : !cell.inMonth
@@ -290,7 +305,7 @@ export function CalendarPanel({
                       : "bg-[var(--card)] hover:bg-[var(--secondary)]/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center justify-between gap-0.5 md:gap-1">
                     <span
                       className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 font-mono text-[11px] font-bold ${
                         isToday
@@ -303,13 +318,39 @@ export function CalendarPanel({
                       {cell.dayNum}
                     </span>
                     {rest.holidayName && (
-                      <span className="truncate text-[9px] font-semibold text-[var(--error)]">
+                      <span className="hidden md:inline truncate text-[9px] font-semibold text-[var(--error)]">
                         {rest.holidayName}
+                      </span>
+                    )}
+                    {rest.holidayName && (
+                      <span
+                        title={rest.holidayName}
+                        className="md:hidden h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--error)]"
+                      />
+                    )}
+                  </div>
+
+                  {/* 手機版：迷你色塊數字（避免文字被截斷） */}
+                  <div className="md:hidden flex flex-wrap items-center gap-0.5 pt-0.5">
+                    {sCount > 0 && (
+                      <span className="rounded bg-[var(--site-js1-bg)] px-1 font-mono text-[9px] font-bold text-[var(--site-js1-text)]">
+                        {sCount}
+                      </span>
+                    )}
+                    {rCount > 0 && (
+                      <span className="rounded bg-[var(--site-jsh-bg)] px-1 font-mono text-[9px] font-bold text-[var(--site-jsh-text)]">
+                        {rCount}
+                      </span>
+                    )}
+                    {pCount > 0 && (
+                      <span className="rounded bg-[var(--site-w3-bg)] px-1 font-mono text-[9px] font-bold text-[var(--site-w3-text)]">
+                        {pCount}
                       </span>
                     )}
                   </div>
 
-                  <div className="space-y-0.5 pt-1">
+                  {/* 電腦版：完整標籤 */}
+                  <div className="hidden md:block space-y-0.5 pt-1">
                     {sCount > 0 && (
                       <div className="truncate rounded bg-[var(--site-js1-bg)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--site-js1-text)]">
                         排程 {sCount}
@@ -333,23 +374,43 @@ export function CalendarPanel({
         )}
       </div>
 
-      {/* 點擊日期展開當日明細 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-          <div className="flex items-center gap-2">
-            <CalendarIcon className="h-3.5 w-3.5 text-[var(--primary)]" />
+      {/* 點擊日期展開當日明細（手機版獨立上下捲動，上方月曆維持固定不跑掉） */}
+      <div className="flex-1 min-h-0 flex flex-col md:block rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
             <span className="font-mono font-bold text-[var(--foreground)]">{selectedDate}</span>
             {selectedRest.isRestDay && (
-              <span className="text-[11px] font-bold text-[var(--error)]">
+              <span className="truncate text-[11px] font-bold text-[var(--error)]">
                 {selectedRest.holidayName || selectedRest.label}
               </span>
             )}
           </div>
-          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-            共 {totalSelectedCount} 筆
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+              共 {totalSelectedCount} 筆
+            </span>
+            <button
+              type="button"
+              onClick={() => setMobileWeekCollapsed((v) => !v)}
+              className="md:hidden inline-flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+            >
+              {mobileWeekCollapsed ? (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  展開整月
+                </>
+              ) : (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  收合單週
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
+        <div className="flex-1 overflow-y-auto scrollbar-thin md:overflow-visible">
         {totalSelectedCount === 0 ? (
           <div className="py-8 text-center text-xs text-[var(--muted-foreground)]">
             當日無排程、預扣或協力廠交期
@@ -482,6 +543,7 @@ export function CalendarPanel({
             ))}
           </div>
         )}
+        </div>
       </div>
     </div>
   );

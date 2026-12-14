@@ -252,8 +252,8 @@ export function ErpAppShell() {
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  // 手機端：自訂底部 5 格快捷列（依帳號獨立記住，展開選單永遠維持系統順序）
-  const [mobileBarIds, setMobileBarIds] = useState<NavTabId[]>(DEFAULT_MOBILE_BAR_IDS);
+  // 手機端：自訂底部 5 格快捷列（依帳號開放權限上限動態計算，展開選單永遠維持系統順序）
+  const [mobileBarIds, setMobileBarIds] = useState<NavTabId[] | null>(null);
   const [editingQuickBar, setEditingQuickBar] = useState(false);
   const [quickBarTip, setQuickBarTip] = useState("");
 
@@ -368,7 +368,7 @@ export function ErpAppShell() {
     } catch {
       // ignore
     }
-    setMobileBarIds(DEFAULT_MOBILE_BAR_IDS);
+    setMobileBarIds(null);
   }, [mobileBarStorageKey]);
 
   const availableQuickNavItems = useMemo(() => {
@@ -376,21 +376,40 @@ export function ErpAppShell() {
     return adminItem ? [...visibleNavItems, adminItem] : visibleNavItems;
   }, [visibleNavItems, isAdminAccount]);
 
+  const maxMobileBarSlots = Math.min(MAX_MOBILE_BAR_ITEMS, availableQuickNavItems.length);
+
   const mobileBarItems = useMemo(() => {
     const allowedMap = new Map(availableQuickNavItems.map((item) => [item.id, item]));
     const picked: NavItem[] = [];
-    for (const id of mobileBarIds) {
-      const found = allowedMap.get(id);
-      if (found && !picked.some((p) => p.id === id)) {
-        picked.push(found);
+    if (mobileBarIds) {
+      for (const id of mobileBarIds) {
+        const found = allowedMap.get(id);
+        if (found && !picked.some((p) => p.id === id)) {
+          picked.push(found);
+        }
+        if (picked.length >= maxMobileBarSlots) break;
       }
-      if (picked.length >= MAX_MOBILE_BAR_ITEMS) break;
+    } else {
+      // 未自訂時：優先從預設清單中取該員工有權限的頁面，不足則自動依開放清單補滿至上限（最多 5 格）
+      for (const id of DEFAULT_MOBILE_BAR_IDS) {
+        const found = allowedMap.get(id);
+        if (found && !picked.some((p) => p.id === id)) {
+          picked.push(found);
+        }
+        if (picked.length >= maxMobileBarSlots) break;
+      }
+      for (const item of availableQuickNavItems) {
+        if (picked.length >= maxMobileBarSlots) break;
+        if (!picked.some((p) => p.id === item.id)) {
+          picked.push(item);
+        }
+      }
     }
     if (picked.length === 0) {
-      return availableQuickNavItems.slice(0, MAX_MOBILE_BAR_ITEMS);
+      return availableQuickNavItems.slice(0, maxMobileBarSlots);
     }
     return picked;
-  }, [availableQuickNavItems, mobileBarIds]);
+  }, [availableQuickNavItems, mobileBarIds, maxMobileBarSlots]);
 
   const saveMobileBarIds = (next: NavTabId[]) => {
     setMobileBarIds(next);
@@ -403,8 +422,7 @@ export function ErpAppShell() {
 
   const togglePinQuickBarItem = (id: NavTabId) => {
     setQuickBarTip("");
-    const allowedIds = new Set(availableQuickNavItems.map((i) => i.id));
-    const current = mobileBarIds.filter((x) => allowedIds.has(x));
+    const current = mobileBarItems.map((i) => i.id);
     if (current.includes(id)) {
       if (current.length <= 1) {
         setQuickBarTip("至少需保留 1 組快捷");
@@ -413,16 +431,15 @@ export function ErpAppShell() {
       saveMobileBarIds(current.filter((x) => x !== id));
       return;
     }
-    if (current.length >= MAX_MOBILE_BAR_ITEMS) {
-      setQuickBarTip(`最多 ${MAX_MOBILE_BAR_ITEMS} 組，請先取消一組`);
+    if (current.length >= maxMobileBarSlots) {
+      setQuickBarTip(`最多 ${maxMobileBarSlots} 組，請先取消一組`);
       return;
     }
     saveMobileBarIds([...current, id]);
   };
 
   const moveQuickBarItem = (id: NavTabId, dir: -1 | 1) => {
-    const allowedIds = new Set(availableQuickNavItems.map((i) => i.id));
-    const current = mobileBarIds.filter((x) => allowedIds.has(x));
+    const current = mobileBarItems.map((i) => i.id);
     const idx = current.indexOf(id);
     if (idx < 0) return;
     const target = idx + dir;
@@ -2462,14 +2479,16 @@ export function ErpAppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab("comms")}
-              className="md:hidden inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-1 text-[11px] text-[var(--foreground)]"
-            >
-              <MessageSquare className="h-3 w-3 text-[var(--primary)]" />
-              {pendingComms + pendingMemos}
-            </button>
+            {pendingComms + pendingMemos > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("comms")}
+                className="md:hidden inline-flex items-center gap-1 rounded-md border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--site-js1-text)]"
+              >
+                <MessageSquare className="h-3 w-3 text-[var(--primary)]" />
+                {pendingComms + pendingMemos}
+              </button>
+            )}
 
             <span
               className={`md:hidden inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
@@ -2602,9 +2621,7 @@ export function ErpAppShell() {
                   if (po) setMobileSheetOpen(true);
                 }}
                 isOnline={isOnline}
-                isAdmin={isAdminAccount}
                 canOrderSupplier={canOrderSupplier}
-                onEnterSupplierPortal={(name) => setSupplierPortalName(name)}
                 operatorName={currentUserName}
                 refreshSignal={supplierRefreshSignal}
                 onChanged={() => {
@@ -2624,10 +2641,20 @@ export function ErpAppShell() {
               />
             ) : (
               <AdminPanel
-                refreshSignal={orgRefreshSignal}
+                refreshSignal={orgRefreshSignal + supplierRefreshSignal}
+                isAdmin={isAdminAccount}
+                onEnterSupplierPortal={
+                  isAdminAccount
+                    ? (name) => {
+                        setSelectedPo(null);
+                        setSupplierPortalName(name);
+                      }
+                    : undefined
+                }
                 onOrgChanged={() => {
                   setOrgRefreshSignal((n) => n + 1);
                   setCatalogRefreshSignal((n) => n + 1);
+                  setSupplierRefreshSignal((n) => n + 1);
                 }}
               />
             )}
@@ -2781,7 +2808,7 @@ export function ErpAppShell() {
               <div className="border-b border-[var(--border)] bg-[var(--card)] px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-bold text-[var(--foreground)]">
-                    底部快捷列 ({mobileBarItems.length}/{MAX_MOBILE_BAR_ITEMS})
+                    底部快捷列 ({mobileBarItems.length}/{maxMobileBarSlots})
                   </span>
                   <span className="text-[10px] text-[var(--muted-foreground)]">點擊下方項目增減</span>
                 </div>

@@ -11,7 +11,6 @@ import {
   Trash2,
   AlertCircle,
   Truck,
-  Building2,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -19,10 +18,9 @@ import { DatePickerInput } from "@/components/DatePickerInput";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import type { CatalogItem, PurchaseOrderItem, SupplierItem } from "@/types/erp";
 
-type SupplierSubTab = "active" | "history" | "directory";
+type SupplierSubTab = "active" | "history";
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
 const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
-const SUPPLIER_TYPES = ["配件廠", "板料商", "鋁擠料商", "表面處理廠", "其他"];
 
 interface PoProductLine {
   key: string;
@@ -68,9 +66,7 @@ interface SuppliersPanelProps {
   selectedPoId: string | null;
   onSelectPo: (po: PurchaseOrderItem | null) => void;
   isOnline: boolean;
-  isAdmin?: boolean;
   canOrderSupplier?: boolean;
-  onEnterSupplierPortal?: (supplierName: string) => void;
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
@@ -80,9 +76,7 @@ export function SuppliersPanel({
   selectedPoId,
   onSelectPo,
   isOnline,
-  isAdmin = false,
   canOrderSupplier = true,
-  onEnterSupplierPortal,
   operatorName = "靖聖 / 管理者(我)",
   refreshSignal,
   onChanged,
@@ -108,19 +102,6 @@ export function SuppliersPanel({
   const [poSubmitting, setPoSubmitting] = useState(false);
   const [poFormError, setPoFormError] = useState("");
   const searchTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-
-  // 新增/編輯協力廠彈窗
-  const [supModalOpen, setSupModalOpen] = useState(false);
-  const [editingSup, setEditingSup] = useState<SupplierItem | null>(null);
-  const [supName, setSupName] = useState("");
-  const [supType, setSupType] = useState("配件廠");
-  const [supContact, setSupContact] = useState("");
-  const [supPhone, setSupPhone] = useState("");
-  const [supNote, setSupNote] = useState("");
-  const [supNewPassword, setSupNewPassword] = useState("");
-  const [supClearPassword, setSupClearPassword] = useState(false);
-  const [supSaving, setSupSaving] = useState(false);
-  const [supError, setSupError] = useState("");
 
   const today = useMemo(() => getTodayIso(), []);
 
@@ -284,88 +265,6 @@ export function SuppliersPanel({
     }
   };
 
-  const openSupplierModal = (sup?: SupplierItem) => {
-    setEditingSup(sup ?? null);
-    setSupName(sup?.name || "");
-    setSupType(sup?.supplier_type || "配件廠");
-    setSupContact(sup?.contact_name || "");
-    setSupPhone(sup?.phone || "");
-    setSupNote(sup?.note || "");
-    setSupNewPassword("");
-    setSupClearPassword(false);
-    setSupError("");
-    setSupModalOpen(true);
-  };
-
-  const handleSaveSupplier = async () => {
-    setSupError("");
-    if (!supName.trim()) {
-      setSupError("請填寫協力廠名稱");
-      return;
-    }
-    setSupSaving(true);
-    try {
-      const res = await fetch("/api/suppliers", {
-        method: editingSup ? "PATCH" : "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          editingSup
-            ? {
-                id: editingSup.id,
-                name: supName.trim(),
-                supplier_type: supType,
-                contact_name: supContact.trim(),
-                phone: supPhone.trim(),
-                note: supNote.trim(),
-              }
-            : {
-                name: supName.trim(),
-                supplier_type: supType,
-                contact_name: supContact.trim(),
-                phone: supPhone.trim(),
-                note: supNote.trim(),
-              }
-        ),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string; supplier?: { id: string } };
-      if (!res.ok || !json.ok) {
-        setSupError(json.error || "儲存失敗");
-        return;
-      }
-      const targetSupId = editingSup?.id || json.supplier?.id;
-      if (isAdmin && targetSupId && (supNewPassword.trim() || supClearPassword)) {
-        await fetch("/api/auth/password", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: "admin_reset",
-            target_kind: "supplier",
-            target_id: targetSupId,
-            new_password: supNewPassword.trim(),
-            clear_password: supClearPassword,
-          }),
-        });
-      }
-      setSupModalOpen(false);
-      onChanged();
-      void loadData();
-    } catch {
-      setSupError("連線失敗");
-    } finally {
-      setSupSaving(false);
-    }
-  };
-
-  const toggleSupplierActive = async (sup: SupplierItem) => {
-    await fetch("/api/suppliers", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: sup.id, is_active: !sup.is_active }),
-    });
-    onChanged();
-    void loadData();
-  };
-
   const renderPoTable = (rows: PurchaseOrderItem[], isHistory: boolean) => (
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
       {rows.length === 0 ? (
@@ -497,25 +396,19 @@ export function SuppliersPanel({
 
   return (
     <div className="space-y-3">
-      {/* 頂部工具列（手機第 1 排搜尋＋重整＋建檔、第 2 排書籤；電腦維持單排） */}
+      {/* 頂部工具列（手機精簡兩排：第 1 排搜尋＋重整＋下訂、第 2 排書籤＋協力廠篩選；電腦單排） */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
         <div className="flex items-center gap-1.5 md:contents">
-          {subTab !== "directory" ? (
-            <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-              <input
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="搜尋單號、協力廠或編號"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
-              />
-            </div>
-          ) : (
-            <div className="flex-1 md:hidden text-xs font-bold text-[var(--foreground)]">
-              協力廠名單 ({suppliers.length})
-            </div>
-          )}
+          <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜尋單號、協力廠或編號"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
 
           <button
             type="button"
@@ -526,116 +419,72 @@ export function SuppliersPanel({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
 
-          {canOrderSupplier &&
-            (subTab === "directory" ? (
-              <button
-                type="button"
-                onClick={() => openSupplierModal()}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-7"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span className="md:hidden">協力廠</span>
-                <span className="hidden md:inline">新增協力廠</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={openCreatePo}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-7"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span className="md:hidden">下訂</span>
-                <span className="hidden md:inline">新增下訂</span>
-              </button>
-            ))}
+          {canOrderSupplier && (
+            <button
+              type="button"
+              onClick={openCreatePo}
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-6"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="md:hidden">下訂</span>
+              <span className="hidden md:inline">新增下訂</span>
+            </button>
+          )}
         </div>
 
-        <div className="inline-flex self-start overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
-          <button
-            type="button"
-            onClick={() => setSubTab("active")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "active"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            進行中訂單 ({activeOrders.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("history")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "history"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            已結案 / 已作廢 ({historyOrders.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("directory")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "directory"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            協力廠名單 ({suppliers.length})
-          </button>
-        </div>
+        <div className="flex flex-wrap items-center justify-between gap-1.5 md:contents">
+          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+            <button
+              type="button"
+              onClick={() => setSubTab("active")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "active"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              進行中訂單 ({activeOrders.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("history")}
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+                subTab === "history"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              已結案 / 已作廢 ({historyOrders.length})
+            </button>
+          </div>
 
-        {(subTab !== "directory" || (isAdmin && onEnterSupplierPortal)) && (
-          <div className="flex flex-wrap items-center gap-1.5 md:contents">
-            {subTab !== "directory" && (
-              <>
-                <select
-                  value={supplierFilter}
-                  onChange={(e) => setSupplierFilter(e.target.value)}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs md:order-3"
-                >
-                  <option value="">全部協力廠</option>
-                  {suppliers.map((s) => (
-                    <option key={s.id} value={s.name}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+          <div className="flex items-center gap-1.5 md:contents">
+            <select
+              value={supplierFilter}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs md:order-3"
+            >
+              <option value="">全部協力廠</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
 
-                {subTab === "history" && (
-                  <button
-                    type="button"
-                    onClick={() => setShowVoided((v) => !v)}
-                    className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)] md:order-4"
-                  >
-                    {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    {showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                  </button>
-                )}
-              </>
-            )}
-
-            {isAdmin && onEnterSupplierPortal && (
+            {subTab === "history" && (
               <button
                 type="button"
-                onClick={() => {
-                  const defaultSup =
-                    supplierFilter ||
-                    activeSuppliers.find((s) => s.name === "昌龍")?.name ||
-                    activeSuppliers[0]?.name ||
-                    "昌龍";
-                  onSelectPo(null);
-                  onEnterSupplierPortal(defaultSup);
-                }}
-                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-6"
+                onClick={() => setShowVoided((v) => !v)}
+                aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 md:px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)] md:order-4"
               >
-                <Eye className="h-3.5 w-3.5 text-[var(--primary)]" />
-                協力廠視角
+                {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{showVoided ? "顯示已作廢" : "隱藏已作廢"}</span>
               </button>
             )}
           </div>
-        )}
+        </div>
       </div>
 
       {errorMsg && (
@@ -651,78 +500,8 @@ export function SuppliersPanel({
         </div>
       ) : subTab === "active" ? (
         renderPoTable(activeOrders, false)
-      ) : subTab === "history" ? (
-        renderPoTable(historyOrders, true)
       ) : (
-        /* 協力廠名單管理 */
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          {suppliers.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-              <Building2 className="h-7 w-7 opacity-40" />
-              <span>尚無協力廠資料</span>
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[140px]" />
-                  <col className="w-[110px]" />
-                  <col className="w-[110px]" />
-                  <col className="w-[130px]" />
-                  <col />
-                  <col className="w-[120px]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                    <th className="px-3 py-2 font-semibold">協力廠名稱</th>
-                    <th className="px-3 py-2 font-semibold">類別</th>
-                    <th className="px-3 py-2 font-semibold">聯絡人</th>
-                    <th className="px-3 py-2 font-semibold">電話</th>
-                    <th className="px-3 py-2 font-semibold">備註</th>
-                    <th className="px-2 py-2 text-center font-semibold">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border)]">
-                  {suppliers.map((s) => (
-                    <tr key={s.id} className={s.is_active ? "" : "opacity-55"}>
-                      <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
-                        {s.name}
-                      </td>
-                      <td className="px-3 py-2.5 text-[var(--secondary-foreground)]">
-                        {s.supplier_type}
-                      </td>
-                      <td className="px-3 py-2.5 text-[var(--foreground)] truncate">
-                        {s.contact_name || "-"}
-                      </td>
-                      <td className="px-3 py-2.5 font-mono text-[var(--foreground)] truncate">
-                        {s.phone || "-"}
-                      </td>
-                      <td className="px-3 py-2.5 text-[var(--muted-foreground)] truncate">
-                        {s.note || "-"}
-                      </td>
-                      <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openSupplierModal(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          編輯
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleSupplierActive(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          {s.is_active ? "停用" : "啟用"}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        renderPoTable(historyOrders, true)
       )}
 
       {/* 新增協力廠下訂彈窗（比照新增排程統一版型） */}
@@ -976,132 +755,6 @@ export function SuppliersPanel({
           {poFormError && (
             <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
               {poFormError}
-            </div>
-          )}
-        </div>
-      </SafeFormModal>
-
-      {/* 新增 / 編輯協力廠彈窗 */}
-      <SafeFormModal
-        open={supModalOpen}
-        title={editingSup ? "編輯協力廠" : "新增協力廠"}
-        isDirty={Boolean(supName.trim())}
-        onClose={() => setSupModalOpen(false)}
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setSupModalOpen(false)}
-              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={supSaving || !supName.trim()}
-              onClick={() => void handleSaveSupplier()}
-              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
-            >
-              {supSaving && <Loader2 className="h-3 w-3 animate-spin" />}
-              儲存
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block font-semibold">協力廠名稱</label>
-              <input
-                type="text"
-                value={supName}
-                onChange={(e) => setSupName(e.target.value)}
-                placeholder="例：昌龍"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold">廠商類別</label>
-              <select
-                value={supType}
-                onChange={(e) => setSupType(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              >
-                {SUPPLIER_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block text-[var(--muted-foreground)]">聯絡人（選填）</label>
-              <input
-                type="text"
-                value={supContact}
-                onChange={(e) => setSupContact(e.target.value)}
-                placeholder="輸入聯絡人"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[var(--muted-foreground)]">電話（選填）</label>
-              <input
-                type="text"
-                value={supPhone}
-                onChange={(e) => setSupPhone(e.target.value)}
-                placeholder="輸入電話"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
-            <input
-              type="text"
-              value={supNote}
-              onChange={(e) => setSupNote(e.target.value)}
-              placeholder="輸入備註"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-            />
-          </div>
-
-          {isAdmin && (
-            <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">協力廠登入密碼（選填）</span>
-                {editingSup && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={supClearPassword}
-                      onChange={(e) => {
-                        setSupClearPassword(e.target.checked);
-                        if (e.target.checked) setSupNewPassword("");
-                      }}
-                    />
-                    <span>清空密碼</span>
-                  </label>
-                )}
-              </div>
-              <input
-                type="password"
-                disabled={supClearPassword}
-                value={supNewPassword}
-                onChange={(e) => setSupNewPassword(e.target.value)}
-                placeholder="設定或重設協力廠登入密碼"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs disabled:opacity-40"
-              />
-            </div>
-          )}
-
-          {supError && (
-            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
-              {supError}
             </div>
           )}
         </div>
