@@ -39,6 +39,7 @@ import {
   type CatalogItem,
   type DeliveryMethod,
   type DepartmentItem,
+  type DispatchAssignmentItem,
   type InventoryBalanceRow,
   type NavTabId,
   type ProductionScheduleItem,
@@ -187,6 +188,9 @@ export function ErpAppShell() {
   const canConfirmMo = Boolean(sessionUser?.is_admin || sessionUser?.can_confirm_mo);
   const canOrderSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_order_supplier);
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
+  const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);
+  const canReserve = Boolean(sessionUser?.is_admin || sessionUser?.can_reserve);
+  const canShipKiosk = Boolean(sessionUser?.is_admin || sessionUser?.can_ship_kiosk);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (item.id === "admin") return false;
@@ -195,6 +199,11 @@ export function ErpAppShell() {
     if (!Array.isArray(allowed) || allowed.length === 0) return true;
     return allowed.includes(item.id);
   });
+
+  const canViewSchedules = isAdminAccount || visibleNavItems.some((i) => i.id === "schedules");
+  const canViewReservations = isAdminAccount || visibleNavItems.some((i) => i.id === "reservations");
+  const canViewKiosk = isAdminAccount || visibleNavItems.some((i) => i.id === "kiosk");
+  const canViewSuppliers = isAdminAccount || visibleNavItems.some((i) => i.id === "suppliers");
 
   useEffect(() => {
     if (!sessionUser || sessionUser.kind !== "staff") return;
@@ -229,6 +238,7 @@ export function ErpAppShell() {
   const [commsInitialTab, setCommsInitialTab] = useState<"messages" | "memos">("messages");
   const [liveDepartments, setLiveDepartments] = useState<DepartmentItem[]>([]);
   const [liveStaff, setLiveStaff] = useState<StaffMemberItem[]>([]);
+  const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [orgRefreshSignal, setOrgRefreshSignal] = useState(0);
   const [supplierRefreshSignal, setSupplierRefreshSignal] = useState(0);
   const [commsRefreshSignal, setCommsRefreshSignal] = useState(0);
@@ -590,10 +600,17 @@ export function ErpAppShell() {
   useEffect(() => {
     fetch("/api/admin/org", { cache: "no-store" })
       .then((r) => r.json())
-      .then((j: { departments?: DepartmentItem[]; staff?: StaffMemberItem[] }) => {
-        setLiveDepartments((j.departments ?? []).filter((d) => d.is_active));
-        setLiveStaff((j.staff ?? []).filter((s) => s.is_active));
-      })
+      .then(
+        (j: {
+          departments?: DepartmentItem[];
+          staff?: StaffMemberItem[];
+          dispatchAssignments?: DispatchAssignmentItem[];
+        }) => {
+          setLiveDepartments((j.departments ?? []).filter((d) => d.is_active));
+          setLiveStaff((j.staff ?? []).filter((s) => s.is_active));
+          setDispatchAssignments(j.dispatchAssignments ?? []);
+        }
+      )
       .catch(() => {});
     fetch("/api/suppliers", { cache: "no-store" })
       .then((r) => r.json())
@@ -1455,7 +1472,7 @@ export function ErpAppShell() {
               出貨扣除
             </button>
           )}
-          {r.remaining_qty > 0 && (
+          {canReserve && r.remaining_qty > 0 && (
             <button
               type="button"
               onClick={() => openEditReservationModal(r)}
@@ -1681,7 +1698,7 @@ export function ErpAppShell() {
               />
               <button
                 type="button"
-                disabled={savingSafety}
+                disabled={savingSafety || !canStockTx}
                 onClick={() => void handleSaveSafetyStock(sku)}
                 className="rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--sidebar)] disabled:opacity-40"
               >
@@ -1690,18 +1707,23 @@ export function ErpAppShell() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => openStockActionModal(sku, specSummary, "入庫")}
-            className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
-          >
-            <ArrowRightLeft className="h-3.5 w-3.5" />
-            入庫 / 出貨 / 調撥 / 盤點
-          </button>
+          {canStockTx && (
+            <button
+              type="button"
+              onClick={() => openStockActionModal(sku, specSummary, "入庫")}
+              className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5" />
+              入庫 / 出貨 / 調撥 / 盤點
+            </button>
+          )}
         </div>
 
-        {/* 進行中客戶預扣清單（點擊直接跳轉至客戶預扣頁並顯示詳情） */}
-        {liveStock && liveStock.reservations && liveStock.reservations.length > 0 && (
+        {/* 進行中客戶預扣清單（依權限連動：具客戶預扣或客戶取貨權限才顯示） */}
+        {(canViewReservations || canViewKiosk) &&
+          liveStock &&
+          liveStock.reservations &&
+          liveStock.reservations.length > 0 && (
           <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-[var(--foreground)]">進行中預扣</span>
@@ -1736,8 +1758,8 @@ export function ErpAppShell() {
           </div>
         )}
 
-        {/* 生管排程製作進度（點擊展開唯讀預覽浮動視窗，內含前往生管排程修改鈕） */}
-        {skuSchedules.length > 0 && (
+        {/* 生產排程製作進度（依權限連動：具生產排程權限才顯示） */}
+        {canViewSchedules && skuSchedules.length > 0 && (
           <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3.5 space-y-1.5">
             <div className="font-semibold text-[var(--site-js1-text)]">生管製作中</div>
             {skuSchedules.map((sc) => (
@@ -1759,8 +1781,8 @@ export function ErpAppShell() {
           </div>
         )}
 
-        {/* 協力廠排單明細 */}
-        {liveStock && liveStock.pending_pos && liveStock.pending_pos.length > 0 && (
+        {/* 協力廠排單明細（依權限連動：具協力廠下訂權限才顯示） */}
+        {canViewSuppliers && liveStock && liveStock.pending_pos && liveStock.pending_pos.length > 0 && (
           <div className="rounded-xl border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-3.5 space-y-1.5">
             <div className="font-semibold text-[var(--site-w3-text)]">協力廠排單</div>
             {liveStock.pending_pos.map((po) => (
@@ -2546,6 +2568,7 @@ export function ErpAppShell() {
             ) : activeTab === "inventory" ? (
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
+                canStockTx={canStockTx}
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}
                 refreshSignal={inventoryRefreshSignal}
@@ -2554,10 +2577,10 @@ export function ErpAppShell() {
               <SchedulesPanel
                 selectedScheduleId={selectedSchedule?.id ?? null}
                 focusDate={scheduleFocusDate}
-                defaultFactoryScope={sessionUser.factory_scope}
-                defaultLineScope={sessionUser.line_scope}
+                isAdmin={isAdminAccount}
                 canSchedule={canSchedule}
                 canConfirmMo={canConfirmMo}
+                dispatchAssignments={dispatchAssignments}
                 onSelectSchedule={handleSelectSchedule}
                 isOnline={isOnline}
                 operatorName={currentUserName}
@@ -2571,6 +2594,7 @@ export function ErpAppShell() {
                 selectedReservationId={selectedReservation?.id ?? null}
                 onSelectReservation={handleSelectReservation}
                 isOnline={isOnline}
+                canReserve={canReserve}
                 operatorName={currentUserName}
                 refreshSignal={reservationRefreshSignal}
                 onChanged={() => {
@@ -2580,6 +2604,7 @@ export function ErpAppShell() {
             ) : activeTab === "kiosk" ? (
               <KioskShippingPanel
                 isOnline={isOnline}
+                canShipKiosk={canShipKiosk}
                 operators={liveStaff.length > 0 ? liveStaff.map((s) => s.display_name) : undefined}
                 selectedReservationId={selectedReservation?.id ?? null}
                 selectedPickupId={selectedPickup?.id ?? null}
@@ -2599,16 +2624,26 @@ export function ErpAppShell() {
             ) : activeTab === "calendar" ? (
               <CalendarPanel
                 refreshSignal={calendarRefreshSignal + scheduleRefreshSignal + reservationRefreshSignal + supplierRefreshSignal}
+                canViewSchedules={canViewSchedules}
+                canViewReservations={canViewReservations || canViewKiosk}
+                canViewSuppliers={canViewSuppliers}
                 onJumpToSchedule={(s) => {
+                  if (!canViewSchedules) return;
                   setScheduleFocusDate(s.ship_date);
                   setSelectedSchedule(s);
                   setActiveTab("schedules");
                 }}
                 onJumpToReservation={(r) => {
-                  setSelectedReservation(r);
-                  setActiveTab("reservations");
+                  if (canViewReservations) {
+                    setSelectedReservation(r);
+                    setActiveTab("reservations");
+                  } else if (canViewKiosk) {
+                    setSelectedReservation(r);
+                    setActiveTab("kiosk");
+                  }
                 }}
                 onJumpToPo={(po) => {
+                  if (!canViewSuppliers) return;
                   setSelectedPo(po);
                   setActiveTab("suppliers");
                 }}
@@ -3034,6 +3069,15 @@ export function ErpAppShell() {
           再次滑動退出
         </div>
       )}
+
+      {/* 手機橫放強制直向提醒（僅針對手機小高度橫放；平板與電腦高度足夠不受影響） */}
+      <div className="hidden [@media(orientation:landscape)_and_(max-height:500px)]:fixed [@media(orientation:landscape)_and_(max-height:500px)]:inset-0 [@media(orientation:landscape)_and_(max-height:500px)]:z-[90] [@media(orientation:landscape)_and_(max-height:500px)]:flex flex-col items-center justify-center gap-3 bg-[var(--background)]/98 p-6 text-center">
+        <Smartphone className="h-10 w-10 text-[var(--primary)]" />
+        <div className="text-sm font-bold text-[var(--foreground)]">請將手機轉為直向使用</div>
+        <div className="text-xs text-[var(--muted-foreground)]">
+          手機版採直向專用排版，旋轉為直向後即可繼續操作
+        </div>
+      </div>
 
       {/* 庫存異動彈窗 */}
       <StockActionModal

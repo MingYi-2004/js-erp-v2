@@ -25,6 +25,7 @@ const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
 
 interface InventoryPanelProps {
   selectedSku: string | null;
+  canStockTx?: boolean;
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
   refreshSignal: number;
@@ -84,6 +85,7 @@ function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽"
 
 export function InventoryPanel({
   selectedSku,
+  canStockTx = true,
   onSelectInventoryItem,
   onOpenStockAction,
   refreshSignal,
@@ -398,16 +400,20 @@ export function InventoryPanel({
                         />
                       </td>
                       <td className="px-2 py-2.5 text-center">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenStockAction(item.sku, item.spec_summary);
-                          }}
-                          className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--secondary)]"
-                        >
-                          異動
-                        </button>
+                        {canStockTx ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenStockAction(item.sku, item.spec_summary);
+                            }}
+                            className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--secondary)]"
+                          >
+                            異動
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-[var(--muted-foreground)]">-</span>
+                        )}
                       </td>
                     </tr>
                   );
@@ -451,16 +457,18 @@ export function InventoryPanel({
                         {item.spec_summary}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenStockAction(item.sku, item.spec_summary);
-                      }}
-                      className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
-                    >
-                      異動
-                    </button>
+                    {canStockTx && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenStockAction(item.sku, item.spec_summary);
+                        }}
+                        className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
+                      >
+                        異動
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
                     <div className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] py-1">
@@ -524,14 +532,16 @@ export function InventoryPanel({
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenStockAction()}
-              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-4"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              入出庫
-            </button>
+            {canStockTx && (
+              <button
+                type="button"
+                onClick={() => onOpenStockAction()}
+                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-4"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                入出庫
+              </button>
+            )}
           </div>
 
           {/* 視圖切換：清單 / 矩陣 / 配件（手機第 2 排、電腦接在搜尋後） */}

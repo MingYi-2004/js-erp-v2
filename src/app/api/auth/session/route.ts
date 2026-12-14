@@ -89,6 +89,9 @@ export async function GET(req: NextRequest) {
       can_reverse_tx: isAdmin || Boolean(liveMember.can_reverse_tx),
       can_void_docs: isAdmin || Boolean(liveMember.can_void_docs),
       can_manage_catalog: isAdmin || Boolean(liveMember.can_manage_catalog),
+      can_stock_tx: isAdmin || Boolean(liveMember.can_stock_tx),
+      can_reserve: isAdmin || Boolean(liveMember.can_reserve),
+      can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
       visible_tabs: isAdmin
         ? null
         : Array.isArray(liveMember.visible_tabs)
@@ -168,6 +171,9 @@ export async function POST(req: NextRequest) {
         can_reverse_tx: false,
         can_void_docs: false,
         can_manage_catalog: false,
+        can_stock_tx: false,
+        can_reserve: false,
+        can_ship_kiosk: false,
         exp,
       };
     } else {
@@ -212,6 +218,9 @@ export async function POST(req: NextRequest) {
         can_reverse_tx: isAdmin || Boolean(member.can_reverse_tx),
         can_void_docs: isAdmin || Boolean(member.can_void_docs),
         can_manage_catalog: isAdmin || Boolean(member.can_manage_catalog),
+        can_stock_tx: isAdmin || Boolean(member.can_stock_tx),
+        can_reserve: isAdmin || Boolean(member.can_reserve),
+        can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
         visible_tabs: isAdmin
           ? null
           : Array.isArray(member.visible_tabs)

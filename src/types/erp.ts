@@ -255,6 +255,7 @@ export interface StaffMemberItem {
   factory_scope: "ALL" | "JS1" | "JSH" | "W3";
   line_scope: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
   supplier_name: string | null;
+  sort_order?: number;
   can_schedule: boolean;
   can_confirm_mo: boolean;
   can_order_supplier: boolean;
@@ -262,8 +263,19 @@ export interface StaffMemberItem {
   can_reverse_tx: boolean;
   can_void_docs: boolean;
   can_manage_catalog: boolean;
+  can_stock_tx?: boolean;
+  can_reserve?: boolean;
+  can_ship_kiosk?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
+}
+
+export type DispatchLineType = "線槽" | "線架" | "燈槽" | "配件";
+
+export interface DispatchAssignmentItem {
+  factory_code: "JS1" | "JSH";
+  line_type: DispatchLineType;
+  staff_names: string[];
 }
 
 export interface InternalMessageItem {

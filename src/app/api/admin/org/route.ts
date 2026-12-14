@@ -46,7 +46,7 @@ export async function GET() {
 
   try {
     const supabase = getSupabaseServerClient();
-    const [deptRes, titleRes, staffRes] = await Promise.all([
+    const [deptRes, titleRes, staffRes, dispatchRes] = await Promise.all([
       supabase
         .from("departments")
         .select("*")
@@ -62,13 +62,15 @@ export async function GET() {
         .select("*")
         .order("is_active", { ascending: false })
         .order("display_name", { ascending: true }),
+      supabase.from("dispatch_assignments").select("factory_code, line_type, staff_names"),
     ]);
 
-    if (deptRes.error || titleRes.error || staffRes.error) {
+    if (deptRes.error || staffRes.error) {
       return NextResponse.json({
         departments: FALLBACK_DEPARTMENTS,
         jobTitles: FALLBACK_JOB_TITLES,
         staff: FALLBACK_STAFF,
+        dispatchAssignments: [],
         migrationRequired: true,
       });
     }
@@ -78,17 +80,37 @@ export async function GET() {
       deptMap.set(d.id, d.name);
     }
 
-    const staff = (staffRes.data ?? []).map((s) => ({
-      ...s,
-      job_title: s.job_title || "行政",
-      department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
-    }));
+    const staff = (staffRes.data ?? [])
+      .map((s, idx) => ({
+        ...s,
+        sort_order: typeof s.sort_order === "number" ? s.sort_order : (idx + 1) * 10,
+        can_stock_tx: Boolean(s.can_stock_tx),
+        can_reserve: Boolean(s.can_reserve),
+        can_ship_kiosk: Boolean(s.can_ship_kiosk),
+        job_title: s.job_title || "行政",
+        department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
+      }))
+      .sort((a, b) => {
+        if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
+        if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
+        return String(a.display_name).localeCompare(String(b.display_name), "zh-Hant");
+      });
+
+    const dispatchAssignments = !dispatchRes.error && Array.isArray(dispatchRes.data)
+      ? dispatchRes.data.map((row) => ({
+          factory_code: row.factory_code,
+          line_type: row.line_type,
+          staff_names: Array.isArray(row.staff_names) ? row.staff_names : [],
+        }))
+      : [];
 
     return NextResponse.json({
       departments: deptRes.data ?? [],
       jobTitles: titleRes.data ?? [],
       staff,
+      dispatchAssignments,
       migrationRequired: false,
+      migration007Required: Boolean(dispatchRes.error),
     });
   } catch {
     return NextResponse.json({
@@ -123,6 +145,9 @@ export async function POST(req: NextRequest) {
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
+      can_stock_tx?: boolean;
+      can_reserve?: boolean;
+      can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
     };
 
@@ -169,6 +194,10 @@ export async function POST(req: NextRequest) {
         can_reverse_tx: Boolean(body.can_reverse_tx),
         can_void_docs: Boolean(body.can_void_docs),
         can_manage_catalog: Boolean(body.can_manage_catalog),
+        can_stock_tx: Boolean(body.can_stock_tx),
+        can_reserve: Boolean(body.can_reserve),
+        can_ship_kiosk: Boolean(body.can_ship_kiosk),
+        ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
         ...(Array.isArray(body.visible_tabs) ? { visible_tabs: body.visible_tabs } : {}),
         is_active: true,
       })
@@ -192,8 +221,12 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      target?: "department" | "job_title" | "staff";
+      target?: "department" | "job_title" | "staff" | "staff_reorder" | "dispatch_assignment";
       id?: string;
+      orderedIds?: string[];
+      factory_code?: "JS1" | "JSH";
+      line_type?: "線槽" | "線架" | "燈槽" | "配件";
+      staff_names?: string[];
       name?: string;
       sort_order?: number;
       is_active?: boolean;
@@ -210,11 +243,53 @@ export async function PATCH(req: NextRequest) {
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
+      can_stock_tx?: boolean;
+      can_reserve?: boolean;
+      can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
     };
 
-    if (!body.id) return NextResponse.json({ error: "缺少 ID" }, { status: 400 });
     const supabase = getSupabaseServerClient();
+
+    if (body.target === "staff_reorder") {
+      const ids = Array.isArray(body.orderedIds) ? body.orderedIds.filter(Boolean) : [];
+      if (ids.length === 0) return NextResponse.json({ error: "缺少排序名單" }, { status: 400 });
+      const results = await Promise.all(
+        ids.map((staffId, idx) =>
+          supabase
+            .from("staff_members")
+            .update({ sort_order: (idx + 1) * 10 })
+            .eq("id", staffId)
+        )
+      );
+      const firstErr = results.find((r) => r.error)?.error;
+      if (firstErr) return NextResponse.json({ error: firstErr.message }, { status: 500 });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (body.target === "dispatch_assignment") {
+      if (!body.factory_code || !body.line_type) {
+        return NextResponse.json({ error: "缺少廠區或產線" }, { status: 400 });
+      }
+      const staffNames = Array.isArray(body.staff_names)
+        ? body.staff_names.map((s) => String(s).trim()).filter(Boolean)
+        : [];
+      const { error } = await supabase
+        .from("dispatch_assignments")
+        .upsert(
+          {
+            factory_code: body.factory_code,
+            line_type: body.line_type,
+            staff_names: staffNames,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "factory_code,line_type" }
+        );
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (!body.id) return NextResponse.json({ error: "缺少 ID" }, { status: 400 });
 
     if (body.target === "department" || body.target === "job_title") {
       const table = body.target === "department" ? "departments" : "job_titles";
@@ -246,6 +321,10 @@ export async function PATCH(req: NextRequest) {
     if (body.can_reverse_tx !== undefined) patch.can_reverse_tx = Boolean(body.can_reverse_tx);
     if (body.can_void_docs !== undefined) patch.can_void_docs = Boolean(body.can_void_docs);
     if (body.can_manage_catalog !== undefined) patch.can_manage_catalog = Boolean(body.can_manage_catalog);
+    if (body.can_stock_tx !== undefined) patch.can_stock_tx = Boolean(body.can_stock_tx);
+    if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
+    if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
+    if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
     if (body.visible_tabs !== undefined) patch.visible_tabs = body.visible_tabs;
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
 

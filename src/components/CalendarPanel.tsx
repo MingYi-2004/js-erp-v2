@@ -37,6 +37,9 @@ function getTodayIso(): string {
 
 interface CalendarPanelProps {
   refreshSignal: number;
+  canViewSchedules?: boolean;
+  canViewReservations?: boolean;
+  canViewSuppliers?: boolean;
   onJumpToSchedule: (s: ProductionScheduleItem) => void;
   onJumpToReservation: (r: ReservationItem) => void;
   onJumpToPo: (po: PurchaseOrderItem) => void;
@@ -44,6 +47,9 @@ interface CalendarPanelProps {
 
 export function CalendarPanel({
   refreshSignal,
+  canViewSchedules = true,
+  canViewReservations = true,
+  canViewSuppliers = true,
   onJumpToSchedule,
   onJumpToReservation,
   onJumpToPo,
@@ -73,13 +79,13 @@ export function CalendarPanel({
         reservations?: ReservationItem[];
         purchaseOrders?: PurchaseOrderItem[];
       };
-      setSchedules(json.schedules ?? []);
-      setReservations(json.reservations ?? []);
-      setPurchaseOrders(json.purchaseOrders ?? []);
+      setSchedules(canViewSchedules ? json.schedules ?? [] : []);
+      setReservations(canViewReservations ? json.reservations ?? [] : []);
+      setPurchaseOrders(canViewSuppliers ? json.purchaseOrders ?? [] : []);
     } finally {
       setLoading(false);
     }
-  }, [monthParam]);
+  }, [monthParam, canViewSchedules, canViewReservations, canViewSuppliers]);
 
   useEffect(() => {
     void loadMonth();
@@ -215,12 +221,14 @@ export function CalendarPanel({
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
             {(
               [
-                { id: "all", label: "全部" },
-                { id: "schedules", label: `排程 (${schedules.length})` },
-                { id: "reservations", label: `預扣 (${reservations.length})` },
-                { id: "pos", label: `協力 (${purchaseOrders.length})` },
-              ] as Array<{ id: CalendarFilter; label: string }>
-            ).map((item) => (
+                { id: "all", label: "全部", allowed: true },
+                { id: "schedules", label: `排程 (${schedules.length})`, allowed: canViewSchedules },
+                { id: "reservations", label: `預扣 (${reservations.length})`, allowed: canViewReservations },
+                { id: "pos", label: `協力 (${purchaseOrders.length})`, allowed: canViewSuppliers },
+              ] as Array<{ id: CalendarFilter; label: string; allowed: boolean }>
+            )
+              .filter((item) => item.allowed)
+              .map((item) => (
               <button
                 key={item.id}
                 type="button"

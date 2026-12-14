@@ -2,13 +2,13 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { Smartphone, Tablet, RotateCw, ArrowLeft, RefreshCw } from "lucide-react";
+import { Smartphone, Tablet, ArrowLeft, RefreshCw } from "lucide-react";
 
-type DevicePreset = "phone-portrait" | "phone-landscape" | "tablet";
+type DevicePreset = "phone-portrait" | "tablet";
 
 const PRESETS: Record<
   DevicePreset,
-  { label: string; width: number; height: number; icon: "phone" | "landscape" | "tablet" }
+  { label: string; width: number; height: number; icon: "phone" | "tablet" }
 > = {
   "phone-portrait": {
     label: "手機直向 (390×844)",
@@ -16,16 +16,10 @@ const PRESETS: Record<
     height: 844,
     icon: "phone",
   },
-  "phone-landscape": {
-    label: "手機橫向 (844×390)",
-    width: 844,
-    height: 390,
-    icon: "landscape",
-  },
   tablet: {
-    label: "廠區平板 (768×1024)",
-    width: 768,
-    height: 1024,
+    label: "廠區平板・同 PC 版 (1024×768)",
+    width: 1024,
+    height: 768,
     icon: "tablet",
   },
 };
@@ -69,7 +63,6 @@ export default function MobilePreviewPage() {
                   }`}
                 >
                   {p.icon === "phone" && <Smartphone className="h-3.5 w-3.5" />}
-                  {p.icon === "landscape" && <RotateCw className="h-3.5 w-3.5" />}
                   {p.icon === "tablet" && <Tablet className="h-3.5 w-3.5" />}
                   {p.label}
                 </button>

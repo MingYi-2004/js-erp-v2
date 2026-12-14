@@ -115,6 +115,7 @@ interface ReservationsPanelProps {
   selectedReservationId: string | null;
   onSelectReservation: (item: ReservationItem) => void;
   isOnline: boolean;
+  canReserve?: boolean;
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
@@ -124,6 +125,7 @@ export function ReservationsPanel({
   selectedReservationId,
   onSelectReservation,
   isOnline,
+  canReserve = true,
   operatorName = "靖聖 / 管理者(我)",
   refreshSignal,
   onChanged,
@@ -514,15 +516,17 @@ export function ReservationsPanel({
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
 
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span className="md:hidden">預扣</span>
-            <span className="hidden md:inline">新增預扣</span>
-          </button>
+          {canReserve && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span className="md:hidden">預扣</span>
+              <span className="hidden md:inline">新增預扣</span>
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 md:contents">

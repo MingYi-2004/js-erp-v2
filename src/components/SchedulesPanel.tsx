@@ -31,6 +31,8 @@ import {
   SITE_LABELS,
   type CatalogItem,
   type DeliveryMethod,
+  type DispatchAssignmentItem,
+  type DispatchLineType,
   type ProductionScheduleItem,
   type ScheduleStatus,
   type SiteCode,
@@ -236,8 +238,10 @@ interface SchedulesPanelProps {
   focusDate?: string | null;
   defaultFactoryScope?: "ALL" | "JS1" | "JSH" | "W3";
   defaultLineScope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
+  isAdmin?: boolean;
   canSchedule?: boolean;
   canConfirmMo?: boolean;
+  dispatchAssignments?: DispatchAssignmentItem[];
   onSelectSchedule: (item: ProductionScheduleItem) => void;
   isOnline: boolean;
   operatorName?: string;
@@ -250,8 +254,10 @@ export function SchedulesPanel({
   focusDate,
   defaultFactoryScope = "ALL",
   defaultLineScope = "ALL",
+  isAdmin = false,
   canSchedule = true,
   canConfirmMo = true,
+  dispatchAssignments = [],
   onSelectSchedule,
   isOnline,
   operatorName = "靖聖 / 管理者(我)",
@@ -1813,8 +1819,34 @@ export function SchedulesPanel({
             const allDayNonVoided = weekItems.filter(
               (i) => !i.is_voided && i.ship_date === day.iso
             );
-            // 先按同張訂單整合，再過濾出「至少有一項符合當前產線篩選」的完整訂單（讓組長看得到整張單全貌）
+            const classifyItemLine = (item: ProductionScheduleItem): DispatchLineType => {
+              const hay = `${item.nature || ""} ${item.spec_summary || ""} ${item.spec_note || ""}`;
+              if (item.attribute === "配件") return "配件";
+              if (item.nature === "線架" || hay.includes("線架")) return "線架";
+              if (item.nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
+              return "線槽";
+            };
+
+            const canConfirmItemByDispatch = (item: ProductionScheduleItem): boolean => {
+              if (isAdmin) return true;
+              const lineType = classifyItemLine(item);
+              const rule = dispatchAssignments.find(
+                (d) => d.factory_code === item.factory_code && d.line_type === lineType
+              );
+              if (rule && rule.staff_names.length > 0) {
+                return rule.staff_names.includes(operatorName);
+              }
+              return canConfirmMo;
+            };
+
+            const userHasExplicitDispatch =
+              !isAdmin && dispatchAssignments.some((d) => d.staff_names.includes(operatorName));
+
+            // 先按同張訂單整合，再過濾出「至少有一項符合當前產線篩選（與個人指派範圍）」的完整訂單
             const dayGroups = groupSchedulesByOrder(allDayNonVoided).filter((grp) => {
+              if (userHasExplicitDispatch && !grp.items.some((i) => canConfirmItemByDispatch(i))) {
+                return false;
+              }
               if (lineFilter === "全部產線") return true;
               return grp.items.some((i) =>
                 lineFilter === "配件"
@@ -1969,7 +2001,7 @@ export function SchedulesPanel({
                                     </div>
                                   )}
 
-                                  {canConfirmMo && (
+                                  {canConfirmItemByDispatch(item) && (
                                     <div
                                       className="flex flex-wrap items-center gap-1.5"
                                       onClick={(e) => e.stopPropagation()}

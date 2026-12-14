@@ -21,6 +21,9 @@ export interface SessionPayload {
   can_reverse_tx: boolean;
   can_void_docs: boolean;
   can_manage_catalog: boolean;
+  can_stock_tx?: boolean;
+  can_reserve?: boolean;
+  can_ship_kiosk?: boolean;
   visible_tabs?: string[] | null;
   exp: number;
 }

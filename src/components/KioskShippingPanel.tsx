@@ -107,6 +107,7 @@ function makeKey(): string {
 
 interface KioskShippingPanelProps {
   isOnline: boolean;
+  canShipKiosk?: boolean;
   operators?: string[];
   selectedReservationId: string | null;
   selectedPickupId: string | null;
@@ -117,6 +118,7 @@ interface KioskShippingPanelProps {
 
 export function KioskShippingPanel({
   isOnline,
+  canShipKiosk = true,
   operators,
   selectedReservationId,
   selectedPickupId,
@@ -624,15 +626,21 @@ export function KioskShippingPanel({
         </div>
 
         <div className="lg:col-span-3">
-          <button
-            type="button"
-            disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
-            onClick={() => void handleConfirmShip()}
-            className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
-          >
-            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-            {isOnline ? "確認出貨扣帳" : "離線暫停"}
-          </button>
+          {canShipKiosk ? (
+            <button
+              type="button"
+              disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
+              onClick={() => void handleConfirmShip()}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
+            >
+              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+              {isOnline ? "確認出貨扣帳" : "離線暫停"}
+            </button>
+          ) : (
+            <div className="w-full min-h-[42px] flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs font-medium text-[var(--muted-foreground)] whitespace-nowrap">
+              僅供檢視（無出貨權限）
+            </div>
+          )}
         </div>
       </div>
 

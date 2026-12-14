@@ -13,13 +13,16 @@ import {
   ArrowDown,
   Eye,
   Building2,
+  GripVertical,
+  X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import type {
   CatalogItem,
   DepartmentItem,
-  JobTitleItem,
+  DispatchAssignmentItem,
+  DispatchLineType,
   StaffMemberItem,
   SupplierItem,
 } from "@/types/erp";
@@ -27,19 +30,42 @@ import type {
 type AdminTab = "org" | "staff" | "suppliers" | "sku";
 
 const SUPPLIER_TYPES = ["配件廠", "折彎廠", "表面處理", "原物料廠", "沖孔廠", "其他"] as const;
+const DISPATCH_FACTORIES: Array<"JS1" | "JSH"> = ["JS1", "JSH"];
+const DISPATCH_LINES: DispatchLineType[] = ["線槽", "線架", "燈槽", "配件"];
 
-const FACTORY_SCOPES = [
-  { id: "ALL", label: "全部廠區" },
-  { id: "JS1", label: "JS1" },
-  { id: "JSH", label: "JSH" },
-  { id: "W3", label: "倉庫" },
-] as const;
+const BASIC_DEFAULT_TABS = ["catalog", "calendar", "comms"];
 
-const LINE_SCOPES = ["ALL", "線槽", "線架", "燈槽", "配件"] as const;
+interface PagePermConfig {
+  id: string;
+  label: string;
+  viewLabel: string;
+  opKey?: keyof StaffMemberItem;
+  opLabel?: string;
+}
 
-const PERM_FLAGS: Array<{ key: keyof StaffMemberItem; label: string }> = [
+const PAGE_PERM_MATRIX: PagePermConfig[] = [
+  { id: "catalog", label: "產編查詢", viewLabel: "僅查詢", opKey: "can_manage_catalog", opLabel: "維護協力廠" },
+  { id: "inventory", label: "廠房庫存", viewLabel: "僅檢視", opKey: "can_stock_tx", opLabel: "可入出庫" },
+  { id: "calendar", label: "整合月曆", viewLabel: "可檢視" },
+  { id: "schedules", label: "生產排程", viewLabel: "僅檢視", opKey: "can_schedule", opLabel: "可排程" },
+  { id: "reservations", label: "客戶預扣", viewLabel: "僅檢視", opKey: "can_reserve", opLabel: "可新增/修改" },
+  { id: "kiosk", label: "客戶取貨", viewLabel: "僅檢視", opKey: "can_ship_kiosk", opLabel: "可確認出貨" },
+  { id: "suppliers", label: "協力廠下訂", viewLabel: "僅檢視", opKey: "can_order_supplier", opLabel: "可下訂/收貨" },
+  { id: "comms", label: "通聯與備忘", viewLabel: "可使用" },
+];
+
+const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
+  { key: "can_approve_audit", label: "盤點核准" },
+  { key: "can_reverse_tx", label: "帳務沖銷" },
+  { key: "can_void_docs", label: "作廢單據" },
+];
+
+const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> = [
+  { key: "can_stock_tx", label: "入出庫" },
   { key: "can_schedule", label: "排程" },
   { key: "can_confirm_mo", label: "組長接單" },
+  { key: "can_reserve", label: "預扣" },
+  { key: "can_ship_kiosk", label: "取貨出貨" },
   { key: "can_order_supplier", label: "協力下訂" },
   { key: "can_approve_audit", label: "盤點核准" },
   { key: "can_reverse_tx", label: "帳務沖銷" },
@@ -47,17 +73,7 @@ const PERM_FLAGS: Array<{ key: keyof StaffMemberItem; label: string }> = [
   { key: "can_manage_catalog", label: "型錄維護" },
 ];
 
-const VISIBLE_TAB_OPTIONS: Array<{ id: string; label: string }> = [
-  { id: "catalog", label: "產編查詢" },
-  { id: "inventory", label: "廠房庫存" },
-  { id: "calendar", label: "整合月曆" },
-  { id: "schedules", label: "生產排程" },
-  { id: "reservations", label: "客戶預扣" },
-  { id: "kiosk", label: "客戶取貨" },
-  { id: "suppliers", label: "協力廠下訂" },
-  { id: "comms", label: "通聯與備忘" },
-];
-const ALL_STANDARD_TABS = VISIBLE_TAB_OPTIONS.map((t) => t.id);
+const ALL_STANDARD_TABS = PAGE_PERM_MATRIX.map((t) => t.id);
 
 interface AdminPanelProps {
   refreshSignal: number;
@@ -72,13 +88,21 @@ export function AdminPanel({
   onEnterSupplierPortal,
   onOrgChanged,
 }: AdminPanelProps) {
-  const [subTab, setSubTab] = useState<AdminTab>("org");
+  const [subTab, setSubTab] = useState<AdminTab>("staff");
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
-  const [jobTitles, setJobTitles] = useState<JobTitleItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
+  const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
   const [migrationRequired, setMigrationRequired] = useState(false);
+  const [migration007Required, setMigration007Required] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // 同事拖曳排序狀態（滑鼠＋手指觸控通用）
+  const [draggingStaffId, setDraggingStaffId] = useState<string | null>(null);
+  const [savingOrder, setSavingOrder] = useState(false);
+  const staffOrderDirtyRef = React.useRef(false);
+  const latestStaffRef = React.useRef<StaffMemberItem[]>([]);
+  latestStaffRef.current = staff;
 
   // 協力廠新增／編輯彈窗
   const [supModalOpen, setSupModalOpen] = useState(false);
@@ -114,11 +138,8 @@ export function AdminPanel({
   const [editingStaff, setEditingStaff] = useState<StaffMemberItem | null>(null);
   const [stName, setStName] = useState("");
   const [stDeptId, setStDeptId] = useState<string>("");
-  const [stJobTitle, setStJobTitle] = useState<string>("行政");
-  const [stFactory, setStFactory] = useState<StaffMemberItem["factory_scope"]>("ALL");
-  const [stLine, setStLine] = useState<StaffMemberItem["line_scope"]>("ALL");
   const [stPerms, setStPerms] = useState<Record<string, boolean>>({});
-  const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(ALL_STANDARD_TABS);
+  const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(BASIC_DEFAULT_TABS);
   const [stNewPassword, setStNewPassword] = useState("");
   const [stClearPassword, setStClearPassword] = useState(false);
   const [stSaving, setStSaving] = useState(false);
@@ -146,14 +167,16 @@ export function AdminPanel({
       ]);
       const json = (await orgRes.json()) as {
         departments?: DepartmentItem[];
-        jobTitles?: JobTitleItem[];
         staff?: StaffMemberItem[];
+        dispatchAssignments?: DispatchAssignmentItem[];
         migrationRequired?: boolean;
+        migration007Required?: boolean;
       };
       setDepartments(json.departments ?? []);
-      setJobTitles(json.jobTitles ?? []);
       setStaff(json.staff ?? []);
+      setDispatchAssignments(json.dispatchAssignments ?? []);
       setMigrationRequired(Boolean(json.migrationRequired));
+      setMigration007Required(Boolean(json.migration007Required));
 
       if (supRes.ok) {
         const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
@@ -254,11 +277,10 @@ export function AdminPanel({
     kind: "department" | "job_title",
     item?: { id: string; name: string; sort_order: number }
   ) => {
-    const list = kind === "department" ? departments : jobTitles;
     setDictKind(kind);
     setEditingDict(item ?? null);
     setDictName(item?.name || "");
-    setDictSort(String(item?.sort_order ?? (list.length + 1) * 10));
+    setDictSort(String(item?.sort_order ?? (departments.length + 1) * 10));
     setDictError("");
     setDictModalOpen(true);
   };
@@ -309,7 +331,7 @@ export function AdminPanel({
     index: number,
     direction: -1 | 1
   ) => {
-    const list = kind === "department" ? departments : jobTitles;
+    const list = departments;
     const targetIdx = index + direction;
     if (targetIdx < 0 || targetIdx >= list.length) return;
     const a = list[index];
@@ -348,9 +370,6 @@ export function AdminPanel({
     setEditingStaff(m ?? null);
     setStName(m?.display_name || "");
     setStDeptId(m?.department_id || departments[0]?.id || "");
-    setStJobTitle(m?.job_title || jobTitles[0]?.name || "行政");
-    setStFactory(m?.factory_scope || "ALL");
-    setStLine(m?.line_scope || "ALL");
     setStPerms({
       can_schedule: Boolean(m?.can_schedule),
       can_confirm_mo: Boolean(m?.can_confirm_mo),
@@ -359,11 +378,16 @@ export function AdminPanel({
       can_reverse_tx: Boolean(m?.can_reverse_tx),
       can_void_docs: Boolean(m?.can_void_docs),
       can_manage_catalog: Boolean(m?.can_manage_catalog),
+      can_stock_tx: Boolean(m?.can_stock_tx),
+      can_reserve: Boolean(m?.can_reserve),
+      can_ship_kiosk: Boolean(m?.can_ship_kiosk),
     });
     setStVisibleTabs(
-      Array.isArray(m?.visible_tabs) && m.visible_tabs.length > 0
-        ? m.visible_tabs
-        : [...ALL_STANDARD_TABS]
+      m
+        ? Array.isArray(m.visible_tabs) && m.visible_tabs.length > 0
+          ? m.visible_tabs
+          : [...ALL_STANDARD_TABS]
+        : [...BASIC_DEFAULT_TABS]
     );
     setStNewPassword("");
     setStClearPassword(false);
@@ -381,12 +405,9 @@ export function AdminPanel({
     try {
       const payload = {
         target: "staff",
-        ...(editingStaff ? { id: editingStaff.id } : {}),
+        ...(editingStaff ? { id: editingStaff.id } : { sort_order: (staff.length + 1) * 10 }),
         display_name: stName.trim(),
         department_id: stDeptId || null,
-        job_title: stJobTitle.trim() || "行政",
-        factory_scope: stFactory,
-        line_scope: stLine,
         visible_tabs: stVisibleTabs,
         ...stPerms,
       };
@@ -421,6 +442,84 @@ export function AdminPanel({
       setStError("連線失敗");
     } finally {
       setStSaving(false);
+    }
+  };
+
+  const getDispatchAssignees = (factory: "JS1" | "JSH", line: DispatchLineType): string[] => {
+    return (
+      dispatchAssignments.find((d) => d.factory_code === factory && d.line_type === line)
+        ?.staff_names ?? []
+    );
+  };
+
+  const updateDispatchAssignees = async (
+    factory: "JS1" | "JSH",
+    line: DispatchLineType,
+    nextNames: string[]
+  ) => {
+    setDispatchAssignments((prev) => {
+      const filtered = prev.filter((d) => !(d.factory_code === factory && d.line_type === line));
+      return [...filtered, { factory_code: factory, line_type: line, staff_names: nextNames }];
+    });
+    await fetch("/api/admin/org", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        target: "dispatch_assignment",
+        factory_code: factory,
+        line_type: line,
+        staff_names: nextNames,
+      }),
+    });
+    onOrgChanged();
+  };
+
+  const startStaffDrag = (staffId: string, e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    staffOrderDirtyRef.current = false;
+    setDraggingStaffId(staffId);
+  };
+
+  const moveStaffDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!draggingStaffId) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const row = el?.closest?.("[data-staff-drag-id]") as HTMLElement | null;
+    const targetId = row?.getAttribute("data-staff-drag-id");
+    if (!targetId || targetId === draggingStaffId) return;
+
+    setStaff((prev) => {
+      const fromIdx = prev.findIndex((s) => s.id === draggingStaffId);
+      const toIdx = prev.findIndex((s) => s.id === targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      staffOrderDirtyRef.current = true;
+      return next;
+    });
+  };
+
+  const finishStaffDrag = async () => {
+    if (!draggingStaffId) return;
+    setDraggingStaffId(null);
+    if (!staffOrderDirtyRef.current) return;
+    staffOrderDirtyRef.current = false;
+    setSavingOrder(true);
+    try {
+      const orderedIds = latestStaffRef.current.map((s) => s.id);
+      await fetch("/api/admin/org", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: "staff_reorder", orderedIds }),
+      });
+      onOrgChanged();
+    } finally {
+      setSavingOrder(false);
     }
   };
 
@@ -497,24 +596,26 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 頂部書籤列 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-          <button
-            type="button"
-            onClick={() => setSubTab("org")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "org"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            單位與職位 ({departments.length}/{jobTitles.length})
-          </button>
+      {migration007Required && (
+        <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/70 px-3.5 py-2.5 text-xs text-[var(--foreground)]">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
+          <span>
+            請至 Supabase SQL Editor 執行{" "}
+            <code className="rounded bg-[var(--secondary)] px-1 font-mono text-[11px]">
+              007_staff_permissions_and_dispatch.sql
+            </code>{" "}
+            以啟用同事拖曳排序、廠區產線接單指派表與庫存／預扣／取貨細項權限。
+          </span>
+        </div>
+      )}
+
+      {/* 頂部書籤列（手機單排橫向滑動不折行） */}
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+        <div className="inline-flex flex-nowrap overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 scrollbar-thin">
           <button
             type="button"
             onClick={() => setSubTab("staff")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               subTab === "staff"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -524,8 +625,19 @@ export function AdminPanel({
           </button>
           <button
             type="button"
+            onClick={() => setSubTab("org")}
+            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+              subTab === "org"
+                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            所屬單位 ({departments.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab("suppliers")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               subTab === "suppliers"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -536,13 +648,13 @@ export function AdminPanel({
           <button
             type="button"
             onClick={() => setSubTab("sku")}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               subTab === "sku"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             }`}
           >
-            產編修正工具
+            產編修正
           </button>
         </div>
 
@@ -598,7 +710,7 @@ export function AdminPanel({
         </div>
       </div>
 
-      {/* 分頁 1：單位與職位管理（左右雙欄，皆支援新增／修改／刪除） */}
+      {/* 分頁 1：所屬單位管理（已取消職位別） */}
       {subTab === "org" && (
         loading ? (
           <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-12 text-xs text-[var(--muted-foreground)]">
@@ -606,264 +718,366 @@ export function AdminPanel({
             載入中...
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {/* 左：所屬單位 */}
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-                <span className="font-bold text-[var(--foreground)]">
-                  所屬單位 ({departments.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => openDictModal("department")}
-                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-                >
-                  <Plus className="h-3 w-3" />
-                  新增單位
-                </button>
-              </div>
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[74px]" />
-                  <col />
-                  <col className="w-[116px]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                    <th className="px-2 py-2 text-center font-semibold">順序</th>
-                    <th className="px-3 py-2 font-semibold">單位名稱</th>
-                    <th className="px-2 py-2 text-center font-semibold">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border)]">
-                  {departments.map((d, idx) => (
-                    <tr key={d.id}>
-                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-0.5">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => void handleMoveDict("department", idx, -1)}
-                          title="上移"
-                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                        >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === departments.length - 1}
-                          onClick={() => void handleMoveDict("department", idx, 1)}
-                          title="下移"
-                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
-                      </td>
-                      <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
-                        {d.name}
-                      </td>
-                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
-                        <button
-                          type="button"
-                          onClick={() => openDictModal("department", d)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          修改
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeleteTarget({ kind: "department", id: d.id, name: d.name })
-                          }
-                          className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
-                          title="刪除單位"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+              <span className="font-bold text-[var(--foreground)]">
+                所屬單位 ({departments.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => openDictModal("department")}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+              >
+                <Plus className="h-3 w-3" />
+                新增單位
+              </button>
             </div>
-
-            {/* 右：職位別 */}
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-                <span className="font-bold text-[var(--foreground)]">
-                  職位別 ({jobTitles.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => openDictModal("job_title")}
-                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-                >
-                  <Plus className="h-3 w-3" />
-                  新增職位
-                </button>
-              </div>
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[74px]" />
-                  <col />
-                  <col className="w-[116px]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                    <th className="px-2 py-2 text-center font-semibold">順序</th>
-                    <th className="px-3 py-2 font-semibold">職位名稱</th>
-                    <th className="px-2 py-2 text-center font-semibold">操作</th>
+            <table className="w-full table-fixed text-left text-xs">
+              <colgroup>
+                <col className="w-[74px]" />
+                <col />
+                <col className="w-[116px]" />
+              </colgroup>
+              <thead>
+                <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                  <th className="px-2 py-2 text-center font-semibold">順序</th>
+                  <th className="px-3 py-2 font-semibold">單位名稱</th>
+                  <th className="px-2 py-2 text-center font-semibold">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border)]">
+                {departments.map((d, idx) => (
+                  <tr key={d.id}>
+                    <td className="px-2 py-2 text-center whitespace-nowrap space-x-0.5">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => void handleMoveDict("department", idx, -1)}
+                        title="上移"
+                        className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === departments.length - 1}
+                        onClick={() => void handleMoveDict("department", idx, 1)}
+                        title="下移"
+                        className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    </td>
+                    <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
+                      {d.name}
+                    </td>
+                    <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
+                      <button
+                        type="button"
+                        onClick={() => openDictModal("department", d)}
+                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                      >
+                        修改
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDeleteTarget({ kind: "department", id: d.id, name: d.name })
+                        }
+                        className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
+                        title="刪除單位"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border)]">
-                  {jobTitles.map((t, idx) => (
-                    <tr key={t.id}>
-                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-0.5">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => void handleMoveDict("job_title", idx, -1)}
-                          title="上移"
-                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                        >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === jobTitles.length - 1}
-                          onClick={() => void handleMoveDict("job_title", idx, 1)}
-                          title="下移"
-                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
-                      </td>
-                      <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
-                        {t.name}
-                      </td>
-                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
-                        <button
-                          type="button"
-                          onClick={() => openDictModal("job_title", t)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          修改
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDeleteTarget({ kind: "job_title", id: t.id, name: t.name })
-                          }
-                          className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
-                          title="刪除職位"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           </div>
         )
       )}
 
-      {/* 分頁 2：同事與權力下放 */}
+      {/* 分頁 2：同事與權限（廠區×產線接單指派表 ＋ 可拖曳排序名單） */}
       {subTab === "staff" && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          {loading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              載入中...
+        <div className="space-y-3">
+          {/* 廠區 × 產線接單指派表（僅管理者可見，支援多選防請假） */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+              <span className="font-bold text-[var(--foreground)]">
+                廠區 × 產線接單指派（僅管理者可見）
+              </span>
+              <span className="text-[11px] text-[var(--muted-foreground)]">
+                輪調廠區直接換人即可，未指派則具接單權限皆可接
+              </span>
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full table-fixed text-left text-xs">
-                <colgroup>
-                  <col className="w-[140px]" />
-                  <col className="w-[100px]" />
-                  <col className="w-[84px]" />
-                  <col className="w-[132px]" />
-                  <col />
-                  <col className="w-[120px]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                    <th className="px-3 py-2 font-semibold">姓名</th>
-                    <th className="px-3 py-2 font-semibold">所屬單位</th>
-                    <th className="px-3 py-2 font-semibold">職位</th>
-                    <th className="px-2 py-2 font-semibold">
-                      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                        <span className="text-right">廠區</span>
-                        <span className="text-center">×</span>
-                        <span className="text-left">產線</span>
-                      </div>
-                    </th>
-                    <th className="px-3 py-2 font-semibold">下放權限</th>
-                    <th className="px-2 py-2 text-center font-semibold">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border)]">
-                  {staff.map((m) => (
-                    <tr key={m.id} className={m.is_active ? "" : "opacity-55"}>
-                      <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
-                        {m.display_name}
-                      </td>
-                      <td className="px-3 py-2.5 text-[var(--secondary-foreground)] truncate">
-                        {m.department_name || "-"}
-                      </td>
-                      <td className="px-3 py-2.5 text-[var(--foreground)] truncate">
-                        {m.job_title || "-"}
-                      </td>
-                      <td className="px-2 py-2.5 text-[11px] whitespace-nowrap">
-                        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                          <span className="text-right font-mono font-medium text-[var(--foreground)]">
-                            {m.factory_scope === "ALL"
-                              ? "全廠"
-                              : m.factory_scope === "W3"
-                              ? "倉庫"
-                              : m.factory_scope}
-                          </span>
-                          <span className="text-center text-[var(--muted-foreground)]">·</span>
-                          <span className="text-left text-[var(--secondary-foreground)]">
-                            {m.line_scope === "ALL" ? "全產線" : m.line_scope}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {PERM_FLAGS.filter((p) => Boolean(m[p.key])).map((p) => (
-                            <span
-                              key={String(p.key)}
-                              className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+            <div className="divide-y divide-[var(--border)] p-3 space-y-2.5 text-xs">
+              {DISPATCH_FACTORIES.map((factory) => (
+                <div key={factory} className="pt-2.5 first:pt-0 space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                        factory === "JS1"
+                          ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                          : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                      }`}
+                    >
+                      {factory} 廠
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    {DISPATCH_LINES.map((line) => {
+                      const assigned = getDispatchAssignees(factory, line);
+                      const candidates = staff.filter(
+                        (s) => s.is_active && !assigned.includes(s.display_name)
+                      );
+                      return (
+                        <div
+                          key={`${factory}-${line}`}
+                          className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-[var(--foreground)]">{line}</span>
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const name = e.target.value;
+                                if (!name) return;
+                                void updateDispatchAssignees(factory, line, [...assigned, name]);
+                              }}
+                              className="max-w-[110px] rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
                             >
-                              {p.label}
-                            </span>
-                          ))}
+                              <option value="">+ 指派</option>
+                              {candidates.map((c) => (
+                                <option key={c.id} value={c.display_name}>
+                                  {c.display_name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap gap-1 min-h-[22px]">
+                            {assigned.length === 0 ? (
+                              <span className="text-[10px] text-[var(--muted-foreground)]">
+                                不限（具接單權限皆可）
+                              </span>
+                            ) : (
+                              assigned.map((name) => (
+                                <span
+                                  key={name}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+                                >
+                                  <span>{name}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void updateDispatchAssignees(
+                                        factory,
+                                        line,
+                                        assigned.filter((x) => x !== name)
+                                      )
+                                    }
+                                    aria-label={`移除 ${name}`}
+                                    className="hover:text-[var(--error)]"
+                                  >
+                                    <X className="h-2.5 w-2.5" />
+                                  </button>
+                                </span>
+                              ))
+                            )}
+                          </div>
                         </div>
-                      </td>
-                      <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openStaffModal(m)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          編輯
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleStaffActive(m)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                        >
-                          {m.is_active ? "停用" : "啟用"}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
-          )}
+          </div>
+
+          {/* 同事清單（滑鼠／手指按住左側 ⠿ 即可上下拖曳排序） */}
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+              <span className="font-bold text-[var(--foreground)]">
+                同事名單與權限 ({staff.length})
+              </span>
+              <span className="text-[11px] text-[var(--muted-foreground)]">
+                {savingOrder ? "儲存順序中..." : "按住左側 ⠿ 上下拖曳排序"}
+              </span>
+            </div>
+
+            {loading ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                載入中...
+              </div>
+            ) : (
+              <>
+                {/* 電腦／平板表格 */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full table-fixed text-left text-xs">
+                    <colgroup>
+                      <col className="w-[42px]" />
+                      <col className="w-[140px]" />
+                      <col className="w-[110px]" />
+                      <col />
+                      <col className="w-[120px]" />
+                    </colgroup>
+                    <thead>
+                      <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                        <th className="px-2 py-2 text-center font-semibold">序</th>
+                        <th className="px-3 py-2 font-semibold">姓名</th>
+                        <th className="px-3 py-2 font-semibold">所屬單位</th>
+                        <th className="px-3 py-2 font-semibold">操作權限</th>
+                        <th className="px-2 py-2 text-center font-semibold">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {staff.map((m) => (
+                        <tr
+                          key={m.id}
+                          data-staff-drag-id={m.id}
+                          className={`transition-colors ${
+                            draggingStaffId === m.id
+                              ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
+                              : ""
+                          } ${m.is_active ? "" : "opacity-55"}`}
+                        >
+                          <td className="px-2 py-2.5 text-center">
+                            <button
+                              type="button"
+                              onPointerDown={(e) => startStaffDrag(m.id, e)}
+                              onPointerMove={moveStaffDrag}
+                              onPointerUp={() => void finishStaffDrag()}
+                              onPointerCancel={() => void finishStaffDrag()}
+                              style={{ touchAction: "none" }}
+                              title="按住上下拖曳排序"
+                              className="inline-flex cursor-grab active:cursor-grabbing items-center justify-center rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
+                            >
+                              <GripVertical className="h-4 w-4" />
+                            </button>
+                          </td>
+                          <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
+                            {m.display_name}
+                          </td>
+                          <td className="px-3 py-2.5 text-[var(--secondary-foreground)] truncate">
+                            {m.department_name || "-"}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap gap-1">
+                              {SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key])).map((p) => (
+                                <span
+                                  key={String(p.key)}
+                                  className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+                                >
+                                  {p.label}
+                                </span>
+                              ))}
+                              {SUMMARY_PERM_BADGES.every((p) => !m[p.key]) && (
+                                <span className="text-[11px] text-[var(--muted-foreground)]">
+                                  僅檢視
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openStaffModal(m)}
+                              className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                            >
+                              編輯
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void toggleStaffActive(m)}
+                              className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                            >
+                              {m.is_active ? "停用" : "啟用"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* 手機直向卡片清單（按住左側 ⠿ 上下拖曳排序，絕不爆版） */}
+                <div className="md:hidden divide-y divide-[var(--border)]">
+                  {staff.map((m) => {
+                    const activePerms = SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key]));
+                    return (
+                      <div
+                        key={m.id}
+                        data-staff-drag-id={m.id}
+                        className={`flex items-start gap-2 p-3 text-xs transition-colors ${
+                          draggingStaffId === m.id
+                            ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
+                            : ""
+                        } ${m.is_active ? "" : "opacity-55"}`}
+                      >
+                        <button
+                          type="button"
+                          onPointerDown={(e) => startStaffDrag(m.id, e)}
+                          onPointerMove={moveStaffDrag}
+                          onPointerUp={() => void finishStaffDrag()}
+                          onPointerCancel={() => void finishStaffDrag()}
+                          style={{ touchAction: "none" }}
+                          aria-label="按住上下拖曳排序"
+                          className="mt-0.5 inline-flex shrink-0 cursor-grab active:cursor-grabbing items-center justify-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
+                        >
+                          <GripVertical className="h-4 w-4" />
+                        </button>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              <span className="font-bold text-[var(--foreground)] truncate">
+                                {m.display_name}
+                              </span>
+                              <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--secondary-foreground)]">
+                                {m.department_name || "未分配"}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openStaffModal(m)}
+                                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                              >
+                                編輯
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void toggleStaffActive(m)}
+                                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                              >
+                                {m.is_active ? "停用" : "啟用"}
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {activePerms.length === 0 ? (
+                              <span className="text-[10px] text-[var(--muted-foreground)]">
+                                僅檢視（無寫入權限）
+                              </span>
+                            ) : (
+                              activePerms.map((p) => (
+                                <span
+                                  key={String(p.key)}
+                                  className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+                                >
+                                  {p.label}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -1114,105 +1328,147 @@ export function AdminPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <div>
-              <label className="mb-1 block font-semibold">職位</label>
-              <select
-                value={stJobTitle}
-                onChange={(e) => setStJobTitle(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              >
-                {jobTitles.map((t) => (
-                  <option key={t.id} value={t.name}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
+          <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">頁面與操作權限</span>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStVisibleTabs([...BASIC_DEFAULT_TABS]);
+                    setStPerms((prev) => ({
+                      ...prev,
+                      can_manage_catalog: false,
+                      can_stock_tx: false,
+                      can_schedule: false,
+                      can_confirm_mo: false,
+                      can_reserve: false,
+                      can_ship_kiosk: false,
+                      can_order_supplier: false,
+                    }));
+                  }}
+                  className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  基本三頁
+                </button>
+                <span className="text-[var(--border)]">|</span>
+                <button
+                  type="button"
+                  onClick={() => setStVisibleTabs([...ALL_STANDARD_TABS])}
+                  className="font-medium text-[var(--primary)] hover:underline"
+                >
+                  全部可見
+                </button>
+              </div>
             </div>
-            <div>
-              <label className="mb-1 block font-semibold">廠區範圍</label>
-              <select
-                value={stFactory}
-                onChange={(e) => setStFactory(e.target.value as StaffMemberItem["factory_scope"])}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              >
-                {FACTORY_SCOPES.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold">產線範圍（組長看板）</label>
-              <select
-                value={stLine}
-                onChange={(e) => setStLine(e.target.value as StaffMemberItem["line_scope"])}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              >
-                {LINE_SCOPES.map((l) => (
-                  <option key={l} value={l}>
-                    {l === "ALL" ? "全產線" : l}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
 
-          <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold">左側頁面可見權限</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setStVisibleTabs(
-                    stVisibleTabs.length === ALL_STANDARD_TABS.length
-                      ? ["catalog"]
-                      : [...ALL_STANDARD_TABS]
-                  )
-                }
-                className="text-[11px] font-medium text-[var(--primary)] hover:underline"
-              >
-                {stVisibleTabs.length === ALL_STANDARD_TABS.length ? "僅留產編" : "全選"}
-              </button>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-              {VISIBLE_TAB_OPTIONS.map((t) => {
-                const checked = stVisibleTabs.includes(t.id);
+            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              {PAGE_PERM_MATRIX.map((cfg) => {
+                const isVisible = stVisibleTabs.includes(cfg.id);
+                const isOp = cfg.opKey ? Boolean(stPerms[String(cfg.opKey)]) : false;
+                const mode: "hide" | "view" | "op" = !isVisible
+                  ? "hide"
+                  : cfg.opKey && isOp
+                  ? "op"
+                  : "view";
+
+                const setMode = (next: "hide" | "view" | "op") => {
+                  if (next === "hide") {
+                    setStVisibleTabs((prev) =>
+                      prev.length > 1 ? prev.filter((x) => x !== cfg.id) : prev
+                    );
+                    if (cfg.opKey) {
+                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
+                    }
+                    if (cfg.id === "schedules") {
+                      setStPerms((prev) => ({ ...prev, can_confirm_mo: false }));
+                    }
+                  } else if (next === "view") {
+                    setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
+                    if (cfg.opKey) {
+                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
+                    }
+                  } else {
+                    setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
+                    if (cfg.opKey) {
+                      setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: true }));
+                    }
+                  }
+                };
+
                 return (
-                  <label
-                    key={t.id}
-                    className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 cursor-pointer"
+                  <div
+                    key={cfg.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={(e) => {
-                        if (e.target.checked) {
-                          setStVisibleTabs((prev) =>
-                            prev.includes(t.id) ? prev : [...prev, t.id]
-                          );
-                        } else {
-                          setStVisibleTabs((prev) =>
-                            prev.length > 1 ? prev.filter((x) => x !== t.id) : prev
-                          );
-                        }
-                      }}
-                    />
-                    <span className="truncate">{t.label}</span>
-                  </label>
+                    <div className="flex items-center gap-2 min-w-[84px]">
+                      <span className="font-medium text-[var(--foreground)]">{cfg.label}</span>
+                      {cfg.id === "schedules" && isVisible && (
+                        <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(stPerms.can_confirm_mo)}
+                            onChange={(e) =>
+                              setStPerms((prev) => ({
+                                ...prev,
+                                can_confirm_mo: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>組長接單</span>
+                        </label>
+                      )}
+                    </div>
+                    <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setMode("hide")}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          mode === "hide"
+                            ? "bg-[var(--secondary)] text-[var(--foreground)] font-bold"
+                            : "text-[var(--muted-foreground)]"
+                        }`}
+                      >
+                        隱藏
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMode("view")}
+                        className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                          mode === "view"
+                            ? "bg-[var(--primary)] text-[var(--primary-foreground)] font-bold"
+                            : "text-[var(--muted-foreground)]"
+                        }`}
+                      >
+                        {cfg.viewLabel}
+                      </button>
+                      {cfg.opKey && cfg.opLabel && (
+                        <button
+                          type="button"
+                          onClick={() => setMode("op")}
+                          className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                            mode === "op"
+                              ? "bg-[var(--success)] text-white font-bold"
+                              : "text-[var(--muted-foreground)]"
+                          }`}
+                        >
+                          {cfg.opLabel}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 );
               })}
             </div>
           </div>
 
           <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-            <div className="font-semibold">下放操作權限</div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              {PERM_FLAGS.map((p) => (
+            <div className="font-semibold">跨頁高風險特權</div>
+            <div className="grid grid-cols-3 gap-2">
+              {HIGH_RISK_PERMS.map((p) => (
                 <label
                   key={String(p.key)}
-                  className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 cursor-pointer"
+                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 cursor-pointer"
                 >
                   <input
                     type="checkbox"
