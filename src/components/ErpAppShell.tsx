@@ -26,6 +26,7 @@ import {
   Pencil,
   Loader2,
   Menu,
+  Smartphone,
 } from "lucide-react";
 import {
   SCHEDULE_STATUSES,
@@ -2292,6 +2293,17 @@ export function ErpAppShell() {
               {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               <span className="hidden sm:inline">{isOnline ? "已連線" : "離線"}</span>
             </span>
+
+            {isAdminAccount && (
+              <a
+                href="/mobile-preview"
+                className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)] transition-colors"
+                title="以手機／平板視角檢視"
+              >
+                <Smartphone className="h-3.5 w-3.5 text-[var(--primary)]" />
+                手機預覽
+              </a>
+            )}
 
             <button
               type="button"
