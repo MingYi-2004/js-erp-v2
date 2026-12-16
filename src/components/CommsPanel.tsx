@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Search,
   Plus,
-  RefreshCw,
   Loader2,
   CheckCircle2,
   Circle,
@@ -311,15 +310,6 @@ export function CommsPanel({
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            aria-label="重新整理"
-            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-4"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
 
           <button
             type="button"

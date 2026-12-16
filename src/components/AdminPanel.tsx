@@ -3,7 +3,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Plus,
-  RefreshCw,
   Loader2,
   AlertCircle,
   Search,
@@ -808,16 +807,6 @@ export function AdminPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          {subTab !== "sku" && (
-            <button
-              type="button"
-              onClick={() => void loadOrg()}
-              aria-label="重新整理"
-              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-          )}
           {subTab === "staff" && (
             <button
               type="button"

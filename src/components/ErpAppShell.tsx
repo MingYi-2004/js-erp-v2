@@ -31,6 +31,7 @@ import {
   ArrowDown,
   Pin,
   Check,
+  RefreshCw,
 } from "lucide-react";
 import {
   DEFAULT_SITES,
@@ -268,6 +269,23 @@ export function ErpAppShell() {
   const [inventoryRefreshSignal, setInventoryRefreshSignal] = useState(0);
   const [reservationRefreshSignal, setReservationRefreshSignal] = useState(0);
   const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
+  const [kioskRefreshSignal, setKioskRefreshSignal] = useState(0);
+  const [globalRefreshing, setGlobalRefreshing] = useState(false);
+
+  const handleGlobalRefresh = () => {
+    setGlobalRefreshing(true);
+    refreshSummaryCounts();
+    setOrgRefreshSignal((n) => n + 1);
+    if (activeTab === "catalog") setCatalogRefreshSignal((n) => n + 1);
+    else if (activeTab === "inventory") setInventoryRefreshSignal((n) => n + 1);
+    else if (activeTab === "calendar") setCalendarRefreshSignal((n) => n + 1);
+    else if (activeTab === "schedules") setScheduleRefreshSignal((n) => n + 1);
+    else if (activeTab === "reservations") setReservationRefreshSignal((n) => n + 1);
+    else if (activeTab === "kiosk") setKioskRefreshSignal((n) => n + 1);
+    else if (activeTab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
+    else if (activeTab === "comms") setCommsRefreshSignal((n) => n + 1);
+    window.setTimeout(() => setGlobalRefreshing(false), 600);
+  };
 
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -475,6 +493,8 @@ export function ErpAppShell() {
   const [stockModalSku, setStockModalSku] = useState("");
   const [stockModalSpec, setStockModalSpec] = useState("");
   const [stockModalAction, setStockModalAction] = useState<"入庫" | "出貨" | "調撥" | "盤點">("入庫");
+  const [stockModalPoId, setStockModalPoId] = useState("");
+  const [stockModalQty, setStockModalQty] = useState(1);
 
   // 修改預扣單彈窗狀態
   const [editResOpen, setEditResOpen] = useState(false);
@@ -909,11 +929,15 @@ export function ErpAppShell() {
   const openStockActionModal = (
     sku = "",
     spec = "",
-    action: "入庫" | "出貨" | "調撥" | "盤點" = "入庫"
+    action: "入庫" | "出貨" | "調撥" | "盤點" = "入庫",
+    poId = "",
+    initialQty = 1
   ) => {
     setStockModalSku(sku);
     setStockModalSpec(spec);
     setStockModalAction(action);
+    setStockModalPoId(poId);
+    setStockModalQty(Math.max(1, initialQty));
     setStockModalOpen(true);
   };
 
@@ -2121,13 +2145,17 @@ export function ErpAppShell() {
               標記協力廠已接單
             </button>
           )}
-          {!po.is_closed && (
+          {!po.is_closed && canStockTx && (
             <button
               type="button"
-              onClick={() => openStockActionModal(po.sku, po.spec_summary || po.sku, "入庫")}
+              onClick={() => {
+                const remain = Math.max(1, po.ordered_qty - po.received_qty);
+                setMobileSheetOpen(false);
+                openStockActionModal(po.sku, po.spec_summary || po.sku, "入庫", po.id, remain);
+              }}
               className="w-full rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-js1-text)]"
             >
-              分批 / 全數收貨入庫
+              進貨入庫（剩 {Math.max(0, po.ordered_qty - po.received_qty)}）
             </button>
           )}
           {!po.is_closed && (
@@ -2527,6 +2555,17 @@ export function ErpAppShell() {
               <span className="hidden sm:inline">{isOnline ? "已連線" : "離線"}</span>
             </span>
 
+            {/* 全站統一重整鈕（手機置於連線圖示右側；電腦置於主標題列右側） */}
+            <button
+              type="button"
+              onClick={handleGlobalRefresh}
+              aria-label="重新整理"
+              title="重新整理"
+              className="inline-flex h-7 w-7 md:h-8 md:w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] transition-colors"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${globalRefreshing ? "animate-spin text-[var(--primary)]" : ""}`} />
+            </button>
+
             {isAdminAccount && (
               <a
                 href="/mobile-preview"
@@ -2613,6 +2652,7 @@ export function ErpAppShell() {
                 isOnline={isOnline}
                 canShipKiosk={canShipKiosk}
                 sites={activeSites}
+                refreshSignal={kioskRefreshSignal}
                 operators={liveStaff.length > 0 ? liveStaff.map((s) => s.display_name) : undefined}
                 selectedReservationId={selectedReservation?.id ?? null}
                 selectedPickupId={selectedPickup?.id ?? null}
@@ -2640,11 +2680,13 @@ export function ErpAppShell() {
                   setScheduleFocusDate(s.ship_date);
                   setSelectedSchedule(s);
                   setActiveTab("schedules");
+                  setMobileSheetOpen(true);
                 }}
                 onJumpToReservation={(r) => {
                   if (canViewReservations) {
                     setSelectedReservation(r);
                     setActiveTab("reservations");
+                    setMobileSheetOpen(true);
                   } else if (canViewKiosk) {
                     setSelectedReservation(r);
                     setActiveTab("kiosk");
@@ -2654,6 +2696,7 @@ export function ErpAppShell() {
                   if (!canViewSuppliers) return;
                   setSelectedPo(po);
                   setActiveTab("suppliers");
+                  setMobileSheetOpen(true);
                 }}
               />
             ) : activeTab === "suppliers" ? (
@@ -3047,22 +3090,49 @@ export function ErpAppShell() {
             }}
             className="flex w-full max-w-[370px] max-h-[78vh] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--sidebar)] shadow-2xl"
           >
-            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5">
-              <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5">
+              <div className="flex items-center gap-2 min-w-0">
                 <span className="text-xs font-bold text-[var(--foreground)]">詳情</span>
-                <span className="text-[10px] text-[var(--muted-foreground)]">左右滑或點空白關閉</span>
+                <span className="text-[10px] text-[var(--muted-foreground)] truncate">左右滑或點空白關閉</span>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setDetailSwipeX(0);
-                  setMobileSheetOpen(false);
-                }}
-                aria-label="關閉詳情"
-                className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {activeTab === "suppliers" &&
+                  selectedPo &&
+                  !selectedPo.is_voided &&
+                  !selectedPo.is_closed &&
+                  canStockTx && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const remain = Math.max(1, selectedPo.ordered_qty - selectedPo.received_qty);
+                        setDetailSwipeX(0);
+                        setMobileSheetOpen(false);
+                        openStockActionModal(
+                          selectedPo.sku,
+                          selectedPo.spec_summary || selectedPo.sku,
+                          "入庫",
+                          selectedPo.id,
+                          remain
+                        );
+                      }}
+                      className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" />
+                      進貨入庫
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetailSwipeX(0);
+                    setMobileSheetOpen(false);
+                  }}
+                  aria-label="關閉詳情"
+                  className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <div className="mobile-detail-body flex-1 overflow-y-auto p-3 scrollbar-thin">
               {renderInfoPanelContent()}
@@ -3093,6 +3163,8 @@ export function ErpAppShell() {
         initialSku={stockModalSku}
         initialSpec={stockModalSpec}
         initialAction={stockModalAction}
+        initialPurchaseOrderId={stockModalPoId}
+        initialQty={stockModalQty}
         isOnline={isOnline}
         sites={activeSites}
         operatorName={currentUserName}

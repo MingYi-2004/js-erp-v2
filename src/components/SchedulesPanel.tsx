@@ -5,7 +5,7 @@ import {
   Plus,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
+  ChevronDown,
   Loader2,
   Eye,
   EyeOff,
@@ -278,6 +278,7 @@ export function SchedulesPanel({
   const factoryCodes = useMemo(() => activeFactories.map((f) => f.code), [activeFactories]);
   const [subTab, setSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
   const [weeklyViewMode, setWeeklyViewMode] = useState<"list" | "matrix">("list");
+  const [matrixCollapsed, setMatrixCollapsed] = useState<Record<string, boolean>>({});
   const [matrixFocus, setMatrixFocus] = useState<{
     kind: "線架" | "線槽";
     factory: string;
@@ -829,14 +830,6 @@ export function SchedulesPanel({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void fetchSchedules()}
-              aria-label="重新整理"
-              className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
             {canSchedule && (
               <button
                 type="button"
@@ -849,7 +842,7 @@ export function SchedulesPanel({
             )}
           </div>
 
-          {/* 第 2 排：廠區 + 清單/矩陣（文字） + 顯示作廢(ICON)（滿寬對齊） */}
+          {/* 第 2 排：廠區 + 清單/矩陣（文字） + 顯示作廢(ICON，僅清單模式顯示) */}
           {subTab !== "pending_mo" && (
             <div className="flex items-center gap-1.5 w-full">
               <div className="flex-1 flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 overflow-x-auto">
@@ -898,20 +891,22 @@ export function SchedulesPanel({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowVoided((v) => !v)}
-                    aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                    title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                    className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors ${
-                      showVoided
-                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                        : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
-                    }`}
-                  >
-                    {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    <Folder className="h-3.5 w-3.5" />
-                  </button>
+                  {weeklyViewMode === "list" && (
+                    <button
+                      type="button"
+                      onClick={() => setShowVoided((v) => !v)}
+                      aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
+                      title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
+                      className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors ${
+                        showVoided
+                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                      }`}
+                    >
+                      {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                      <Folder className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -1007,15 +1002,6 @@ export function SchedulesPanel({
               </div>
 
               <div className="ml-auto flex items-center gap-1.5 shrink-0 xl:order-5">
-                <button
-                  type="button"
-                  onClick={() => void fetchSchedules()}
-                  aria-label="重新整理"
-                  title="重新整理"
-                  className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-                </button>
                 {canSchedule && (
                   <button
                     type="button"
@@ -1029,7 +1015,7 @@ export function SchedulesPanel({
               </div>
             </div>
 
-            {/* 第 2 排（平板：廠區在最左 + 清單矩陣 + 作廢ICON在右） / 單排元素 3,4,7（PC） */}
+            {/* 第 2 排（平板：廠區在最左 + 清單矩陣 + 作廢ICON僅清單模式顯示） / 單排元素 3,4,6（PC） */}
             {subTab !== "pending_mo" && (
               <div className="flex items-center gap-1.5 xl:contents">
                 <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
@@ -1078,20 +1064,22 @@ export function SchedulesPanel({
                       </button>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setShowVoided((v) => !v)}
-                      aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                      title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                      className={`ml-auto xl:ml-0 shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors xl:order-6 ${
-                        showVoided
-                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                      }`}
-                    >
-                      {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                      <Folder className="h-3.5 w-3.5" />
-                    </button>
+                    {weeklyViewMode === "list" && (
+                      <button
+                        type="button"
+                        onClick={() => setShowVoided((v) => !v)}
+                        aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
+                        title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
+                        className={`ml-auto xl:ml-0 shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors xl:order-6 ${
+                          showVoided
+                            ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                            : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                        }`}
+                      >
+                        {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                        <Folder className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -1159,85 +1147,79 @@ export function SchedulesPanel({
               };
 
               const weekTotal = calcCell(kindRows);
+              const isCollapsed = Boolean(matrixCollapsed[lineKind]);
 
               return (
                 <div
                   key={lineKind}
                   className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
                 >
-                  <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setMatrixCollapsed((prev) => ({ ...prev, [lineKind]: !prev[lineKind] }))
+                    }
+                    className="w-full flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-left text-xs hover:bg-[var(--sidebar)] transition-colors"
+                  >
                     <span className="font-bold text-[var(--foreground)]">
                       {lineKind} · 週產量矩陣
                     </span>
-                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                      本週合計：主體 <strong className="text-[var(--foreground)]">{weekTotal.main}</strong>{" "}
-                      ／ 彎頭 <strong className="text-[var(--foreground)]">{weekTotal.elbow}</strong>
-                    </span>
-                  </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                        主 <strong className="text-[var(--foreground)]">{weekTotal.main}</strong>{" "}
+                        ／ 彎 <strong className="text-[var(--foreground)]">{weekTotal.elbow}</strong>
+                      </span>
+                      {isCollapsed ? (
+                        <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+                      )}
+                    </div>
+                  </button>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-[11px] border-collapse">
-                      <thead>
-                        <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                          <th className="w-14 px-2 py-2 font-semibold border-r border-[var(--border)]">
-                            廠區
-                          </th>
-                          {weekDays.map((day) => (
-                            <th
-                              key={day.iso}
-                              onClick={() =>
-                                setMatrixFocus({
-                                  kind: lineKind,
-                                  factory: "ALL",
-                                  date: day.iso,
-                                  label: day.label,
-                                })
-                              }
-                              className={`cursor-pointer px-1.5 py-2 font-mono font-semibold text-center border-r border-[var(--border)] hover:bg-[var(--secondary)] ${
-                                day.rest.isRestDay ? "text-[var(--error)] bg-red-50/40" : ""
-                              }`}
-                            >
-                              {day.label}
-                            </th>
-                          ))}
-                          <th className="w-20 px-2 py-2 font-semibold text-center bg-[var(--secondary)]/60">
-                            本週合計
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border)]">
-                        {factories.map((fac) => {
-                          const facAll = kindRows.filter((r) => r.factory_code === fac);
-                          const facTotal = calcCell(facAll);
-                          return (
-                            <tr key={fac}>
-                              <td className="px-2 py-2 font-bold border-r border-[var(--border)] bg-[var(--background)]/60">
-                                <span
-                                  className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                                    fac === "JS1"
-                                      ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                      : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                  }`}
+                  {!isCollapsed && (
+                    <>
+                      {/* 手機版：直立向 7 列（週一→週日）免橫滑直觀對照 */}
+                      <div className="md:hidden">
+                        <table className="w-full table-fixed text-left text-[11px] border-collapse">
+                          <thead>
+                            <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                              <th className="w-[88px] px-2.5 py-2 font-semibold border-r border-[var(--border)]">
+                                日期
+                              </th>
+                              {factories.map((fac) => (
+                                <th
+                                  key={fac}
+                                  className="px-1.5 py-2 text-center font-semibold border-r last:border-r-0 border-[var(--border)]"
                                 >
-                                  {fac}
-                                </span>
-                              </td>
-
-                              {weekDays.map((day) => {
-                                const cellRows = facAll.filter((r) => r.ship_date === day.iso);
-                                const cellSum = calcCell(cellRows);
-                                const isFocused =
-                                  matrixFocus?.kind === lineKind &&
-                                  matrixFocus?.date === day.iso &&
-                                  (matrixFocus?.factory === fac || matrixFocus?.factory === "ALL");
-                                const hasQty = cellSum.main > 0 || cellSum.elbow > 0;
-                                return (
-                                  <td
-                                    key={day.iso}
-                                    className={`p-1 border-r border-[var(--border)] text-center ${
-                                      day.rest.isRestDay ? "bg-red-50/20" : ""
+                                  <span
+                                    className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                      fac === "JS1"
+                                        ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                        : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
                                     }`}
                                   >
+                                    {fac}
+                                  </span>
+                                  <span className="ml-1 text-[10px] font-normal text-[var(--muted-foreground)]">
+                                    主/彎
+                                  </span>
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border)]">
+                            {weekDays.map((day) => {
+                              const isDayFocused =
+                                matrixFocus?.kind === lineKind &&
+                                matrixFocus?.date === day.iso &&
+                                matrixFocus?.factory === "ALL";
+                              return (
+                                <tr
+                                  key={day.iso}
+                                  className={day.rest.isRestDay ? "bg-red-50/25" : ""}
+                                >
+                                  <td className="px-2 py-1.5 border-r border-[var(--border)]">
                                     <button
                                       type="button"
                                       data-keep-selection="true"
@@ -1245,91 +1227,265 @@ export function SchedulesPanel({
                                         setMatrixFocus((prev) =>
                                           prev &&
                                           prev.kind === lineKind &&
-                                          prev.factory === fac &&
+                                          prev.factory === "ALL" &&
                                           prev.date === day.iso
                                             ? null
                                             : {
                                                 kind: lineKind,
-                                                factory: fac,
+                                                factory: "ALL",
                                                 date: day.iso,
                                                 label: day.label,
                                               }
                                         )
                                       }
-                                      className={`w-full rounded-md py-1.5 px-1 font-mono transition-colors ${
-                                        isFocused
-                                          ? "bg-[var(--site-js1-bg)] ring-1 ring-[var(--primary)] text-[var(--site-js1-text)] font-bold"
-                                          : hasQty
-                                          ? "bg-[var(--background)] hover:bg-[var(--secondary)] text-[var(--foreground)]"
-                                          : "text-[var(--muted-foreground)]/40 hover:bg-[var(--secondary)]/50"
+                                      className={`w-full rounded px-1 py-1 text-left font-mono text-[11px] font-semibold whitespace-nowrap ${
+                                        isDayFocused
+                                          ? "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                          : day.rest.isRestDay
+                                          ? "text-[var(--error)]"
+                                          : "text-[var(--foreground)]"
                                       }`}
                                     >
-                                      {cellRows.length === 0 ? (
-                                        "-"
-                                      ) : (
-                                        <div className="leading-tight">
-                                          <div>
-                                            主<strong>{cellSum.main}</strong>
-                                          </div>
-                                          <div>
-                                            彎<strong>{cellSum.elbow}</strong>
-                                          </div>
-                                        </div>
-                                      )}
+                                      {day.label}
                                     </button>
+                                  </td>
+                                  {factories.map((fac) => {
+                                    const cellRows = kindRows.filter(
+                                      (r) => r.factory_code === fac && r.ship_date === day.iso
+                                    );
+                                    const cellSum = calcCell(cellRows);
+                                    const isFocused =
+                                      matrixFocus?.kind === lineKind &&
+                                      matrixFocus?.date === day.iso &&
+                                      (matrixFocus?.factory === fac || matrixFocus?.factory === "ALL");
+                                    const hasQty = cellSum.main > 0 || cellSum.elbow > 0;
+                                    return (
+                                      <td
+                                        key={fac}
+                                        className="p-1 border-r last:border-r-0 border-[var(--border)] text-center"
+                                      >
+                                        <button
+                                          type="button"
+                                          data-keep-selection="true"
+                                          onClick={() =>
+                                            setMatrixFocus((prev) =>
+                                              prev &&
+                                              prev.kind === lineKind &&
+                                              prev.factory === fac &&
+                                              prev.date === day.iso
+                                                ? null
+                                                : {
+                                                    kind: lineKind,
+                                                    factory: fac,
+                                                    date: day.iso,
+                                                    label: day.label,
+                                                  }
+                                            )
+                                          }
+                                          className={`w-full rounded-md py-1.5 px-1 font-mono text-[11px] transition-colors ${
+                                            isFocused
+                                              ? "bg-[var(--site-js1-bg)] ring-1 ring-[var(--primary)] text-[var(--site-js1-text)] font-bold"
+                                              : hasQty
+                                              ? "bg-[var(--background)] hover:bg-[var(--secondary)] text-[var(--foreground)]"
+                                              : "text-[var(--muted-foreground)]/40"
+                                          }`}
+                                        >
+                                          {cellRows.length === 0 ? (
+                                            "-"
+                                          ) : (
+                                            <span>
+                                              主<strong>{cellSum.main}</strong> / 彎<strong>{cellSum.elbow}</strong>
+                                            </span>
+                                          )}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })}
+
+                            {/* 本週合計列 */}
+                            <tr className="bg-[var(--secondary)]/60 font-mono text-[11px] font-semibold">
+                              <td className="px-2.5 py-2 font-sans text-[var(--foreground)] border-r border-[var(--border)]">
+                                本週合計
+                              </td>
+                              {factories.map((fac) => {
+                                const facTotal = calcCell(
+                                  kindRows.filter((r) => r.factory_code === fac)
+                                );
+                                return (
+                                  <td
+                                    key={fac}
+                                    className="px-1.5 py-2 text-center border-r last:border-r-0 border-[var(--border)] text-[var(--foreground)]"
+                                  >
+                                    主<strong>{facTotal.main}</strong> / 彎<strong>{facTotal.elbow}</strong>
                                   </td>
                                 );
                               })}
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
 
-                              <td className="px-2 py-2 text-center font-mono bg-[var(--secondary)]/40 leading-tight">
-                                <div>
-                                  主<strong>{facTotal.main}</strong>
-                                </div>
-                                <div>
-                                  彎<strong>{facTotal.elbow}</strong>
-                                </div>
+                      {/* 電腦與平板版：維持橫向 7 日週矩陣 */}
+                      <div className="hidden md:block overflow-x-auto">
+                        <table className="w-full text-left text-[11px] border-collapse">
+                          <thead>
+                            <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                              <th className="w-14 px-2 py-2 font-semibold border-r border-[var(--border)]">
+                                廠區
+                              </th>
+                              {weekDays.map((day) => (
+                                <th
+                                  key={day.iso}
+                                  onClick={() =>
+                                    setMatrixFocus({
+                                      kind: lineKind,
+                                      factory: "ALL",
+                                      date: day.iso,
+                                      label: day.label,
+                                    })
+                                  }
+                                  className={`cursor-pointer px-1.5 py-2 font-mono font-semibold text-center border-r border-[var(--border)] hover:bg-[var(--secondary)] ${
+                                    day.rest.isRestDay ? "text-[var(--error)] bg-red-50/40" : ""
+                                  }`}
+                                >
+                                  {day.label}
+                                </th>
+                              ))}
+                              <th className="w-20 px-2 py-2 font-semibold text-center bg-[var(--secondary)]/60">
+                                本週合計
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border)]">
+                            {factories.map((fac) => {
+                              const facAll = kindRows.filter((r) => r.factory_code === fac);
+                              const facTotal = calcCell(facAll);
+                              return (
+                                <tr key={fac}>
+                                  <td className="px-2 py-2 font-bold border-r border-[var(--border)] bg-[var(--background)]/60">
+                                    <span
+                                      className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] ${
+                                        fac === "JS1"
+                                          ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                          : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                                      }`}
+                                    >
+                                      {fac}
+                                    </span>
+                                  </td>
+
+                                  {weekDays.map((day) => {
+                                    const cellRows = facAll.filter((r) => r.ship_date === day.iso);
+                                    const cellSum = calcCell(cellRows);
+                                    const isFocused =
+                                      matrixFocus?.kind === lineKind &&
+                                      matrixFocus?.date === day.iso &&
+                                      (matrixFocus?.factory === fac || matrixFocus?.factory === "ALL");
+                                    const hasQty = cellSum.main > 0 || cellSum.elbow > 0;
+                                    return (
+                                      <td
+                                        key={day.iso}
+                                        className={`p-1 border-r border-[var(--border)] text-center ${
+                                          day.rest.isRestDay ? "bg-red-50/20" : ""
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          data-keep-selection="true"
+                                          onClick={() =>
+                                            setMatrixFocus((prev) =>
+                                              prev &&
+                                              prev.kind === lineKind &&
+                                              prev.factory === fac &&
+                                              prev.date === day.iso
+                                                ? null
+                                                : {
+                                                    kind: lineKind,
+                                                    factory: fac,
+                                                    date: day.iso,
+                                                    label: day.label,
+                                                  }
+                                            )
+                                          }
+                                          className={`w-full rounded-md py-1.5 px-1 font-mono transition-colors ${
+                                            isFocused
+                                              ? "bg-[var(--site-js1-bg)] ring-1 ring-[var(--primary)] text-[var(--site-js1-text)] font-bold"
+                                              : hasQty
+                                              ? "bg-[var(--background)] hover:bg-[var(--secondary)] text-[var(--foreground)]"
+                                              : "text-[var(--muted-foreground)]/40 hover:bg-[var(--secondary)]/50"
+                                          }`}
+                                        >
+                                          {cellRows.length === 0 ? (
+                                            "-"
+                                          ) : (
+                                            <div className="leading-tight">
+                                              <div>
+                                                主<strong>{cellSum.main}</strong>
+                                              </div>
+                                              <div>
+                                                彎<strong>{cellSum.elbow}</strong>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+
+                                  <td className="px-2 py-2 text-center font-mono bg-[var(--secondary)]/40 leading-tight">
+                                    <div>
+                                      主<strong>{facTotal.main}</strong>
+                                    </div>
+                                    <div>
+                                      彎<strong>{facTotal.elbow}</strong>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+
+                            {/* 雙廠合計列 */}
+                            <tr className="bg-[var(--secondary)]/50 font-mono text-[10px] font-semibold">
+                              <td className="px-2 py-2 font-sans text-[var(--foreground)] border-r border-[var(--border)]">
+                                合計
+                              </td>
+                              {weekDays.map((day) => {
+                                const daySum = calcCell(kindRows.filter((r) => r.ship_date === day.iso));
+                                return (
+                                  <td
+                                    key={day.iso}
+                                    onClick={() =>
+                                      setMatrixFocus({
+                                        kind: lineKind,
+                                        factory: "ALL",
+                                        date: day.iso,
+                                        label: day.label,
+                                      })
+                                    }
+                                    className="cursor-pointer px-1 py-2 text-center border-r border-[var(--border)] hover:bg-[var(--secondary)]"
+                                  >
+                                    {daySum.main === 0 && daySum.elbow === 0 ? (
+                                      <span className="text-[var(--muted-foreground)]/40">-</span>
+                                    ) : (
+                                      <span>
+                                        主{daySum.main}/彎{daySum.elbow}
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                              <td className="px-2 py-2 text-center font-bold text-[var(--foreground)]">
+                                主{weekTotal.main}/彎{weekTotal.elbow}
                               </td>
                             </tr>
-                          );
-                        })}
-
-                        {/* 雙廠合計列 */}
-                        <tr className="bg-[var(--secondary)]/50 font-mono text-[10px] font-semibold">
-                          <td className="px-2 py-2 font-sans text-[var(--foreground)] border-r border-[var(--border)]">
-                            合計
-                          </td>
-                          {weekDays.map((day) => {
-                            const daySum = calcCell(kindRows.filter((r) => r.ship_date === day.iso));
-                            return (
-                              <td
-                                key={day.iso}
-                                onClick={() =>
-                                  setMatrixFocus({
-                                    kind: lineKind,
-                                    factory: "ALL",
-                                    date: day.iso,
-                                    label: day.label,
-                                  })
-                                }
-                                className="cursor-pointer px-1 py-2 text-center border-r border-[var(--border)] hover:bg-[var(--secondary)]"
-                              >
-                                {daySum.main === 0 && daySum.elbow === 0 ? (
-                                  <span className="text-[var(--muted-foreground)]/40">-</span>
-                                ) : (
-                                  <span>
-                                    主{daySum.main}/彎{daySum.elbow}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                          <td className="px-2 py-2 text-center font-bold text-[var(--foreground)]">
-                            主{weekTotal.main}/彎{weekTotal.elbow}
-                          </td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -1441,10 +1597,6 @@ export function SchedulesPanel({
           <div className="space-y-2.5">
             {weekDays.map((day) => {
               const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
-              const js1Rows = dayRows.filter((i) => i.factory_code === "JS1");
-              const jshRows = dayRows.filter((i) => i.factory_code === "JSH");
-              const js1Summary = summarizeFourBuckets(js1Rows);
-              const jshSummary = summarizeFourBuckets(jshRows);
 
               const factoriesToShow: Array<{
                 code: string;

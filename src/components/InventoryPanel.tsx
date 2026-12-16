@@ -10,10 +10,8 @@ import {
   AlertTriangle,
   Loader2,
   Package,
-  RefreshCw,
   ChevronDown,
   ChevronRight,
-  SlidersHorizontal,
 } from "lucide-react";
 import {
   DEFAULT_SITES,
@@ -110,7 +108,6 @@ export function InventoryPanel({
   const [matrixMaterial, setMatrixMaterial] = useState<string>("鋁製");
   const [matrixHeight, setMatrixHeight] = useState<string>("");
   const [matrixSite, setMatrixSite] = useState<SiteCode | "">("");
-  const [mobileMatrixFilterOpen, setMobileMatrixFilterOpen] = useState(false);
 
   // 各分區縮放狀態（清單、矩陣、配件皆支援點擊標頭縮放）
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -545,7 +542,7 @@ export function InventoryPanel({
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2 shadow-sm md:shadow-none">
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
-          {/* 手機第 1 排：搜尋欄 + 重整 + 入出庫；電腦維持單排原順序 */}
+          {/* 手機第 1 排：搜尋欄 + 入出庫；電腦維持單排原順序（重整鈕統一於頁首連線旁） */}
           <div className="flex items-center gap-1.5 md:contents">
             <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -558,20 +555,11 @@ export function InventoryPanel({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => void fetchInventory()}
-              aria-label="重新整理"
-              className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-
             {canStockTx && (
               <button
                 type="button"
                 onClick={() => onOpenStockAction()}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-4"
+                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-3"
               >
                 <Plus className="h-3.5 w-3.5" />
                 入出庫
@@ -579,43 +567,43 @@ export function InventoryPanel({
             )}
           </div>
 
-          {/* 手機第 2 排：清單/矩陣/配件 + 右側精簡篩選（不佔第 3 排）；電腦維持原順序 */}
+          {/* 手機第 2 排：清單/矩陣/配件 + 右側直接放廠房與材質下拉（無第 3 排）；電腦維持原順序 */}
           <div className="flex items-center justify-between gap-1.5 md:contents">
-            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
+            <div className="inline-flex shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
               <button
                 type="button"
                 onClick={() => setViewMode("list")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
                   viewMode === "list"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                <LayoutList className="h-3.5 w-3.5" />
+                <LayoutList className="h-3 w-3 md:h-3.5 md:w-3.5" />
                 清單
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("matrix")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
                   viewMode === "matrix"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                <Grid3X3 className="h-3.5 w-3.5" />
+                <Grid3X3 className="h-3 w-3 md:h-3.5 md:w-3.5" />
                 矩陣
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("accessories")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
                   viewMode === "accessories"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                <Wrench className="h-3.5 w-3.5" />
+                <Wrench className="h-3 w-3 md:h-3.5 md:w-3.5" />
                 配件
               </button>
             </div>
@@ -634,7 +622,7 @@ export function InventoryPanel({
                   }
                 }}
                 aria-label="篩選廠區或低庫存"
-                className="md:hidden rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)]"
+                className="md:hidden min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)]"
               >
                 <option value="">全部</option>
                 {activeSites.map((s) => (
@@ -645,28 +633,38 @@ export function InventoryPanel({
                 <option value="LOW">低庫存 ({alertCount})</option>
               </select>
             ) : (
-              <button
-                type="button"
-                onClick={() => setMobileMatrixFilterOpen((v) => !v)}
-                className={`md:hidden inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
-                  mobileMatrixFilterOpen
-                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
-                }`}
-              >
-                <SlidersHorizontal className="h-3 w-3" />
-                <span>{matrixMaterial}</span>
-                {mobileMatrixFilterOpen ? (
-                  <ChevronDown className="h-3 w-3 rotate-180" />
-                ) : (
-                  <ChevronDown className="h-3 w-3" />
-                )}
-              </button>
+              <div className="md:hidden flex items-center gap-1 min-w-0 flex-1 justify-end">
+                <select
+                  value={matrixSite}
+                  onChange={(e) => setMatrixSite(e.target.value as SiteCode | "")}
+                  aria-label="矩陣廠區切換"
+                  className="min-w-0 max-w-[92px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                >
+                  <option value="">全廠可用</option>
+                  {activeSites.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={matrixMaterial}
+                  onChange={(e) => setMatrixMaterial(e.target.value)}
+                  aria-label="矩陣材質切換"
+                  className="min-w-0 max-w-[78px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                >
+                  {MATERIAL_OPTIONS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
           </div>
         </div>
 
-        {/* 電腦版篩選列（以及手機矩陣點擊「條件」展開列） */}
+        {/* 電腦版篩選列（手機版已整合至第 2 排，不再佔用第 3 排） */}
         {viewMode !== "matrix" ? (
           <div className="hidden md:flex flex-wrap items-center gap-1.5 text-xs">
             <button
@@ -709,7 +707,7 @@ export function InventoryPanel({
             </button>
           </div>
         ) : (
-          <div className={`${mobileMatrixFilterOpen ? "block" : "hidden"} md:block text-xs`}>
+          <div className="hidden md:block text-xs">
             <div className="flex flex-wrap items-center gap-2">
               {/* 材質切換 */}
               <select

@@ -49,6 +49,8 @@ interface StockActionModalProps {
   initialSku?: string;
   initialSpec?: string;
   initialAction?: ActionType;
+  initialPurchaseOrderId?: string;
+  initialQty?: number;
   isOnline: boolean;
   sites?: SiteItem[];
   operatorName?: string;
@@ -68,6 +70,8 @@ export function StockActionModal({
   initialSku = "",
   initialSpec = "",
   initialAction = "入庫",
+  initialPurchaseOrderId = "",
+  initialQty = 1,
   isOnline,
   sites,
   operatorName = "靖聖 / 管理者(我)",
@@ -118,8 +122,8 @@ export function StockActionModal({
     setTargetSiteCode(null);
     setStorageLocation("");
     setReservationId("");
-    setPurchaseOrderId("");
-    setQty(1);
+    setPurchaseOrderId(initialPurchaseOrderId || "");
+    setQty(Math.max(1, initialQty || 1));
     setNote("");
     setErrorMsg("");
     setIdempotencyKey(makeIdempotencyKey());
@@ -129,7 +133,7 @@ export function StockActionModal({
       .then((r) => r.json())
       .then((j: { items?: PendingPoBrief[] }) => setPendingPos(j.items ?? []))
       .catch(() => setPendingPos([]));
-  }, [open, initialSku, initialSpec, initialAction]);
+  }, [open, initialSku, initialSpec, initialAction, initialPurchaseOrderId, initialQty]);
 
   // 取得該 SKU 三廠即時庫存與進行中預扣單
   useEffect(() => {

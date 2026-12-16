@@ -6,7 +6,6 @@ import {
   ChevronRight,
   ChevronUp,
   ChevronDown,
-  RefreshCw,
   Loader2,
   Calendar as CalendarIcon,
   ExternalLink,
@@ -209,23 +208,14 @@ export function CalendarPanel({
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={goToday}
-              className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
-            >
-              本月
-            </button>
-          </div>
-
           <button
             type="button"
-            onClick={() => void loadMonth()}
-            aria-label="重新整理"
-            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
+            onClick={goToday}
+            className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            本月
           </button>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 md:order-2 md:ml-auto">

@@ -1,17 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   CheckCircle2,
   Loader2,
-  RefreshCw,
   UserCheck,
   Lock,
   Unlock,
   RotateCcw,
-  ChevronDown,
-  ChevronRight,
+  X,
 } from "lucide-react";
 import { QuantityInput } from "@/components/QuantityInput";
 import { SafeFormModal } from "@/components/SafeFormModal";
@@ -113,6 +111,7 @@ interface KioskShippingPanelProps {
   canShipKiosk?: boolean;
   sites?: SiteItem[];
   operators?: string[];
+  refreshSignal?: number;
   selectedReservationId: string | null;
   selectedPickupId: string | null;
   onSelectReservation: (r: ReservationItem | null) => void;
@@ -125,6 +124,7 @@ export function KioskShippingPanel({
   canShipKiosk = true,
   sites,
   operators,
+  refreshSignal = 0,
   selectedReservationId,
   selectedPickupId,
   onSelectReservation,
@@ -179,6 +179,23 @@ export function KioskShippingPanel({
   const [errorMsg, setErrorMsg] = useState("");
   const [successBanner, setSuccessBanner] = useState<string>("");
 
+  // 置中浮窗左右滑動關閉支援（與全站浮窗一致）
+  const [modalSwipeX, setModalSwipeX] = useState(0);
+  const modalTouchRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+
+  const closeShippingModal = useCallback(() => {
+    setModalSwipeX(0);
+    setPickedRes(null);
+    setPickedPickup(null);
+    setOverrideSku("");
+    setOverrideSpec("");
+    setSkuSearchText("");
+    setSkuSearchResults([]);
+    setErrorMsg("");
+    onSelectReservation(null);
+    onSelectPickup(null);
+  }, [onSelectPickup, onSelectReservation]);
+
   const activeSku = pickedRes?.sku || pickedPickup?.sku || overrideSku;
   const activeSpec =
     pickedRes?.spec_summary ||
@@ -211,7 +228,7 @@ export function KioskShippingPanel({
 
   useEffect(() => {
     void loadLists();
-  }, [loadLists]);
+  }, [loadLists, refreshSignal]);
 
   // 若外部點空白處取消鎖定，同步清除選取
   useEffect(() => {
@@ -360,7 +377,7 @@ export function KioskShippingPanel({
       }
 
       setSuccessBanner(
-        `已完成出貨：${activeSpec || activeSku}（出貨廠區：${SITE_LABELS[siteCode]} -${qty}）· 操作人：${operator}`
+        `已完成出貨：${activeSpec || activeSku}（出貨廠區：${getSiteLabel(siteCode, activeSites)} -${qty}）· 操作人：${operator}`
       );
       const updatedRes =
         pickedRes && json.reservation
@@ -369,18 +386,23 @@ export function KioskShippingPanel({
       onShipped(updatedRes);
       void loadLists();
 
+      // 立即關閉出貨浮窗並重置表單，頂部綠色完成提示保留 3.5 秒
+      setModalSwipeX(0);
+      setPickedRes(null);
+      setPickedPickup(null);
+      setOverrideSku("");
+      setOverrideSpec("");
+      setSiteCode(null);
+      setSiteUnlocked(false);
+      setQty(1);
+      setNote("");
+      setIdempotencyKey(makeKey());
+      onSelectReservation(null);
+      onSelectPickup(null);
+
       setTimeout(() => {
-        setPickedRes(null);
-        setPickedPickup(null);
-        setOverrideSku("");
-        setOverrideSpec("");
-        setSiteCode(null);
-        setSiteUnlocked(false);
-        setQty(1);
-        setNote("");
         setSuccessBanner("");
-        setIdempotencyKey(makeKey());
-      }, 3000);
+      }, 3500);
     } catch {
       setErrorMsg("連線失敗，請重試");
     } finally {
@@ -494,11 +516,8 @@ export function KioskShippingPanel({
     selectPickup(s);
   };
 
-  const renderInlineActionDrawer = () => (
-    <div
-      data-keep-selection="true"
-      className="bg-[var(--background)] px-4 py-3.5 space-y-3 border-t border-[var(--border)]"
-    >
+  const renderShippingModalContent = () => (
+    <div data-keep-selection="true" className="space-y-3.5 text-xs">
       {/* 若客戶自取製單尚無 SKU */}
       {pickedPickup && !pickedPickup.sku && !overrideSku && (
         <div className="space-y-1.5">
@@ -545,13 +564,13 @@ export function KioskShippingPanel({
           </span>
           {!operator && <span className="text-[var(--warning)]">必選</span>}
         </div>
-        <div className="grid grid-cols-3 lg:grid-cols-6 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {operatorChoices.map((name) => (
             <button
               key={name}
               type="button"
               onClick={() => setOperator(name)}
-              className={`min-h-[42px] rounded-lg border-2 px-2 text-xs font-bold transition-all whitespace-nowrap ${
+              className={`min-h-[38px] rounded-lg border-2 px-2 text-xs font-bold transition-all whitespace-nowrap truncate ${
                 operator === name
                   ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
@@ -563,128 +582,127 @@ export function KioskShippingPanel({
         </div>
       </div>
 
-      {/* 2. 出貨廠區 + 3. 本次出貨數量 + 備註 */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-        <div className="lg:col-span-5 space-y-1.5">
-          <div className="flex items-center justify-between text-xs font-bold">
-            <span>2. 本次出貨數量</span>
-            {pickedRes && (
-              <span
-                className={`text-[11px] ${
-                  qty > pickedRes.remaining_qty
-                    ? "text-[var(--warning)]"
-                    : qty < pickedRes.remaining_qty
-                    ? "text-[var(--primary)]"
-                    : "text-[var(--success)]"
-                }`}
-              >
-                {qty > pickedRes.remaining_qty
-                  ? `追加 +${qty - pickedRes.remaining_qty}`
+      {/* 2. 本次出貨數量 */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs font-bold">
+          <span>2. 本次出貨數量</span>
+          {pickedRes && (
+            <span
+              className={`text-[11px] ${
+                qty > pickedRes.remaining_qty
+                  ? "text-[var(--warning)]"
                   : qty < pickedRes.remaining_qty
-                  ? `分批（餘 ${pickedRes.remaining_qty - qty}）`
-                  : `依單全出（${pickedRes.remaining_qty}）`}
-              </span>
-            )}
-          </div>
-          <QuantityInput
-            size="md"
-            min={1}
-            value={qty}
-            rightLabel={`數量(${pickedRes?.unit || pickedPickup?.unit || "支/只/片"})`}
-            onChange={setQty}
-          />
-        </div>
-
-        <div className="lg:col-span-4 space-y-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="inline-flex items-center gap-1 font-bold">
-              {siteUnlocked ? (
-                <Unlock className="h-3.5 w-3.5 text-[var(--warning)]" />
-              ) : (
-                <Lock className="h-3.5 w-3.5 text-[var(--primary)]" />
-              )}
-              廠區：{siteCode ? SITE_LABELS[siteCode] : "未指定"}
-              {siteCode && (
-                <span
-                  className={`font-mono text-[11px] ${
-                    siteTotals[siteCode] < 0
-                      ? "font-bold text-[var(--error)]"
-                      : "font-normal text-[var(--muted-foreground)]"
-                  }`}
-                >
-                  （現有 {siteTotals[siteCode]}）
-                </span>
-              )}
+                  ? "text-[var(--primary)]"
+                  : "text-[var(--success)]"
+              }`}
+            >
+              {qty > pickedRes.remaining_qty
+                ? `追加 +${qty - pickedRes.remaining_qty}`
+                : qty < pickedRes.remaining_qty
+                ? `分批（餘 ${pickedRes.remaining_qty - qty}）`
+                : `依單全出（${pickedRes.remaining_qty}）`}
             </span>
-            <button
-              type="button"
-              onClick={() => setSiteUnlocked((v) => !v)}
-              className="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-medium hover:bg-[var(--secondary)]"
-            >
-              {siteUnlocked ? "鎖回原廠" : "臨時改廠"}
-            </button>
-          </div>
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="備註（選填）"
-            className="w-full min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
-          />
-        </div>
-
-        <div className="lg:col-span-3">
-          {canShipKiosk ? (
-            <button
-              type="button"
-              disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
-              onClick={() => void handleConfirmShip()}
-              className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
-            >
-              {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-              {isOnline ? "確認出貨扣帳" : "離線暫停"}
-            </button>
-          ) : (
-            <div className="w-full min-h-[42px] flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs font-medium text-[var(--muted-foreground)] whitespace-nowrap">
-              僅供檢視（無出貨權限）
-            </div>
           )}
         </div>
+        <QuantityInput
+          size="md"
+          min={1}
+          value={qty}
+          rightLabel={`數量(${pickedRes?.unit || pickedPickup?.unit || "支/只/片"})`}
+          onChange={setQty}
+        />
       </div>
 
-      {siteUnlocked && (
-        <div className="grid grid-cols-3 gap-2">
-          {siteCodes.map((s) => {
-            const selected = siteCode === s;
-            const qtyHere = siteTotals[s] ?? 0;
-            return (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setSiteCode(s)}
-                className={`rounded-lg border-2 px-2 py-1.5 text-center transition-all ${
-                  selected
-                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                    : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+      {/* 3. 出貨廠區與備註 */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="inline-flex items-center gap-1 font-bold">
+            {siteUnlocked ? (
+              <Unlock className="h-3.5 w-3.5 text-[var(--warning)]" />
+            ) : (
+              <Lock className="h-3.5 w-3.5 text-[var(--primary)]" />
+            )}
+            廠區：{siteCode ? getSiteLabel(siteCode, activeSites) : "未指定"}
+            {siteCode && (
+              <span
+                className={`font-mono text-[11px] ${
+                  (siteTotals[siteCode] ?? 0) < 0
+                    ? "font-bold text-[var(--error)]"
+                    : "font-normal text-[var(--muted-foreground)]"
                 }`}
               >
-                <span className="text-xs font-bold">{getSiteLabel(s, activeSites)}</span>{" "}
-                <span
-                  className={`font-mono text-xs font-bold ${
-                    qtyHere < 0 ? "text-[var(--error)]" : ""
+                （現有 {siteTotals[siteCode] ?? 0}）
+              </span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSiteUnlocked((v) => !v)}
+            className="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-medium hover:bg-[var(--secondary)]"
+          >
+            {siteUnlocked ? "鎖回原廠" : "臨時改廠"}
+          </button>
+        </div>
+
+        {siteUnlocked && (
+          <div className="grid grid-cols-3 gap-1.5">
+            {siteCodes.map((s) => {
+              const selected = siteCode === s;
+              const qtyHere = siteTotals[s] ?? 0;
+              return (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setSiteCode(s)}
+                  className={`rounded-lg border-2 px-2 py-1.5 text-center transition-all ${
+                    selected
+                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                      : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                   }`}
                 >
-                  ({qtyHere})
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+                  <span className="text-xs font-bold">{getSiteLabel(s, activeSites)}</span>{" "}
+                  <span
+                    className={`font-mono text-xs font-bold ${
+                      qtyHere < 0 ? "text-[var(--error)]" : ""
+                    }`}
+                  >
+                    ({qtyHere})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <input
+          type="text"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="備註（選填）"
+          className="w-full min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+        />
+      </div>
 
       {errorMsg && (
         <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs font-semibold text-[var(--error)]">
           {errorMsg}
+        </div>
+      )}
+
+      {/* 送出按鈕 */}
+      {canShipKiosk ? (
+        <button
+          type="button"
+          disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
+          onClick={() => void handleConfirmShip()}
+          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
+        >
+          {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+          {isOnline ? "確認出貨扣帳" : "離線暫停"}
+        </button>
+      ) : (
+        <div className="w-full min-h-[42px] flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs font-medium text-[var(--muted-foreground)] whitespace-nowrap">
+          僅供檢視（無出貨權限）
         </div>
       )}
     </div>
@@ -713,15 +731,6 @@ export function KioskShippingPanel({
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={() => void loadLists()}
-            aria-label="重新整理"
-            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingList ? "animate-spin" : ""}`} />
-          </button>
         </div>
 
         <div className="grid grid-cols-3 w-full md:w-auto md:inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
@@ -818,8 +827,8 @@ export function KioskShippingPanel({
                       const isOverdue = r.due_date < today;
                       const docNo = [r.sales_order_no, r.mo_no].filter(Boolean).join(" / ") || "-";
                       return (
-                        <React.Fragment key={r.id}>
                           <tr
+                            key={r.id}
                             data-keep-selection="true"
                             onClick={() => toggleSelectReservation(r)}
                             className={`cursor-pointer transition-colors ${
@@ -831,14 +840,7 @@ export function KioskShippingPanel({
                                 isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
                               }`}
                             >
-                              <span className="inline-flex items-center gap-1">
-                                {active ? (
-                                  <ChevronDown className="h-3.5 w-3.5 text-[var(--primary)] shrink-0" />
-                                ) : (
-                                  <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)] shrink-0" />
-                                )}
-                                {r.due_date}
-                              </span>
+                              {r.due_date}
                             </td>
                             <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
                               {r.customer_project}
@@ -864,7 +866,7 @@ export function KioskShippingPanel({
                                     : "border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] text-[var(--site-w3-text)]"
                                 }`}
                               >
-                                {SITE_LABELS[r.site_code]}
+                                {getSiteLabel(r.site_code, activeSites)}
                               </span>
                             </td>
                             <td className="px-2 py-2.5 font-mono whitespace-nowrap">
@@ -896,14 +898,6 @@ export function KioskShippingPanel({
                               </span>
                             </td>
                           </tr>
-                          {active && (
-                            <tr>
-                              <td colSpan={7} className="p-0">
-                                {renderInlineActionDrawer()}
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
                       );
                     })}
                   </tbody>
@@ -957,7 +951,6 @@ export function KioskShippingPanel({
                           </div>
                         </div>
                       </button>
-                      {active && renderInlineActionDrawer()}
                     </div>
                   );
                 })}
@@ -1172,88 +1165,73 @@ export function KioskShippingPanel({
                       : toYmd(s.confirmed_at || s.updated_at || s.created_at);
 
                     return (
-                      <React.Fragment key={s.id}>
-                        <tr
-                          data-keep-selection="true"
-                          onClick={() => toggleSelectPickup(s)}
-                          className={`cursor-pointer transition-colors ${
-                            active ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
+                      <tr
+                        key={s.id}
+                        data-keep-selection="true"
+                        onClick={() => toggleSelectPickup(s)}
+                        className={`cursor-pointer transition-colors ${
+                          active ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
+                        }`}
+                      >
+                        <td
+                          className={`px-3 py-2.5 font-mono whitespace-nowrap ${
+                            isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
                           }`}
                         >
-                          <td
-                            className={`px-3 py-2.5 font-mono whitespace-nowrap ${
-                              isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
+                          {s.ship_date}
+                        </td>
+                        <td className="px-3 py-2.5 min-w-0">
+                          <div className="font-bold text-[var(--foreground)] truncate">
+                            {s.customer_name}
+                          </div>
+                          {projectName && (
+                            <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                              工程名稱：{projectName}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--secondary-foreground)] truncate">
+                          {s.shanghua_mo_no || "待補單號"}
+                        </td>
+                        <td className="px-3 py-2.5 min-w-0">
+                          <div className="font-semibold text-[var(--foreground)] truncate">
+                            {cleanSpec || s.sku || "-"}
+                          </div>
+                          {s.sku && (
+                            <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
+                              {s.sku}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-2 py-2.5 text-center whitespace-nowrap">
+                          <span
+                            className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${
+                              s.factory_code === "JS1"
+                                ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
                             }`}
                           >
-                            <span className="inline-flex items-center gap-1">
-                              {active ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-[var(--primary)] shrink-0" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)] shrink-0" />
-                              )}
-                              {s.ship_date}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2.5 min-w-0">
-                            <div className="font-bold text-[var(--foreground)] truncate">
-                              {s.customer_name}
-                            </div>
-                            {projectName && (
-                              <div className="truncate text-[10px] text-[var(--muted-foreground)]">
-                                工程名稱：{projectName}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 font-mono text-[11px] text-[var(--secondary-foreground)] truncate">
-                            {s.shanghua_mo_no || "待補單號"}
-                          </td>
-                          <td className="px-3 py-2.5 min-w-0">
-                            <div className="font-semibold text-[var(--foreground)] truncate">
-                              {cleanSpec || s.sku || "-"}
-                            </div>
-                            {s.sku && (
-                              <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
-                                {s.sku}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                            <span
-                              className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${
-                                s.factory_code === "JS1"
-                                  ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                  : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                              }`}
-                            >
-                              {s.factory_code}
-                            </span>
-                          </td>
-                          <td className="px-2 py-2.5 text-right font-mono font-bold whitespace-nowrap text-[var(--foreground)]">
-                            {s.main_qty + s.part_qty} {s.unit || "支"}
-                          </td>
-                          <td className="px-2 py-2.5 text-center font-mono text-[11px] whitespace-nowrap text-[var(--muted-foreground)]">
-                            <span
-                              className={`font-sans font-bold ${
-                                isReady
-                                  ? "text-[var(--success)]"
-                                  : s.status === "待排"
-                                  ? "text-[var(--muted-foreground)]"
-                                  : "text-[var(--primary)]"
-                              }`}
-                            >
-                              {statusWord}
-                            </span>{" "}
-                            {statusDate}
-                          </td>
-                        </tr>
-                        {active && (
-                          <tr>
-                            <td colSpan={7} className="p-0">
-                              {renderInlineActionDrawer()}
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
+                            {s.factory_code}
+                          </span>
+                        </td>
+                        <td className="px-2 py-2.5 text-right font-mono font-bold whitespace-nowrap text-[var(--foreground)]">
+                          {s.main_qty + s.part_qty} {s.unit || "支"}
+                        </td>
+                        <td className="px-2 py-2.5 text-center font-mono text-[11px] whitespace-nowrap text-[var(--muted-foreground)]">
+                          <span
+                            className={`font-sans font-bold ${
+                              isReady
+                                ? "text-[var(--success)]"
+                                : s.status === "待排"
+                                ? "text-[var(--muted-foreground)]"
+                                : "text-[var(--primary)]"
+                            }`}
+                          >
+                            {statusWord}
+                          </span>{" "}
+                          {statusDate}
+                        </td>
+                      </tr>
                     );
                   })}
                 </tbody>
@@ -1325,7 +1303,6 @@ export function KioskShippingPanel({
                         </div>
                       </div>
                     </button>
-                    {active && renderInlineActionDrawer()}
                   </div>
                 );
               })}
@@ -1333,6 +1310,87 @@ export function KioskShippingPanel({
           </>
         )}
       </div>
+
+      {/* 統一置中浮出視窗：客戶預扣 / 客戶自取出貨作業（點空白區或左右滑關閉） */}
+      {(pickedRes || pickedPickup) && (
+        <div
+          data-keep-selection="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3.5"
+          onClick={closeShippingModal}
+        >
+          <div
+            data-keep-selection="true"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              const t = e.touches[0];
+              if (!t) return;
+              modalTouchRef.current = { x: t.clientX, y: t.clientY, active: false };
+            }}
+            onTouchMove={(e) => {
+              const st = modalTouchRef.current;
+              const t = e.touches[0];
+              if (!st || !t) return;
+              const dx = t.clientX - st.x;
+              const dy = t.clientY - st.y;
+              if (!st.active) {
+                if (Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                  st.active = true;
+                } else {
+                  return;
+                }
+              }
+              setModalSwipeX(dx);
+            }}
+            onTouchEnd={() => {
+              const st = modalTouchRef.current;
+              modalTouchRef.current = null;
+              if (st?.active && Math.abs(modalSwipeX) > 72) {
+                closeShippingModal();
+                return;
+              }
+              setModalSwipeX(0);
+            }}
+            style={{
+              transform: modalSwipeX ? `translateX(${modalSwipeX}px)` : undefined,
+              opacity: modalSwipeX ? Math.max(0.35, 1 - Math.abs(modalSwipeX) / 260) : 1,
+              transition: modalSwipeX ? "none" : "transform 160ms ease, opacity 160ms ease",
+            }}
+            className="flex w-full max-w-[440px] max-h-[82vh] flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--sidebar)] shadow-2xl"
+          >
+            <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-4 py-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary)]">
+                    {pickedRes ? "客戶預扣出貨" : "客戶自取出貨"}
+                  </span>
+                  <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                    {pickedRes ? pickedRes.customer_project : pickedPickup?.customer_name}
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] font-semibold text-[var(--foreground)] truncate">
+                  {activeSpec || activeSku || "請選擇料號"}
+                </div>
+                <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                  <span>{activeSku || "未綁料號"}</span>
+                  <span>·</span>
+                  <span>{pickedRes ? `出貨日 ${pickedRes.due_date}` : `預排 ${pickedPickup?.ship_date}`}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeShippingModal}
+                aria-label="關閉出貨視窗"
+                className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 scrollbar-thin">
+              {renderShippingModalContent()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 貼心提醒：當日誤點取貨退回視窗（強制選操作人員 + 填退回原因） */}
       <SafeFormModal
@@ -1373,7 +1431,7 @@ export function KioskShippingPanel({
               {!returnOperator && <span className="text-[var(--warning)]">必選</span>}
             </div>
             <div className="grid grid-cols-3 gap-2">
-              {KIOSK_OPERATORS.map((name) => (
+              {operatorChoices.map((name) => (
                 <button
                   key={name}
                   type="button"
