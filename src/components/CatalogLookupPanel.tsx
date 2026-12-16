@@ -265,8 +265,9 @@ export function CatalogLookupPanel({
   if (!stockableOnly) activeFilterChips.push({ key: "allSku", label: "含非庫存料號", onRemove: () => { setStockableOnly(true); setPage(1); } });
 
   return (
-    <div className="space-y-3">
-      <section className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3.5 space-y-2 shadow-sm md:shadow-none">
+    <div className="space-y-2.5 md:space-y-3">
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3.5 space-y-2 shadow-sm md:shadow-none">
         {/* 第一排：搜尋框 + 手機篩選展開鈕 + 清除 */}
         <div className="flex items-center gap-1.5 md:gap-2">
           <div className="relative flex-1 min-w-0">
@@ -525,6 +526,7 @@ export function CatalogLookupPanel({
         </div>
         </div>
       </section>
+      </div>
 
       {result && !result.configured && (
         <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs text-[var(--secondary-foreground)] flex items-center gap-2">

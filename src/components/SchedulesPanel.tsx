@@ -770,9 +770,10 @@ export function SchedulesPanel({
   );
 
   return (
-    <div className="space-y-3">
-      {/* 頂部切換列（手機固定置頂、取消手機待補單號） */}
-      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
+    <div className="space-y-2.5 md:space-y-3">
+      {/* 頂部切換列（手機緊貼頂部固定＋實底遮罩、取消手機待補單號） */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
         {/* 手機版：兩排滿寬對齊，不留空白（手機不顯示待補單號） */}
         <div className="md:hidden space-y-2">
           {/* 第 1 排：拉大週切換 + 週排/組長 + 重整 + 排程（滿寬） */}
@@ -1116,6 +1117,7 @@ export function SchedulesPanel({
             </div>
           )}
         </div>
+      </div>
       </div>
 
       {errorMsg && (
@@ -1477,16 +1479,11 @@ export function SchedulesPanel({
                         </span>
                       )}
                     </div>
-                    {dayRows.filter((r) => !r.is_voided).length > 0 && (
-                      <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                        {dayRows.filter((r) => !r.is_voided).length} 單
-                      </span>
-                    )}
                   </div>
 
                   <div
                     className={`grid grid-cols-1 ${
-                      factoriesToShow.length === 2
+                      factoriesToShow.length >= 2
                         ? "lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
                         : ""
                     }`}

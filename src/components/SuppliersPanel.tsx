@@ -396,9 +396,10 @@ export function SuppliersPanel({
   );
 
   return (
-    <div className="space-y-3">
-      {/* 頂部工具列（手機固定置頂兩排；電腦單排） */}
-      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
+    <div className="space-y-2.5 md:space-y-3">
+      {/* 頂部工具列（手機緊貼頂部固定＋實底遮罩；電腦單排） */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
         <div className="flex items-center gap-1.5 md:contents">
           <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -494,6 +495,7 @@ export function SuppliersPanel({
             )}
           </div>
         </div>
+      </div>
       </div>
 
       {errorMsg && (

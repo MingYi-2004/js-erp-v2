@@ -540,9 +540,10 @@ export function InventoryPanel({
   const mobileListFilterValue = alertOnly ? "LOW" : siteFilter;
 
   return (
-    <div className="space-y-3">
-      {/* 頂部工具列（手機固定置頂＋精簡兩排內） */}
-      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2 shadow-sm md:shadow-none">
+    <div className="space-y-2.5 md:space-y-3">
+      {/* 頂部工具列（手機緊貼頂部固定＋背景遮罩不透字） */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2 shadow-sm md:shadow-none">
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
           {/* 手機第 1 排：搜尋欄 + 重整 + 入出庫；電腦維持單排原順序 */}
           <div className="flex items-center gap-1.5 md:contents">
@@ -770,6 +771,7 @@ export function InventoryPanel({
             </div>
           </div>
         )}
+      </div>
       </div>
 
       {errorMsg && (

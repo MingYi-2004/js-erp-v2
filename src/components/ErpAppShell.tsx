@@ -2332,7 +2332,7 @@ export function ErpAppShell() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col md:flex-row bg-[var(--background)] text-[var(--foreground)]">
+    <div className="h-[100dvh] overflow-hidden md:h-auto md:min-h-screen md:overflow-visible flex flex-col md:flex-row bg-[var(--background)] text-[var(--foreground)]">
       {/* 電腦端左欄（固定高度 sticky，確保權限管理始終固定於左下角） */}
       <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:w-56 lg:w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)]">
         <div className="border-b border-[var(--border)] px-3.5 py-3 space-y-2">
@@ -2472,8 +2472,8 @@ export function ErpAppShell() {
       </aside>
 
       {/* 中間主區域 */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3.5 md:px-4">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <header className="shrink-0 sticky top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3.5 md:px-4">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -2561,7 +2561,7 @@ export function ErpAppShell() {
         <div className="flex-1 flex min-h-0">
           <main
             onClick={handleMainBlankClick}
-            className="flex-1 min-w-0 overflow-y-auto p-3 pb-20 md:p-4 md:pb-6 scrollbar-thin"
+            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-20 md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
           >
             {activeTab === "catalog" ? (
               <CatalogLookupPanel

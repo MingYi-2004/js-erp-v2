@@ -746,8 +746,9 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 頂部書籤列（手機單排橫向滑動不折行） */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
+      {/* 頂部書籤列（手機緊貼頂部固定＋實底遮罩、單排橫向滑動不折行） */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2 shadow-sm md:shadow-none">
         <div className="inline-flex flex-nowrap overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 scrollbar-thin">
           <button
             type="button"
@@ -866,6 +867,7 @@ export function AdminPanel({
             </>
           )}
         </div>
+      </div>
       </div>
 
       {/* 分頁 1：所屬單位管理（已取消職位別） */}

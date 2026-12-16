@@ -691,16 +691,17 @@ export function KioskShippingPanel({
   );
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5 md:space-y-3">
       {successBanner && (
-        <div className="flex items-center gap-3 rounded-xl border-2 border-[var(--success)] bg-[var(--site-jsh-bg)] px-4 py-3 text-xs font-bold text-[var(--success)]">
+        <div className="mt-2.5 md:mt-0 flex items-center gap-3 rounded-xl border-2 border-[var(--success)] bg-[var(--site-jsh-bg)] px-4 py-3 text-xs font-bold text-[var(--success)]">
           <CheckCircle2 className="h-5 w-5 shrink-0" />
           <span>{successBanner}</span>
         </div>
       )}
 
-      {/* 頂部全寬切換列與搜尋欄（手機固定置頂兩排、電腦維持單排） */}
-      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
+      {/* 頂部全寬切換列與搜尋欄（手機緊貼頂部固定＋實底遮罩、電腦維持單排） */}
+      <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
         <div className="flex items-center gap-1.5 md:contents">
           <div className="relative flex-1 min-w-0 md:min-w-[200px] md:order-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -723,14 +724,14 @@ export function KioskShippingPanel({
           </button>
         </div>
 
-        <div className="inline-flex self-start rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+        <div className="grid grid-cols-3 w-full md:w-auto md:inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
           <button
             type="button"
             onClick={() => {
               setMode("reservation");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
               mode === "reservation"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -744,7 +745,7 @@ export function KioskShippingPanel({
               setMode("pickup");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
               mode === "pickup"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -758,7 +759,7 @@ export function KioskShippingPanel({
               setMode("history");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
               mode === "history"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -767,6 +768,7 @@ export function KioskShippingPanel({
             取貨紀錄
           </button>
         </div>
+      </div>
       </div>
 
       {/* 全寬主視窗：點擊任一列直接在下方展開操作區 */}

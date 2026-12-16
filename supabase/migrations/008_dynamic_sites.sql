@@ -1,7 +1,7 @@
 -- 008_dynamic_sites.sql
 -- 1. 建立動態廠房／倉別主檔表 sites（區分「生產廠區 factory」與「純倉庫 warehouse」）
 -- 2. 預置現有 JS1、JSH、W3(倉庫)
--- 3. 移除舊有寫死 ('JS1','JSH','W3') / ('JS1','JSH') 的 CHECK 約束，讓未來新增租賃廠房可無縫運作
+-- 3. 自動掃描 public schema 下所有資料表，移除舊有寫死 ('JS1','JSH','W3') / ('JS1','JSH') 的 CHECK 約束
 
 CREATE TABLE IF NOT EXISTS sites (
   code TEXT PRIMARY KEY,
@@ -20,40 +20,23 @@ VALUES
   ('W3',  '倉庫', 'warehouse', 'stone', 30, TRUE)
 ON CONFLICT (code) DO NOTHING;
 
--- 動態移除各資料表上原本寫死廠區清單的 CHECK 約束
 DO $$
 DECLARE
   r RECORD;
 BEGIN
   FOR r IN
-    SELECT conrelid::regclass AS tbl, conname
-    FROM pg_constraint
-    WHERE contype = 'c'
-      AND conrelid IN (
-        'inventory_balances'::regclass,
-        'reservations'::regclass,
-        'production_schedules'::regclass,
-        'inventory_transactions'::regclass,
-        'inventory_audit_requests'::regclass
-      )
+    SELECT c.conrelid::regclass AS tbl, c.conname
+    FROM pg_constraint c
+    JOIN pg_class cl ON cl.oid = c.conrelid
+    JOIN pg_namespace ns ON ns.oid = cl.relnamespace
+    WHERE c.contype = 'c'
+      AND ns.nspname = 'public'
+      AND cl.relname <> 'sites'
       AND (
-        pg_get_constraintdef(oid) ILIKE '%site_code%'
-        OR pg_get_constraintdef(oid) ILIKE '%factory_code%'
+        pg_get_constraintdef(c.oid) ILIKE '%site_code%'
+        OR pg_get_constraintdef(c.oid) ILIKE '%factory_code%'
       )
   LOOP
     EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', r.tbl, r.conname);
   END LOOP;
-
-  -- 若已建立 dispatch_assignments 表，一併移除其 factory_code CHECK 約束
-  IF to_regclass('public.dispatch_assignments') IS NOT NULL THEN
-    FOR r IN
-      SELECT conrelid::regclass AS tbl, conname
-      FROM pg_constraint
-      WHERE contype = 'c'
-        AND conrelid = 'dispatch_assignments'::regclass
-        AND pg_get_constraintdef(oid) ILIKE '%factory_code%'
-    LOOP
-      EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', r.tbl, r.conname);
-    END LOOP;
-  END IF;
 END $$;

@@ -180,51 +180,62 @@ export function CalendarPanel({
   }, [calendarCells, selectedDate]);
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-8.25rem)] md:h-auto md:block space-y-2.5 md:space-y-3">
-      {/* 頂部月份切換與篩選列 */}
-      <div className="shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+    <div className="flex flex-col h-[calc(100dvh-7.25rem)] pt-2.5 md:pt-0 md:h-auto md:block space-y-2 md:space-y-3">
+      {/* 頂部月份切換與篩選列（手機固定置頂兩排、重整移至第 1 排右側） */}
+      <div className="shrink-0 rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center md:justify-between gap-2">
+        <div className="flex items-center justify-between gap-1.5 md:contents">
+          <div className="flex items-center gap-1.5 md:order-1">
+            <button
+              type="button"
+              onClick={prevMonth}
+              aria-label="上個月"
+              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <YearMonthPopover
+              year={year}
+              monthIndex={monthIndex}
+              onChange={(nextY, nextM) => {
+                setYear(nextY);
+                setMonthIndex(nextM);
+              }}
+            />
+            <button
+              type="button"
+              onClick={nextMonth}
+              aria-label="下個月"
+              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={goToday}
+              className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
+            >
+              本月
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={prevMonth}
-            aria-label="上個月"
-            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+            onClick={() => void loadMonth()}
+            aria-label="重新整理"
+            className="shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] md:order-3"
           >
-            <ChevronLeft className="h-3.5 w-3.5" />
-          </button>
-          <YearMonthPopover
-            year={year}
-            monthIndex={monthIndex}
-            onChange={(nextY, nextM) => {
-              setYear(nextY);
-              setMonthIndex(nextM);
-            }}
-          />
-          <button
-            type="button"
-            onClick={nextMonth}
-            aria-label="下個月"
-            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
-          >
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={goToday}
-            className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
-          >
-            本月
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+        <div className="flex items-center gap-1.5 md:order-2 md:ml-auto">
+          <div className="flex flex-1 md:flex-none rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
             {(
               [
                 { id: "all", label: "全部", allowed: true },
-                { id: "schedules", label: `排程 (${schedules.length})`, allowed: canViewSchedules },
-                { id: "reservations", label: `預扣 (${reservations.length})`, allowed: canViewReservations },
-                { id: "pos", label: `協力 (${purchaseOrders.length})`, allowed: canViewSuppliers },
+                { id: "schedules", label: `排程(${schedules.length})`, allowed: canViewSchedules },
+                { id: "reservations", label: `預扣(${reservations.length})`, allowed: canViewReservations },
+                { id: "pos", label: `協力(${purchaseOrders.length})`, allowed: canViewSuppliers },
               ] as Array<{ id: CalendarFilter; label: string; allowed: boolean }>
             )
               .filter((item) => item.allowed)
@@ -233,7 +244,7 @@ export function CalendarPanel({
                 key={item.id}
                 type="button"
                 onClick={() => setFilter(item.id)}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                className={`flex-1 md:flex-none whitespace-nowrap rounded-md px-2 md:px-2.5 py-1 text-[11px] md:text-xs font-semibold transition-colors ${
                   filter === item.id
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -243,15 +254,6 @@ export function CalendarPanel({
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => void loadMonth()}
-            aria-label="重新整理"
-            className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
         </div>
       </div>
 
