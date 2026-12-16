@@ -759,46 +759,44 @@ export function SchedulesPanel({
 
   return (
     <div className="space-y-3">
-      {/* 頂部切換列 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3">
-        {/* 手機版：兩排滿寬對齊，不留空白 */}
+      {/* 頂部切換列（手機固定置頂、取消手機待補單號） */}
+      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
+        {/* 手機版：兩排滿寬對齊，不留空白（手機不顯示待補單號） */}
         <div className="md:hidden space-y-2">
-          {/* 第 1 排：拉大週切換 + 週排/待補/組長 + 重整 + 排程（滿寬） */}
-          <div className="flex items-center gap-1 w-full">
-            {subTab !== "pending_mo" && (
-              <div className="flex flex-1 min-w-0 items-center">
-                <button
-                  type="button"
-                  onClick={() => setWeekOffset((w) => w - 1)}
-                  aria-label="上一週"
-                  className="shrink-0 rounded-l-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
-                >
-                  <ChevronLeft className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWeekOffset(0)}
-                  className="flex-1 min-w-0 border-y border-[var(--border)] bg-[var(--background)] px-1 py-1 text-center font-mono text-[10px] font-semibold hover:bg-[var(--secondary)] whitespace-nowrap truncate"
-                >
-                  {weekStartIso.slice(5)}~{weekEndIso.slice(5)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWeekOffset((w) => w + 1)}
-                  aria-label="下一週"
-                  className="shrink-0 rounded-r-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
-                >
-                  <ChevronRight className="h-3 w-3" />
-                </button>
-              </div>
-            )}
+          {/* 第 1 排：拉大週切換 + 週排/組長 + 重整 + 排程（滿寬） */}
+          <div className="flex items-center gap-1.5 w-full">
+            <div className="flex flex-1 min-w-0 items-center">
+              <button
+                type="button"
+                onClick={() => setWeekOffset((w) => w - 1)}
+                aria-label="上一週"
+                className="shrink-0 rounded-l-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+              >
+                <ChevronLeft className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset(0)}
+                className="flex-1 min-w-0 border-y border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-center font-mono text-[11px] font-semibold hover:bg-[var(--secondary)] whitespace-nowrap truncate"
+              >
+                {weekStartIso.slice(5)} ~ {weekEndIso.slice(5)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setWeekOffset((w) => w + 1)}
+                aria-label="下一週"
+                className="shrink-0 rounded-r-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+              >
+                <ChevronRight className="h-3 w-3" />
+              </button>
+            </div>
 
-            <div className={`inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 ${subTab === "pending_mo" ? "flex-1 grid grid-cols-3" : ""}`}>
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setSubTab("weekly")}
-                className={`whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${
-                  subTab === "weekly"
+                className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  subTab !== "leader"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)]"
                 }`}
@@ -807,19 +805,8 @@ export function SchedulesPanel({
               </button>
               <button
                 type="button"
-                onClick={() => setSubTab("pending_mo")}
-                className={`whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${
-                  subTab === "pending_mo"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)]"
-                }`}
-              >
-                待補({pendingMoGroups.length})
-              </button>
-              <button
-                type="button"
                 onClick={() => setSubTab("leader")}
-                className={`whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${
+                className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
                   subTab === "leader"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)]"
@@ -1482,9 +1469,11 @@ export function SchedulesPanel({
                         </span>
                       )}
                     </div>
-                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                      共 {dayRows.filter((r) => !r.is_voided).length} 單
-                    </span>
+                    {dayRows.filter((r) => !r.is_voided).length > 0 && (
+                      <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                        {dayRows.filter((r) => !r.is_voided).length} 單
+                      </span>
+                    )}
                   </div>
 
                   <div
@@ -1866,9 +1855,11 @@ export function SchedulesPanel({
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                    {dayGroups.length} 單
-                  </span>
+                  {dayGroups.length > 0 && (
+                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                      {dayGroups.length} 單
+                    </span>
+                  )}
                 </div>
 
                 {dayGroups.length === 0 ? (

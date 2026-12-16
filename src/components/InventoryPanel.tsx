@@ -11,6 +11,9 @@ import {
   Loader2,
   Package,
   RefreshCw,
+  ChevronDown,
+  ChevronRight,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   SITE_LABELS,
@@ -95,11 +98,17 @@ export function InventoryPanel({
   const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
   const [alertOnly, setAlertOnly] = useState(false);
 
-  // 矩陣篩選條件（取消厚度下拉，直接展開所有厚度；新增高度快篩）
-  const [matrixNature, setMatrixNature] = useState<"線架" | "線槽" | "燈槽">("線架");
+  // 矩陣篩選條件（直接同時呈現線架／線槽／燈槽三大主體，各自可點擊縮放）
   const [matrixMaterial, setMatrixMaterial] = useState<string>("鋁製");
   const [matrixHeight, setMatrixHeight] = useState<string>("");
   const [matrixSite, setMatrixSite] = useState<SiteCode | "">("");
+  const [mobileMatrixFilterOpen, setMobileMatrixFilterOpen] = useState(false);
+
+  // 各分區縮放狀態（清單、矩陣、配件皆支援點擊標頭縮放）
+  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const toggleSection = (key: string) => {
+    setCollapsedSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const [items, setItems] = useState<ActiveInventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -173,100 +182,105 @@ export function InventoryPanel({
     }));
   }, [accessoryItems]);
 
-  // 矩陣可用高度快篩選項（動態依該性質＋材質實際存在的高度）
-  const matrixBaseItems = useMemo(
+  // 矩陣可用高度快篩選項（依目前材質下三大主體實際存在的高度）
+  const matrixMaterialItems = useMemo(
     () =>
       items.filter((item) => {
         if (isAccessoryItem(item)) return false;
-        if (item.nature !== matrixNature) return false;
+        if (!MAIN_NATURES.includes(item.nature as (typeof MAIN_NATURES)[number])) return false;
         if (!matchMaterialGroup(item.material, matrixMaterial)) return false;
         return true;
       }),
-    [items, matrixNature, matrixMaterial]
+    [items, matrixMaterial]
   );
 
   const availableHeights = useMemo(() => {
     const set = new Set<string>();
-    for (const it of matrixBaseItems) {
+    for (const it of matrixMaterialItems) {
       if (it.h_label) set.add(it.h_label);
     }
     return Array.from(set).sort((a, b) => parseNumericPrefix(a) - parseNumericPrefix(b));
-  }, [matrixBaseItems]);
+  }, [matrixMaterialItems]);
 
-  // 若切換性質／材質後原高度不存在，自動回到全部高度
   useEffect(() => {
     if (matrixHeight && !availableHeights.includes(matrixHeight)) {
       setMatrixHeight("");
     }
   }, [availableHeights, matrixHeight]);
 
-  // 四維展開矩陣聚合：列 = 寬×高（預設 50W~400W，>400W 有資料才補列），欄 = 型式，格內展開所有厚度
-  const matrixData = useMemo(() => {
-    const filtered = matrixHeight
-      ? matrixBaseItems.filter((it) => it.h_label === matrixHeight)
-      : matrixBaseItems;
+  // 三大主體各自聚合四維展開矩陣（若該主體無資料則標記 hasItems=false，精簡顯示 1 行）
+  const matrixSections = useMemo(() => {
+    return MAIN_NATURES.map((nature) => {
+      const filtered = matrixMaterialItems.filter((it) => {
+        if (it.nature !== nature) return false;
+        if (matrixHeight && it.h_label !== matrixHeight) return false;
+        return true;
+      });
 
-    // 依寬度分組有哪些實際高度
-    const widthToHeights = new Map<string, Set<string>>();
-    const cellMap = new Map<string, ActiveInventoryItem[]>();
+      const widthToHeights = new Map<string, Set<string>>();
+      const cellMap = new Map<string, ActiveInventoryItem[]>();
 
-    for (const item of filtered) {
-      const w = item.w1_label || "其他";
-      const h = item.h_label || "";
-      if (!widthToHeights.has(w)) widthToHeights.set(w, new Set());
-      widthToHeights.get(w)!.add(h);
+      for (const item of filtered) {
+        const w = item.w1_label || "其他";
+        const h = item.h_label || "";
+        if (!widthToHeights.has(w)) widthToHeights.set(w, new Set());
+        widthToHeights.get(w)!.add(h);
 
-      const form = classifyForm(item.form_type, item.spec_summary);
-      const rowKey = `${w}__${h}`;
-      const cellKey = `${rowKey}__${form}`;
-      const list = cellMap.get(cellKey) ?? [];
-      list.push(item);
-      cellMap.set(cellKey, list);
-    }
+        const form = classifyForm(item.form_type, item.spec_summary);
+        const rowKey = `${w}__${h}`;
+        const cellKey = `${rowKey}__${form}`;
+        const list = cellMap.get(cellKey) ?? [];
+        list.push(item);
+        cellMap.set(cellKey, list);
+      }
 
-    // 決定要顯示的寬度：固定 50W~400W，超過 400W 僅有實際資料才加入
-    const allWidths = new Set<string>(BASE_WIDTHS);
-    for (const w of widthToHeights.keys()) {
-      allWidths.add(w);
-    }
+      const allWidths = new Set<string>(BASE_WIDTHS);
+      for (const w of widthToHeights.keys()) {
+        allWidths.add(w);
+      }
 
-    const sortedWidths = Array.from(allWidths).sort((a, b) => {
-      const na = parseNumericPrefix(a);
-      const nb = parseNumericPrefix(b);
-      if (na !== nb) return na - nb;
-      return a.localeCompare(b, "en");
-    });
+      const sortedWidths = Array.from(allWidths).sort((a, b) => {
+        const na = parseNumericPrefix(a);
+        const nb = parseNumericPrefix(b);
+        if (na !== nb) return na - nb;
+        return a.localeCompare(b, "en");
+      });
 
-    const rows: Array<{ key: string; label: string; width: string; height: string }> = [];
-    for (const w of sortedWidths) {
-      const hSet = widthToHeights.get(w);
-      if (!hSet || hSet.size === 0) {
-        // 僅對 50W~400W 顯示空白參考列
-        if (BASE_WIDTHS.includes(w)) {
-          rows.push({
-            key: `${w}__`,
-            label: matrixHeight ? `${w}×${matrixHeight}` : w,
-            width: w,
-            height: "",
-          });
-        }
-      } else {
-        const sortedH = Array.from(hSet).sort(
-          (a, b) => parseNumericPrefix(a) - parseNumericPrefix(b)
-        );
-        for (const h of sortedH) {
-          rows.push({
-            key: `${w}__${h}`,
-            label: h ? `${w}×${h}` : w,
-            width: w,
-            height: h,
-          });
+      const rows: Array<{ key: string; label: string; width: string; height: string }> = [];
+      for (const w of sortedWidths) {
+        const hSet = widthToHeights.get(w);
+        if (!hSet || hSet.size === 0) {
+          if (BASE_WIDTHS.includes(w)) {
+            rows.push({
+              key: `${w}__`,
+              label: matrixHeight ? `${w}×${matrixHeight}` : w,
+              width: w,
+              height: "",
+            });
+          }
+        } else {
+          const sortedH = Array.from(hSet).sort(
+            (a, b) => parseNumericPrefix(a) - parseNumericPrefix(b)
+          );
+          for (const h of sortedH) {
+            rows.push({
+              key: `${w}__${h}`,
+              label: h ? `${w}×${h}` : w,
+              width: w,
+              height: h,
+            });
+          }
         }
       }
-    }
 
-    return { rows, cellMap };
-  }, [matrixBaseItems, matrixHeight]);
+      return {
+        nature,
+        hasItems: filtered.length > 0,
+        rows,
+        cellMap,
+      };
+    });
+  }, [matrixMaterialItems, matrixHeight]);
 
   const getSiteQty = (item: ActiveInventoryItem, site: SiteCode | "") => {
     if (site === "JS1") return item.js1_qty;
@@ -275,24 +289,33 @@ export function InventoryPanel({
     return item.available_qty;
   };
 
-  const renderSectionCard = (title: string, rows: ActiveInventoryItem[]) => (
-    <div
-      key={title}
-      className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
-    >
-      <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-        <span className="font-bold text-[var(--foreground)]">{title}</span>
-        <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-          {rows.length} 筆
-        </span>
-      </div>
+  const renderSectionCard = (sectionKey: string, title: string, rows: ActiveInventoryItem[]) => {
+    const isCollapsed = Boolean(collapsedSections[sectionKey]);
+    return (
+      <div
+        key={sectionKey}
+        className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={() => toggleSection(sectionKey)}
+          className="w-full flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-left text-xs hover:bg-[var(--sidebar)] transition-colors"
+        >
+          <span className="font-bold text-[var(--foreground)]">{title}</span>
+          {isCollapsed ? (
+            <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+          )}
+        </button>
 
-      {rows.length === 0 ? (
-        <div className="py-5 text-center text-xs text-[var(--muted-foreground)]">
-          尚無在庫品項
-        </div>
-      ) : (
-        <>
+        {!isCollapsed &&
+          (rows.length === 0 ? (
+            <div className="py-4 text-center text-xs text-[var(--muted-foreground)]">
+              尚無在庫品項
+            </div>
+          ) : (
+            <>
           {/* 電腦端固定欄寬表格（上下所有分區像素級對齊） */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full table-fixed text-left text-xs">
@@ -501,14 +524,17 @@ export function InventoryPanel({
             })}
           </div>
         </>
-      )}
-    </div>
-  );
+          ))}
+      </div>
+    );
+  };
+
+  const mobileListFilterValue = alertOnly ? "LOW" : siteFilter;
 
   return (
     <div className="space-y-3">
-      {/* 頂部工具列 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2.5">
+      {/* 頂部工具列（手機固定置頂＋精簡兩排內） */}
+      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2 shadow-sm md:shadow-none">
         <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
           {/* 手機第 1 排：搜尋欄 + 重整 + 入出庫；電腦維持單排原順序 */}
           <div className="flex items-center gap-1.5 md:contents">
@@ -544,105 +570,126 @@ export function InventoryPanel({
             )}
           </div>
 
-          {/* 視圖切換：清單 / 矩陣 / 配件（手機第 2 排、電腦接在搜尋後） */}
-          <div className="inline-flex self-start rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
-            <button
-              type="button"
-              onClick={() => setViewMode("list")}
-              className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                viewMode === "list"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <LayoutList className="h-3.5 w-3.5" />
-              清單
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("matrix")}
-              className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                viewMode === "matrix"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Grid3X3 className="h-3.5 w-3.5" />
-              矩陣
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("accessories")}
-              className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium ${
-                viewMode === "accessories"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Wrench className="h-3.5 w-3.5" />
-              配件 ({accessoryItems.length})
-            </button>
+          {/* 手機第 2 排：清單/矩陣/配件 + 右側精簡篩選（不佔第 3 排）；電腦維持原順序 */}
+          <div className="flex items-center justify-between gap-1.5 md:contents">
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                  viewMode === "list"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <LayoutList className="h-3.5 w-3.5" />
+                清單
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("matrix")}
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                  viewMode === "matrix"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <Grid3X3 className="h-3.5 w-3.5" />
+                矩陣
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("accessories")}
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 py-1 text-xs font-medium ${
+                  viewMode === "accessories"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                <Wrench className="h-3.5 w-3.5" />
+                配件
+              </button>
+            </div>
+
+            {viewMode !== "matrix" ? (
+              <select
+                value={mobileListFilterValue}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "LOW") {
+                    setAlertOnly(true);
+                    setSiteFilter("");
+                  } else {
+                    setAlertOnly(false);
+                    setSiteFilter(v as SiteCode | "");
+                  }
+                }}
+                aria-label="篩選廠區或低庫存"
+                className="md:hidden rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)]"
+              >
+                <option value="">全部</option>
+                <option value="JS1">JS1</option>
+                <option value="JSH">JSH</option>
+                <option value="W3">倉庫</option>
+                <option value="LOW">低庫存 ({alertCount})</option>
+              </select>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileMatrixFilterOpen((v) => !v)}
+                className={`md:hidden inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs font-medium whitespace-nowrap ${
+                  mobileMatrixFilterOpen
+                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                }`}
+              >
+                <SlidersHorizontal className="h-3 w-3" />
+                <span>{matrixMaterial}</span>
+                {mobileMatrixFilterOpen ? (
+                  <ChevronDown className="h-3 w-3 rotate-180" />
+                ) : (
+                  <ChevronDown className="h-3 w-3" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* 篩選列 */}
+        {/* 電腦版篩選列（以及手機矩陣點擊「條件」展開列） */}
         {viewMode !== "matrix" ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(["", "JS1", "JSH", "W3"] as (SiteCode | "")[]).map((s) => (
-                <button
-                  key={s || "ALL"}
-                  type="button"
-                  onClick={() => setSiteFilter(s)}
-                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                    siteFilter === s
-                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                      : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                  }`}
-                >
-                  {s ? SITE_LABELS[s] : "全部"}
-                </button>
-              ))}
-
+          <div className="hidden md:flex flex-wrap items-center gap-1.5 text-xs">
+            {(["", "JS1", "JSH", "W3"] as (SiteCode | "")[]).map((s) => (
               <button
+                key={s || "ALL"}
                 type="button"
-                onClick={() => setAlertOnly((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  alertOnly
-                    ? "border-[var(--error)] bg-[var(--error)] text-white"
+                onClick={() => setSiteFilter(s)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  siteFilter === s
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
               >
-                <AlertTriangle className="h-3 w-3" />
-                低庫存 ({alertCount})
+                {s ? SITE_LABELS[s] : "全部"}
               </button>
-            </div>
-            <span className="text-[11px] font-mono text-[var(--muted-foreground)]">
-              活躍 {items.length} 筆
-            </span>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => setAlertOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                alertOnly
+                  ? "border-[var(--error)] bg-[var(--error)] text-white"
+                  : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              }`}
+            >
+              <AlertTriangle className="h-3 w-3" />
+              低庫存 ({alertCount})
+            </button>
           </div>
         ) : (
-          <div className="space-y-2 text-xs">
+          <div className={`${mobileMatrixFilterOpen ? "block" : "hidden"} md:block text-xs`}>
             <div className="flex flex-wrap items-center gap-2">
-              {/* 線架 / 線槽 / 燈槽 切換 */}
-              <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5">
-                {MAIN_NATURES.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => setMatrixNature(n)}
-                    className={`rounded px-2.5 py-1 text-xs font-bold ${
-                      matrixNature === n
-                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-
-              {/* 材質切換（依公司標準順序：鋁>鐵>鍍鋅>不鏽鋼>銅>其他） */}
+              {/* 材質切換 */}
               <select
                 value={matrixMaterial}
                 onChange={(e) => setMatrixMaterial(e.target.value)}
@@ -669,7 +716,7 @@ export function InventoryPanel({
 
               {/* 動態高度快篩 */}
               {availableHeights.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1 ml-auto">
+                <div className="flex flex-wrap items-center gap-1 md:ml-auto">
                   <button
                     type="button"
                     onClick={() => setMatrixHeight("")}
@@ -718,108 +765,142 @@ export function InventoryPanel({
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Package className="h-7 w-7 opacity-40" />
           <span>尚無在庫品項</span>
-          <button
-            type="button"
-            onClick={() => onOpenStockAction()}
-            className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            首次入庫
-          </button>
+          {canStockTx && (
+            <button
+              type="button"
+              onClick={() => onOpenStockAction()}
+              className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              首次入庫
+            </button>
+          )}
         </div>
       ) : viewMode === "list" ? (
         <div className="space-y-3">
-          {mainSections.map((sec) => renderSectionCard(sec.title, sec.rows))}
+          {mainSections.map((sec) => renderSectionCard(`list_${sec.title}`, sec.title, sec.rows))}
         </div>
       ) : viewMode === "accessories" ? (
         <div className="space-y-3">
-          {accessorySections.map((sec) => renderSectionCard(sec.title, sec.rows))}
+          {accessorySections.map((sec) => renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows))}
         </div>
       ) : (
-        /* 四維展開矩陣：寬×高 × 型式（格內直接展開所有厚度數量，預設至 400W，>400W 有料才補列） */
-        <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--card)]">
-          <table className="w-full text-center text-xs">
-            <thead>
-              <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                <th className="sticky left-0 z-10 min-w-[104px] bg-[var(--secondary)] px-3 py-2.5 text-left font-semibold border-r border-[var(--border)]">
-                  寬×高 \ 型式
-                </th>
-                {MATRIX_FORMS.map((f) => (
-                  <th key={f} className="min-w-[78px] px-2 py-2.5 font-semibold">
-                    {f}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border)]">
-              {matrixData.rows.map((row) => (
-                <tr key={row.key} className="hover:bg-[var(--secondary)]/35">
-                  <td className="sticky left-0 z-10 bg-[var(--card)] px-3 py-2 text-left font-mono font-bold text-[var(--foreground)] border-r border-[var(--border)] whitespace-nowrap">
-                    {row.label}
-                  </td>
-                  {MATRIX_FORMS.map((f) => {
-                    const list = matrixData.cellMap.get(`${row.key}__${f}`) ?? [];
-                    if (list.length === 0) {
-                      return (
-                        <td
-                          key={f}
-                          className="px-2 py-2 text-[var(--muted-foreground)]/35"
-                        >
-                          -
-                        </td>
-                      );
-                    }
-                    // 直接展開該格所有厚度與對應數量
-                    const sortedByThick = [...list].sort(
-                      (a, b) =>
-                        parseFloat(a.body_thickness || "99") -
-                        parseFloat(b.body_thickness || "99")
-                    );
-                    return (
-                      <td key={f} className="p-1 align-top">
-                        <div className="space-y-1">
-                          {sortedByThick.map((it) => {
-                            const qtyVal = getSiteQty(it, matrixSite);
-                            const isSelected = selectedSku === it.sku;
-                            const isNeg = qtyVal < 0;
-                            const thickLabel = it.body_thickness || "-";
-                            return (
-                              <button
-                                key={it.sku}
-                                type="button"
-                                onClick={() => onSelectInventoryItem(it)}
-                                title={`${it.sku} · ${it.spec_summary}`}
-                                className={`w-full flex items-center justify-between gap-1 rounded border px-1.5 py-1 font-mono text-[11px] transition-colors ${
-                                  isSelected
-                                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
-                                    : "border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]"
-                                }`}
-                              >
-                                <span className="text-[10px] text-[var(--muted-foreground)]">
-                                  {thickLabel}
-                                </span>
-                                <strong
-                                  className={
-                                    isNeg
-                                      ? "text-[var(--error)]"
-                                      : qtyVal > 0
-                                      ? "text-[var(--success)]"
-                                      : "text-[var(--foreground)]"
-                                  }
-                                >
-                                  {qtyVal}
-                                </strong>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+        /* 三大主體一次顯示（線架 / 線槽 / 燈槽），各自支援點擊標頭縮放，無資料時精簡 1 行 */
+        <div className="space-y-3">
+          {matrixSections.map((sec) => {
+            const mKey = `matrix_${sec.nature}`;
+            const isCollapsed = Boolean(collapsedSections[mKey]);
+            return (
+              <div
+                key={mKey}
+                className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleSection(mKey)}
+                  className="w-full flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-left text-xs hover:bg-[var(--sidebar)] transition-colors"
+                >
+                  <span className="font-bold text-[var(--foreground)]">{sec.nature}</span>
+                  {isCollapsed ? (
+                    <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
+                  )}
+                </button>
+
+                {!isCollapsed &&
+                  (!sec.hasItems ? (
+                    <div className="py-4 text-center text-xs text-[var(--muted-foreground)]">
+                      尚無在庫品項
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-center text-xs">
+                        <thead>
+                          <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                            <th className="sticky left-0 z-10 min-w-[88px] md:min-w-[104px] bg-[var(--background)] px-2.5 md:px-3 py-2 text-left font-semibold border-r border-[var(--border)]">
+                              寬×高 \ 型式
+                            </th>
+                            {MATRIX_FORMS.map((f) => (
+                              <th key={f} className="min-w-[66px] md:min-w-[78px] px-1.5 md:px-2 py-2 font-semibold">
+                                {f}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]">
+                          {sec.rows.map((row) => (
+                            <tr key={row.key} className="hover:bg-[var(--secondary)]/35">
+                              <td className="sticky left-0 z-10 bg-[var(--card)] px-2.5 md:px-3 py-1.5 md:py-2 text-left font-mono font-bold text-[var(--foreground)] border-r border-[var(--border)] whitespace-nowrap">
+                                {row.label}
+                              </td>
+                              {MATRIX_FORMS.map((f) => {
+                                const list = sec.cellMap.get(`${row.key}__${f}`) ?? [];
+                                if (list.length === 0) {
+                                  return (
+                                    <td
+                                      key={f}
+                                      className="px-1.5 py-1.5 text-[var(--muted-foreground)]/35"
+                                    >
+                                      -
+                                    </td>
+                                  );
+                                }
+                                const sortedByThick = [...list].sort(
+                                  (a, b) =>
+                                    parseFloat(a.body_thickness || "99") -
+                                    parseFloat(b.body_thickness || "99")
+                                );
+                                return (
+                                  <td key={f} className="p-1 align-top">
+                                    <div className="space-y-1">
+                                      {sortedByThick.map((it) => {
+                                        const qtyVal = getSiteQty(it, matrixSite);
+                                        const isSelected = selectedSku === it.sku;
+                                        const isNeg = qtyVal < 0;
+                                        const thickLabel = it.body_thickness || "-";
+                                        return (
+                                          <button
+                                            key={it.sku}
+                                            type="button"
+                                            onClick={() => onSelectInventoryItem(it)}
+                                            title={`${it.sku} · ${it.spec_summary}`}
+                                            className={`w-full flex items-center justify-between gap-1 rounded border px-1.5 py-0.5 md:py-1 font-mono text-[11px] transition-colors ${
+                                              isSelected
+                                                ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
+                                                : "border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]"
+                                            }`}
+                                          >
+                                            <span className="text-[10px] text-[var(--muted-foreground)]">
+                                              {thickLabel}
+                                            </span>
+                                            <strong
+                                              className={
+                                                isNeg
+                                                  ? "text-[var(--error)]"
+                                                  : qtyVal > 0
+                                                  ? "text-[var(--success)]"
+                                                  : "text-[var(--foreground)]"
+                                              }
+                                            >
+                                              {qtyVal}
+                                            </strong>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

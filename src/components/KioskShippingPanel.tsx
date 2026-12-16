@@ -690,8 +690,8 @@ export function KioskShippingPanel({
         </div>
       )}
 
-      {/* 頂部全寬切換列與搜尋欄（手機第 1 排搜尋＋重整、第 2 排書籤；電腦維持單排） */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+      {/* 頂部全寬切換列與搜尋欄（手機固定置頂兩排、電腦維持單排） */}
+      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
         <div className="flex items-center gap-1.5 md:contents">
           <div className="relative flex-1 min-w-0 md:min-w-[200px] md:order-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />

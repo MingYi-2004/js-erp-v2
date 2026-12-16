@@ -395,9 +395,6 @@ export function CalendarPanel({
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-              共 {totalSelectedCount} 筆
-            </span>
             <button
               type="button"
               onClick={() => setMobileWeekCollapsed((v) => !v)}

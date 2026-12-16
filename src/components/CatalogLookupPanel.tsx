@@ -266,7 +266,7 @@ export function CatalogLookupPanel({
 
   return (
     <div className="space-y-3">
-      <section className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 md:p-3.5 space-y-2.5">
+      <section className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3.5 space-y-2 shadow-sm md:shadow-none">
         {/* 第一排：搜尋框 + 手機篩選展開鈕 + 清除 */}
         <div className="flex items-center gap-1.5 md:gap-2">
           <div className="relative flex-1 min-w-0">
@@ -302,27 +302,20 @@ export function CatalogLookupPanel({
           </button>
         </div>
 
-        {/* 手機收合狀態：顯示已選條件小標籤與筆數 */}
-        {!mobileFiltersOpen && (
-          <div className="md:hidden flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--muted-foreground)]">
-            <div className="flex flex-wrap items-center gap-1">
-              {activeFilterChips.map((chip) => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  onClick={chip.onRemove}
-                  className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
-                >
-                  <span>{chip.label}</span>
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              ))}
-            </div>
-            {result?.configured && (
-              <span className="ml-auto font-mono">
-                <strong className="text-[var(--foreground)]">{result.total.toLocaleString()}</strong> 筆
-              </span>
-            )}
+        {/* 手機收合狀態：僅在有套用條件時顯示已選標籤（取消冗餘總筆數） */}
+        {!mobileFiltersOpen && activeFilterChips.length > 0 && (
+          <div className="md:hidden flex flex-wrap items-center gap-1 text-[11px]">
+            {activeFilterChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={chip.onRemove}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+              >
+                <span>{chip.label}</span>
+                <X className="h-2.5 w-2.5" />
+              </button>
+            ))}
           </div>
         )}
 
@@ -529,12 +522,6 @@ export function CatalogLookupPanel({
             />
             僅看庫存料號
           </label>
-          {result?.configured && (
-            <span>
-              <strong className="text-[var(--foreground)]">{result.total.toLocaleString()}</strong> 筆 ·{" "}
-              {result.elapsedMs} ms
-            </span>
-          )}
         </div>
         </div>
       </section>

@@ -297,8 +297,8 @@ export function CommsPanel({
         </div>
       )}
 
-      {/* 頂部書籤列與搜尋（手機第 1 排搜尋＋重整＋新增、第 2 排書籤；電腦維持單排） */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2">
+      {/* 頂部書籤列與搜尋（手機固定置頂兩排；電腦維持單排） */}
+      <div className="sticky top-12 z-20 md:static rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
         <div className="flex items-center gap-1.5 md:contents">
           <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -331,42 +331,45 @@ export function CommsPanel({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 md:contents">
+        <div className="flex items-center justify-between gap-1.5 md:contents">
           <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
             <button
               type="button"
               onClick={() => setSubTab("messages")}
-              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
                 subTab === "messages"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              同事通聯 ({openCountMsgs})
+              <span className="md:hidden">通聯 ({openCountMsgs})</span>
+              <span className="hidden md:inline">同事通聯 ({openCountMsgs})</span>
             </button>
             <button
               type="button"
               onClick={() => setSubTab("memos")}
-              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
                 subTab === "memos"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              個人備忘錄 ({openCountMemos})
+              <span className="md:hidden">備忘 ({openCountMemos})</span>
+              <span className="hidden md:inline">個人備忘錄 ({openCountMemos})</span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setShowDone((v) => !v)}
-            className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium md:order-3 ${
+            className={`shrink-0 whitespace-nowrap rounded-lg border px-2 md:px-2.5 py-1.5 text-xs font-medium md:order-3 ${
               showDone
                 ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
                 : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
             }`}
           >
-            {showDone ? "隱藏已完成" : "顯示已完成"}
+            <span className="md:hidden">{showDone ? "隱藏完成" : "看已完成"}</span>
+            <span className="hidden md:inline">{showDone ? "隱藏已完成" : "顯示已完成"}</span>
           </button>
         </div>
       </div>
