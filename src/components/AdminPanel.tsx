@@ -32,7 +32,7 @@ import {
   type SupplierItem,
 } from "@/types/erp";
 
-type AdminTab = "org" | "staff" | "sites" | "suppliers" | "sku";
+type AdminTab = "org" | "staff" | "suppliers" | "sku";
 
 const SUPPLIER_TYPES = ["配件廠", "折彎廠", "表面處理", "原物料廠", "沖孔廠", "其他"] as const;
 const DISPATCH_LINES: DispatchLineType[] = ["線槽", "線架", "燈槽", "配件"];
@@ -732,7 +732,7 @@ export function AdminPanel({
         </div>
       )}
 
-      {sitesMigrationRequired && subTab === "sites" && (
+      {sitesMigrationRequired && subTab === "org" && (
         <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/70 px-3.5 py-2.5 text-xs text-[var(--foreground)]">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
           <span>
@@ -762,17 +762,6 @@ export function AdminPanel({
           </button>
           <button
             type="button"
-            onClick={() => setSubTab("sites")}
-            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
-              subTab === "sites"
-                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            廠房管理 ({sites.filter((s) => s.is_active).length})
-          </button>
-          <button
-            type="button"
             onClick={() => setSubTab("org")}
             className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
               subTab === "org"
@@ -780,7 +769,7 @@ export function AdminPanel({
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             }`}
           >
-            所屬單位 ({departments.length})
+            廠房與單位
           </button>
           <button
             type="button"
@@ -806,60 +795,52 @@ export function AdminPanel({
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
-          {subTab === "staff" && (
-            <button
-              type="button"
-              onClick={() => openStaffModal()}
-              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增同事
-            </button>
-          )}
-          {subTab === "sites" && (
-            <button
-              type="button"
-              onClick={() => openSiteModal()}
-              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              新增廠房
-            </button>
-          )}
-          {subTab === "suppliers" && (
-            <>
-              {isAdmin && onEnterSupplierPortal && suppliers.some((s) => s.is_active) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const defaultSup =
-                      suppliers.find((s) => s.is_active && s.name === "昌龍")?.name ||
-                      suppliers.find((s) => s.is_active)?.name ||
-                      "昌龍";
-                    onEnterSupplierPortal(defaultSup);
-                  }}
-                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                >
-                  <Eye className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  協力廠預覽
-                </button>
-              )}
+        {(subTab === "staff" || subTab === "suppliers") && (
+          <div className="flex items-center gap-2">
+            {subTab === "staff" && (
               <button
                 type="button"
-                onClick={() => openSupplierModal()}
+                onClick={() => openStaffModal()}
                 className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
               >
                 <Plus className="h-3.5 w-3.5" />
-                新增協力廠
+                新增同事
               </button>
-            </>
-          )}
-        </div>
+            )}
+            {subTab === "suppliers" && (
+              <>
+                {isAdmin && onEnterSupplierPortal && suppliers.some((s) => s.is_active) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultSup =
+                        suppliers.find((s) => s.is_active && s.name === "昌龍")?.name ||
+                        suppliers.find((s) => s.is_active)?.name ||
+                        "昌龍";
+                      onEnterSupplierPortal(defaultSup);
+                    }}
+                    className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                  >
+                    <Eye className="h-3.5 w-3.5 text-[var(--primary)]" />
+                    協力廠預覽
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openSupplierModal()}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新增協力廠
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
       </div>
 
-      {/* 分頁 1：所屬單位管理（已取消職位別） */}
+      {/* 分頁：廠房管理與所屬單位（整合為同一頁、比照所屬單位統一卡片標頭） */}
       {subTab === "org" && (
         loading ? (
           <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-12 text-xs text-[var(--muted-foreground)]">
@@ -867,82 +848,252 @@ export function AdminPanel({
             載入中...
           </div>
         ) : (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-              <span className="font-bold text-[var(--foreground)]">
-                所屬單位 ({departments.length})
-              </span>
-              <button
-                type="button"
-                onClick={() => openDictModal("department")}
-                className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-              >
-                <Plus className="h-3 w-3" />
-                新增單位
-              </button>
-            </div>
-            <table className="w-full table-fixed text-left text-xs">
-              <colgroup>
-                <col className="w-[74px]" />
-                <col />
-                <col className="w-[116px]" />
-              </colgroup>
-              <thead>
-                <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                  <th className="px-2 py-2 text-center font-semibold">順序</th>
-                  <th className="px-3 py-2 font-semibold">單位名稱</th>
-                  <th className="px-2 py-2 text-center font-semibold">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--border)]">
-                {departments.map((d, idx) => (
-                  <tr key={d.id}>
-                    <td className="px-2 py-2 text-center whitespace-nowrap space-x-0.5">
-                      <button
-                        type="button"
-                        disabled={idx === 0}
-                        onClick={() => void handleMoveDict("department", idx, -1)}
-                        title="上移"
-                        className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                      >
-                        <ArrowUp className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={idx === departments.length - 1}
-                        onClick={() => void handleMoveDict("department", idx, 1)}
-                        title="下移"
-                        className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
-                      >
-                        <ArrowDown className="h-3 w-3" />
-                      </button>
-                    </td>
-                    <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
-                      {d.name}
-                    </td>
-                    <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
-                      <button
-                        type="button"
-                        onClick={() => openDictModal("department", d)}
-                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                      >
-                        修改
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDeleteTarget({ kind: "department", id: d.id, name: d.name })
-                        }
-                        className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
-                        title="刪除單位"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
-                    </td>
-                  </tr>
+          <div className="space-y-3">
+            {/* 區塊 1：廠房管理（+新增廠房整合於卡片標題列右側） */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                <span className="font-bold text-[var(--foreground)]">
+                  廠房管理 ({sites.filter((s) => s.is_active).length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openSiteModal()}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新增廠房
+                </button>
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[74px]" />
+                    <col className="w-[100px]" />
+                    <col className="w-[140px]" />
+                    <col className="w-[120px]" />
+                    <col className="w-[110px]" />
+                    <col />
+                    <col className="w-[130px]" />
+                  </colgroup>
+                  <thead>
+                    <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                      <th className="px-2 py-2 text-center font-semibold">順序</th>
+                      <th className="px-3 py-2 font-semibold">代號</th>
+                      <th className="px-3 py-2 font-semibold">顯示名稱</th>
+                      <th className="px-3 py-2 font-semibold">場地類型</th>
+                      <th className="px-3 py-2 text-right font-semibold">在庫料號數</th>
+                      <th className="px-3 py-2 font-semibold">連動範圍</th>
+                      <th className="px-2 py-2 text-center font-semibold">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {sites.map((s, idx) => (
+                      <tr key={s.code} className={s.is_active ? "" : "opacity-55"}>
+                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void handleMoveSite(idx, -1)}
+                            title="上移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === sites.length - 1}
+                            onClick={() => void handleMoveSite(idx, 1)}
+                            title="下移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
+                            }`}
+                          >
+                            {s.code}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
+                          {s.name}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="rounded bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium">
+                            {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold">
+                          {siteStockCounts[s.code] ?? 0}
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-[var(--muted-foreground)] truncate">
+                          {s.site_type === "factory"
+                            ? "庫存、調撥、預扣取貨、生產排程、接單指派"
+                            : "庫存、調撥、預扣取貨"}
+                        </td>
+                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openSiteModal(s)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                          >
+                            編輯
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleSiteActive(s)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          >
+                            {s.is_active ? "停用" : "啟用"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="md:hidden divide-y divide-[var(--border)]">
+                {sites.map((s, idx) => (
+                  <div key={s.code} className={`p-3 space-y-1.5 text-xs ${s.is_active ? "" : "opacity-55"}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                            SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
+                          }`}
+                        >
+                          {s.code}
+                        </span>
+                        <span className="font-bold text-[var(--foreground)] truncate">{s.name}</span>
+                        <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
+                          {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => void handleMoveSite(idx, -1)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === sites.length - 1}
+                          onClick={() => void handleMoveSite(idx, 1)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSiteModal(s)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                        >
+                          編輯
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSiteActive(s)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                        >
+                          {s.is_active ? "停用" : "啟用"}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                      <span>{s.site_type === "factory" ? "庫存・排程・指派" : "庫存・調撥・預扣"}</span>
+                      <span className="font-mono">在庫 {siteStockCounts[s.code] ?? 0}</span>
+                    </div>
+                  </div>
                 ))}
-              </tbody>
-            </table>
+              </div>
+            </div>
+
+            {/* 區塊 2：所屬單位 */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+              <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                <span className="font-bold text-[var(--foreground)]">
+                  所屬單位 ({departments.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => openDictModal("department")}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新增單位
+                </button>
+              </div>
+              <table className="w-full table-fixed text-left text-xs">
+                <colgroup>
+                  <col className="w-[74px]" />
+                  <col />
+                  <col className="w-[116px]" />
+                </colgroup>
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                    <th className="px-2 py-2 text-center font-semibold">順序</th>
+                    <th className="px-3 py-2 font-semibold">單位名稱</th>
+                    <th className="px-2 py-2 text-center font-semibold">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {departments.map((d, idx) => (
+                    <tr key={d.id}>
+                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-0.5">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => void handleMoveDict("department", idx, -1)}
+                          title="上移"
+                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === departments.length - 1}
+                          onClick={() => void handleMoveDict("department", idx, 1)}
+                          title="下移"
+                          className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </td>
+                      <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
+                        {d.name}
+                      </td>
+                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => openDictModal("department", d)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                        >
+                          修改
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({ kind: "department", id: d.id, name: d.name })
+                          }
+                          className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
+                          title="刪除單位"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
       )}
@@ -1989,170 +2140,6 @@ export function AdminPanel({
           )}
         </div>
       </SafeFormModal>
-
-      {/* 分頁：廠房管理（區分生產廠區／純倉庫＋退租停用防呆） */}
-      {subTab === "sites" && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          {loading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              載入中...
-            </div>
-          ) : (
-            <>
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full table-fixed text-left text-xs">
-                  <colgroup>
-                    <col className="w-[74px]" />
-                    <col className="w-[100px]" />
-                    <col className="w-[140px]" />
-                    <col className="w-[120px]" />
-                    <col className="w-[110px]" />
-                    <col />
-                    <col className="w-[130px]" />
-                  </colgroup>
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                      <th className="px-2 py-2 text-center font-semibold">順序</th>
-                      <th className="px-3 py-2 font-semibold">代號</th>
-                      <th className="px-3 py-2 font-semibold">顯示名稱</th>
-                      <th className="px-3 py-2 font-semibold">場地類型</th>
-                      <th className="px-3 py-2 text-right font-semibold">在庫料號數</th>
-                      <th className="px-3 py-2 font-semibold">連動範圍</th>
-                      <th className="px-2 py-2 text-center font-semibold">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {sites.map((s, idx) => (
-                      <tr key={s.code} className={s.is_active ? "" : "opacity-55"}>
-                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-0.5">
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={() => void handleMoveSite(idx, -1)}
-                            title="上移"
-                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
-                          >
-                            <ArrowUp className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === sites.length - 1}
-                            onClick={() => void handleMoveSite(idx, 1)}
-                            title="下移"
-                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
-                          >
-                            <ArrowDown className="h-3 w-3" />
-                          </button>
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span
-                            className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
-                              SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
-                            }`}
-                          >
-                            {s.code}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
-                          {s.name}
-                        </td>
-                        <td className="px-3 py-2.5">
-                          <span className="rounded bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium">
-                            {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono font-semibold">
-                          {siteStockCounts[s.code] ?? 0}
-                        </td>
-                        <td className="px-3 py-2.5 text-[11px] text-[var(--muted-foreground)] truncate">
-                          {s.site_type === "factory"
-                            ? "庫存、調撥、預扣取貨、生產排程、接單指派"
-                            : "庫存、調撥、預扣取貨"}
-                        </td>
-                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openSiteModal(s)}
-                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                          >
-                            編輯
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleSiteActive(s)}
-                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                          >
-                            {s.is_active ? "停用" : "啟用"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="md:hidden divide-y divide-[var(--border)]">
-                {sites.map((s, idx) => (
-                  <div key={s.code} className={`p-3 space-y-1.5 text-xs ${s.is_active ? "" : "opacity-55"}`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                            SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
-                          }`}
-                        >
-                          {s.code}
-                        </span>
-                        <span className="font-bold text-[var(--foreground)] truncate">{s.name}</span>
-                        <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
-                          {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => void handleMoveSite(idx, -1)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
-                        >
-                          <ArrowUp className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === sites.length - 1}
-                          onClick={() => void handleMoveSite(idx, 1)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
-                        >
-                          <ArrowDown className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openSiteModal(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
-                        >
-                          編輯
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleSiteActive(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
-                        >
-                          {s.is_active ? "停用" : "啟用"}
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                      <span>{s.site_type === "factory" ? "庫存・排程・指派" : "庫存・調撥・預扣"}</span>
-                      <span className="font-mono">在庫 {siteStockCounts[s.code] ?? 0}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      )}
 
       {/* 新增 / 編輯廠房彈窗 */}
       <SafeFormModal
