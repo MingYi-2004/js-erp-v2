@@ -1841,15 +1841,18 @@ export function AdminPanel({
                       }
                     };
 
+                    const hasOp = Boolean(cfg.opKey && cfg.opLabel);
                     return (
                       <div
                         key={cfg.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5"
                       >
-                        <div className="flex items-center gap-2 min-w-[84px]">
-                          <span className="font-medium text-[var(--foreground)]">{cfg.label}</span>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                          <span className="font-medium text-[var(--foreground)] whitespace-nowrap">
+                            {cfg.label}
+                          </span>
                           {cfg.id === "schedules" && isVisible && (
-                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] cursor-pointer">
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
                               <input
                                 type="checkbox"
                                 checked={Boolean(stPerms.can_confirm_mo)}
@@ -1864,11 +1867,11 @@ export function AdminPanel({
                             </label>
                           )}
                         </div>
-                        <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[11px]">
+                        <div className="grid w-[202px] sm:w-[224px] shrink-0 grid-cols-[42px_54px_1fr] sm:grid-cols-[46px_58px_1fr] rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[10.5px] sm:text-[11px]">
                           <button
                             type="button"
                             onClick={() => setMode("hide")}
-                            className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                            className={`rounded py-1 text-center font-medium whitespace-nowrap transition-colors ${
                               mode === "hide"
                                 ? "bg-[var(--secondary)] text-[var(--foreground)] font-bold"
                                 : "text-[var(--muted-foreground)]"
@@ -1879,7 +1882,9 @@ export function AdminPanel({
                           <button
                             type="button"
                             onClick={() => setMode("view")}
-                            className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                            className={`${
+                              hasOp ? "" : "col-span-2"
+                            } rounded py-1 text-center font-medium whitespace-nowrap transition-colors ${
                               mode === "view"
                                 ? "bg-[var(--primary)] text-[var(--primary-foreground)] font-bold"
                                 : "text-[var(--muted-foreground)]"
@@ -1887,11 +1892,11 @@ export function AdminPanel({
                           >
                             {cfg.viewLabel}
                           </button>
-                          {cfg.opKey && cfg.opLabel && (
+                          {hasOp && (
                             <button
                               type="button"
                               onClick={() => setMode("op")}
-                              className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                              className={`rounded py-1 text-center font-medium whitespace-nowrap transition-colors ${
                                 mode === "op"
                                   ? "bg-[var(--success)] text-white font-bold"
                                   : "text-[var(--muted-foreground)]"
