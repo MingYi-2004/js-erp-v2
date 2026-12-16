@@ -48,16 +48,17 @@ export async function GET(req: NextRequest) {
       const pendingPos = (poRes.data ?? []).filter(
         (p) => (p.received_qty ?? 0) < (p.ordered_qty ?? 0)
       );
-      let js1 = 0;
-      let jsh = 0;
-      let w3 = 0;
+      const siteQuantities: Record<string, number> = {};
       let safety = 0;
+      let totalOnHand = 0;
       for (const b of balances) {
-        if (b.site_code === "JS1") js1 += b.on_hand_qty;
-        else if (b.site_code === "JSH") jsh += b.on_hand_qty;
-        else if (b.site_code === "W3") w3 += b.on_hand_qty;
+        siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
+        totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
       }
+      const js1 = siteQuantities.JS1 ?? 0;
+      const jsh = siteQuantities.JSH ?? 0;
+      const w3 = siteQuantities.W3 ?? 0;
       const reservedQty = activeReservations.reduce((s, r) => s + (r.remaining_qty || 0), 0);
       const inTransitQty = pendingPos.reduce(
         (s, p) => s + Math.max(0, (p.ordered_qty || 0) - (p.received_qty || 0)),
@@ -69,10 +70,11 @@ export async function GET(req: NextRequest) {
         js1_qty: js1,
         jsh_qty: jsh,
         w3_qty: w3,
-        total_on_hand: js1 + jsh + w3,
+        site_quantities: siteQuantities,
+        total_on_hand: totalOnHand,
         safety_stock: safety,
         reserved_qty: reservedQty,
-        available_qty: js1 + jsh + w3 - reservedQty,
+        available_qty: totalOnHand - reservedQty,
         in_transit_qty: inTransitQty,
         balances,
         reservations: activeReservations,
@@ -182,22 +184,20 @@ export async function GET(req: NextRequest) {
       if (hiddenSet.has(nature)) continue;
 
       const skuBalances = balBySku.get(sku) ?? [];
-      let js1 = 0;
-      let jsh = 0;
-      let w3 = 0;
+      const siteQuantities: Record<string, number> = {};
       let safety = 0;
+      let totalOnHand = 0;
       for (const b of skuBalances) {
-        if (b.site_code === "JS1") js1 += b.on_hand_qty;
-        else if (b.site_code === "JSH") jsh += b.on_hand_qty;
-        else if (b.site_code === "W3") w3 += b.on_hand_qty;
+        siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
+        totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
       }
+      const js1 = siteQuantities.JS1 ?? 0;
+      const jsh = siteQuantities.JSH ?? 0;
+      const w3 = siteQuantities.W3 ?? 0;
 
-      if (siteFilter === "JS1" && js1 === 0) continue;
-      if (siteFilter === "JSH" && jsh === 0) continue;
-      if (siteFilter === "W3" && w3 === 0) continue;
+      if (siteFilter && (siteQuantities[siteFilter] ?? 0) === 0) continue;
 
-      const totalOnHand = js1 + jsh + w3;
       const reservedQty = resBySku.get(sku) ?? 0;
       const availableQty = totalOnHand - reservedQty;
 
@@ -233,6 +233,7 @@ export async function GET(req: NextRequest) {
         js1_qty: js1,
         jsh_qty: jsh,
         w3_qty: w3,
+        site_quantities: siteQuantities,
         js1_sched_qty: js1SchedBySku.get(sku) ?? 0,
         jsh_sched_qty: jshSchedBySku.get(sku) ?? 0,
         in_transit_qty: poBySku.get(sku) ?? 0,

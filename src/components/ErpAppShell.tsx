@@ -33,6 +33,9 @@ import {
   Check,
 } from "lucide-react";
 import {
+  DEFAULT_SITES,
+  getSiteBadgeClass,
+  getSiteLabel,
   SCHEDULE_STATUSES,
   SITE_LABELS,
   type ActiveInventoryItem,
@@ -47,6 +50,7 @@ import {
   type ReservationItem,
   type ScheduleStatus,
   type SiteCode,
+  type SiteItem,
   type StaffMemberItem,
   type TransactionItem,
 } from "@/types/erp";
@@ -104,6 +108,7 @@ interface LiveSkuStock {
   js1_qty: number;
   jsh_qty: number;
   w3_qty: number;
+  site_quantities?: Record<string, number>;
   total_on_hand: number;
   safety_stock: number;
   reserved_qty: number;
@@ -239,6 +244,11 @@ export function ErpAppShell() {
   const [liveDepartments, setLiveDepartments] = useState<DepartmentItem[]>([]);
   const [liveStaff, setLiveStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
+  const [liveSites, setLiveSites] = useState<SiteItem[]>(DEFAULT_SITES);
+  const activeSites = useMemo(
+    () => (liveSites.filter((s) => s.is_active).length > 0 ? liveSites.filter((s) => s.is_active) : DEFAULT_SITES),
+    [liveSites]
+  );
   const [orgRefreshSignal, setOrgRefreshSignal] = useState(0);
   const [supplierRefreshSignal, setSupplierRefreshSignal] = useState(0);
   const [commsRefreshSignal, setCommsRefreshSignal] = useState(0);
@@ -491,7 +501,7 @@ export function ErpAppShell() {
   const [editSchedOpen, setEditSchedOpen] = useState(false);
   const [editSchedCustomer, setEditSchedCustomer] = useState("");
   const [editSchedDate, setEditSchedDate] = useState("");
-  const [editSchedFactory, setEditSchedFactory] = useState<"JS1" | "JSH">("JS1");
+  const [editSchedFactory, setEditSchedFactory] = useState<SiteCode>("JS1");
   const [editSchedDelivery, setEditSchedDelivery] = useState<DeliveryMethod>("公司送貨");
   const [editSchedMoSuffix, setEditSchedMoSuffix] = useState("");
   const [editSchedSku, setEditSchedSku] = useState("");
@@ -604,6 +614,12 @@ export function ErpAppShell() {
     fetch("/api/suppliers", { cache: "no-store" })
       .then((r) => r.json())
       .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
+      .catch(() => {});
+    fetch("/api/admin/sites", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { sites?: SiteItem[] }) => {
+        if (Array.isArray(j.sites) && j.sites.length > 0) setLiveSites(j.sites);
+      })
       .catch(() => {});
   }, [sessionUser, orgRefreshSignal, supplierRefreshSignal, refreshSummaryCounts]);
 
@@ -1610,45 +1626,42 @@ export function ErpAppShell() {
             )}
           </div>
           <div className="grid grid-cols-3 gap-2 text-center">
-            {(() => {
-              const j1 = liveStock ? liveStock.js1_qty : invObj ? invObj.js1_qty : null;
-              const jh = liveStock ? liveStock.jsh_qty : invObj ? invObj.jsh_qty : null;
-              const w3 = liveStock ? liveStock.w3_qty : invObj ? invObj.w3_qty : null;
+            {activeSites.map((site) => {
+              const val = liveStock
+                ? liveStock.site_quantities?.[site.code] ??
+                  (site.code === "JS1"
+                    ? liveStock.js1_qty
+                    : site.code === "JSH"
+                    ? liveStock.jsh_qty
+                    : site.code === "W3"
+                    ? liveStock.w3_qty
+                    : 0)
+                : invObj
+                ? invObj.site_quantities?.[site.code] ??
+                  (site.code === "JS1"
+                    ? invObj.js1_qty
+                    : site.code === "JSH"
+                    ? invObj.jsh_qty
+                    : site.code === "W3"
+                    ? invObj.w3_qty
+                    : 0)
+                : null;
               return (
-                <>
-                  <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-2">
-                    <div className="text-[11px] font-medium text-[var(--site-js1-text)]">JS1</div>
-                    <div
-                      className={`mt-0.5 font-mono text-base font-bold ${
-                        j1 !== null && j1 < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
-                      }`}
-                    >
-                      {j1 !== null ? j1 : "—"}
-                    </div>
+                <div
+                  key={site.code}
+                  className={`rounded-lg border p-2 ${getSiteBadgeClass(site.code, activeSites)}`}
+                >
+                  <div className="text-[11px] font-medium truncate">{site.name}</div>
+                  <div
+                    className={`mt-0.5 font-mono text-base font-bold ${
+                      val !== null && val < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                    }`}
+                  >
+                    {val !== null ? val : "—"}
                   </div>
-                  <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] p-2">
-                    <div className="text-[11px] font-medium text-[var(--site-jsh-text)]">JSH</div>
-                    <div
-                      className={`mt-0.5 font-mono text-base font-bold ${
-                        jh !== null && jh < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
-                      }`}
-                    >
-                      {jh !== null ? jh : "—"}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-2">
-                    <div className="text-[11px] font-medium text-[var(--site-w3-text)]">倉庫</div>
-                    <div
-                      className={`mt-0.5 font-mono text-base font-bold ${
-                        w3 !== null && w3 < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
-                      }`}
-                    >
-                      {w3 !== null ? w3 : "—"}
-                    </div>
-                  </div>
-                </>
+                </div>
               );
-            })()}
+            })}
           </div>
 
           {/* 儲位/狀態/色號明細 */}
@@ -1660,7 +1673,7 @@ export function ErpAppShell() {
                   className="flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)]"
                 >
                   <span className="truncate">
-                    {SITE_LABELS[b.site_code]} · {b.stock_condition}
+                    {getSiteLabel(b.site_code, activeSites)} · {b.stock_condition}
                     {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
                     {b.storage_location ? ` (${b.storage_location})` : ""}
                   </span>
@@ -2474,15 +2487,17 @@ export function ErpAppShell() {
               {activeNav.label}
             </h1>
             <div className="hidden sm:inline-flex items-center gap-1 text-[10px]">
-              <span className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-js1-text)]">
-                JS1
-              </span>
-              <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-jsh-text)]">
-                JSH
-              </span>
-              <span className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] px-1.5 py-0.5 font-semibold text-[var(--site-w3-text)]">
-                倉庫
-              </span>
+              {activeSites.map((s) => (
+                <span
+                  key={s.code}
+                  className={`rounded border px-1.5 py-0.5 font-semibold ${getSiteBadgeClass(
+                    s.code,
+                    activeSites
+                  )}`}
+                >
+                  {s.name}
+                </span>
+              ))}
             </div>
             <span className="md:hidden text-[11px] font-mono text-[var(--muted-foreground)]">
               {todayText.slice(5)}
@@ -2558,6 +2573,7 @@ export function ErpAppShell() {
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
                 canStockTx={canStockTx}
+                sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}
                 refreshSignal={inventoryRefreshSignal}
@@ -2570,6 +2586,7 @@ export function ErpAppShell() {
                 canSchedule={canSchedule}
                 canConfirmMo={canConfirmMo}
                 dispatchAssignments={dispatchAssignments}
+                sites={activeSites}
                 onSelectSchedule={handleSelectSchedule}
                 isOnline={isOnline}
                 operatorName={currentUserName}
@@ -2584,6 +2601,7 @@ export function ErpAppShell() {
                 onSelectReservation={handleSelectReservation}
                 isOnline={isOnline}
                 canReserve={canReserve}
+                sites={activeSites}
                 operatorName={currentUserName}
                 refreshSignal={reservationRefreshSignal}
                 onChanged={() => {
@@ -2594,6 +2612,7 @@ export function ErpAppShell() {
               <KioskShippingPanel
                 isOnline={isOnline}
                 canShipKiosk={canShipKiosk}
+                sites={activeSites}
                 operators={liveStaff.length > 0 ? liveStaff.map((s) => s.display_name) : undefined}
                 selectedReservationId={selectedReservation?.id ?? null}
                 selectedPickupId={selectedPickup?.id ?? null}
@@ -3075,6 +3094,7 @@ export function ErpAppShell() {
         initialSpec={stockModalSpec}
         initialAction={stockModalAction}
         isOnline={isOnline}
+        sites={activeSites}
         operatorName={currentUserName}
         onClose={() => setStockModalOpen(false)}
         onSuccess={(sku) => handleStockChanged(sku)}

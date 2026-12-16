@@ -1,10 +1,52 @@
-export type SiteCode = "JS1" | "JSH" | "W3";
+export type SiteCode = string;
+export type SiteType = "factory" | "warehouse";
+export type SiteColorTheme = "blue" | "green" | "stone" | "amber" | "purple" | "teal";
 
-export const SITE_LABELS: Record<SiteCode, string> = {
+export interface SiteItem {
+  code: SiteCode;
+  name: string;
+  site_type: SiteType;
+  color_theme: SiteColorTheme;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export const DEFAULT_SITES: SiteItem[] = [
+  { code: "JS1", name: "JS1", site_type: "factory", color_theme: "blue", sort_order: 10, is_active: true },
+  { code: "JSH", name: "JSH", site_type: "factory", color_theme: "green", sort_order: 20, is_active: true },
+  { code: "W3", name: "倉庫", site_type: "warehouse", color_theme: "stone", sort_order: 30, is_active: true },
+];
+
+export const SITE_LABELS: Record<string, string> = {
   JS1: "JS1",
   JSH: "JSH",
   W3: "倉庫",
 };
+
+export const SITE_THEME_CLASSES: Record<SiteColorTheme, string> = {
+  blue: "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]",
+  green: "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]",
+  stone: "border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] text-[var(--site-w3-text)]",
+  amber: "border-[#D8BE95] bg-[#F5ECD9] text-[#6B4818]",
+  purple: "border-[#C5B8D9] bg-[#EFEAF6] text-[#4A3768]",
+  teal: "border-[#A5CBC8] bg-[#E3F1F0] text-[#23514E]",
+};
+
+export function getSiteLabel(code: string, sites?: SiteItem[]): string {
+  const found = sites?.find((s) => s.code === code);
+  if (found) return found.name;
+  return SITE_LABELS[code] || code;
+}
+
+export function getSiteBadgeClass(code: string, sites?: SiteItem[]): string {
+  const found = sites?.find((s) => s.code === code);
+  if (found && SITE_THEME_CLASSES[found.color_theme]) {
+    return SITE_THEME_CLASSES[found.color_theme];
+  }
+  if (code === "JS1") return SITE_THEME_CLASSES.blue;
+  if (code === "JSH") return SITE_THEME_CLASSES.green;
+  return SITE_THEME_CLASSES.stone;
+}
 
 export type StockCondition = "成品" | "毛料" | "未沖半成品" | "客戶待出";
 
@@ -93,6 +135,7 @@ export interface ActiveInventoryItem {
   js1_qty: number;
   jsh_qty: number;
   w3_qty: number;
+  site_quantities?: Record<string, number>;
   js1_sched_qty?: number;
   jsh_sched_qty?: number;
   in_transit_qty?: number;
@@ -164,7 +207,7 @@ export type DeliveryMethod = "公司送貨" | "客戶自取";
 
 export interface ProductionScheduleItem {
   id: string;
-  factory_code: "JS1" | "JSH";
+  factory_code: SiteCode;
   ship_date: string;
   original_ship_date: string | null;
   customer_name: string;
@@ -273,7 +316,7 @@ export interface StaffMemberItem {
 export type DispatchLineType = "線槽" | "線架" | "燈槽" | "配件";
 
 export interface DispatchAssignmentItem {
-  factory_code: "JS1" | "JSH";
+  factory_code: SiteCode;
   line_type: DispatchLineType;
   staff_names: string[];
 }

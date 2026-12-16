@@ -16,10 +16,13 @@ import {
 import { QuantityInput } from "@/components/QuantityInput";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import {
+  DEFAULT_SITES,
+  getSiteLabel,
   SITE_LABELS,
   type CatalogItem,
   type ReservationItem,
   type SiteCode,
+  type SiteItem,
   type TransactionItem,
 } from "@/types/erp";
 
@@ -108,6 +111,7 @@ function makeKey(): string {
 interface KioskShippingPanelProps {
   isOnline: boolean;
   canShipKiosk?: boolean;
+  sites?: SiteItem[];
   operators?: string[];
   selectedReservationId: string | null;
   selectedPickupId: string | null;
@@ -119,6 +123,7 @@ interface KioskShippingPanelProps {
 export function KioskShippingPanel({
   isOnline,
   canShipKiosk = true,
+  sites,
   operators,
   selectedReservationId,
   selectedPickupId,
@@ -126,6 +131,8 @@ export function KioskShippingPanel({
   onSelectPickup,
   onShipped,
 }: KioskShippingPanelProps) {
+  const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
+  const siteCodes = activeSites.map((s) => s.code);
   const operatorChoices =
     operators && operators.length > 0 ? operators : KIOSK_OPERATORS;
   const [mode, setMode] = useState<"reservation" | "pickup" | "history">("reservation");
@@ -224,12 +231,13 @@ export function KioskShippingPanel({
     let cancelled = false;
     fetch(`/api/inventory?sku=${encodeURIComponent(activeSku)}`, { cache: "no-store" })
       .then((r) => r.json())
-      .then((j: { js1_qty?: number; jsh_qty?: number; w3_qty?: number }) => {
+      .then((j: { js1_qty?: number; jsh_qty?: number; w3_qty?: number; site_quantities?: Record<string, number> }) => {
         if (cancelled) return;
         setSiteTotals({
           JS1: j.js1_qty ?? 0,
           JSH: j.jsh_qty ?? 0,
           W3: j.w3_qty ?? 0,
+          ...(j.site_quantities ?? {}),
         });
       })
       .catch(() => {});
@@ -646,8 +654,9 @@ export function KioskShippingPanel({
 
       {siteUnlocked && (
         <div className="grid grid-cols-3 gap-2">
-          {SITES.map((s) => {
+          {siteCodes.map((s) => {
             const selected = siteCode === s;
+            const qtyHere = siteTotals[s] ?? 0;
             return (
               <button
                 key={s}
@@ -659,13 +668,13 @@ export function KioskShippingPanel({
                     : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
               >
-                <span className="text-xs font-bold">{SITE_LABELS[s]}</span>{" "}
+                <span className="text-xs font-bold">{getSiteLabel(s, activeSites)}</span>{" "}
                 <span
                   className={`font-mono text-xs font-bold ${
-                    siteTotals[s] < 0 ? "text-[var(--error)]" : ""
+                    qtyHere < 0 ? "text-[var(--error)]" : ""
                   }`}
                 >
-                  ({siteTotals[s]})
+                  ({qtyHere})
                 </span>
               </button>
             );

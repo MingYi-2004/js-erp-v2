@@ -13,10 +13,13 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import {
-  SITE_LABELS,
+  DEFAULT_SITES,
+  getSiteBadgeClass,
+  getSiteLabel,
   type CatalogItem,
   type InventoryBalanceRow,
   type SiteCode,
+  type SiteItem,
 } from "@/types/erp";
 
 type ActionType = "入庫" | "出貨" | "調撥" | "盤點";
@@ -47,12 +50,11 @@ interface StockActionModalProps {
   initialSpec?: string;
   initialAction?: ActionType;
   isOnline: boolean;
+  sites?: SiteItem[];
   operatorName?: string;
   onClose: () => void;
   onSuccess: (sku: string) => void;
 }
-
-const SITES: SiteCode[] = ["JS1", "JSH", "W3"];
 
 function makeIdempotencyKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -67,10 +69,13 @@ export function StockActionModal({
   initialSpec = "",
   initialAction = "入庫",
   isOnline,
+  sites,
   operatorName = "靖聖 / 管理者(我)",
   onClose,
   onSuccess,
 }: StockActionModalProps) {
+  const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
+  const siteCodes = activeSites.map((s) => s.code);
   const [sku, setSku] = useState(initialSku);
   const [specSummary, setSpecSummary] = useState(initialSpec);
   const [unit, setUnit] = useState<string>("");
@@ -142,6 +147,7 @@ export function StockActionModal({
           js1_qty?: number;
           jsh_qty?: number;
           w3_qty?: number;
+          site_quantities?: Record<string, number>;
           balances?: InventoryBalanceRow[];
           reservations?: ActiveResBrief[];
         }) => {
@@ -150,6 +156,7 @@ export function StockActionModal({
             JS1: j.js1_qty ?? 0,
             JSH: j.jsh_qty ?? 0,
             W3: j.w3_qty ?? 0,
+            ...(j.site_quantities ?? {}),
           });
           setBalances(j.balances ?? []);
           setActiveReservations(j.reservations ?? []);
@@ -455,14 +462,9 @@ export function StockActionModal({
             )}
           </div>
           <div className="grid grid-cols-3 gap-2">
-            {SITES.map((s) => {
+            {siteCodes.map((s) => {
               const selected = siteCode === s;
-              const styleClass =
-                s === "JS1"
-                  ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                  : s === "JSH"
-                  ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                  : "border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] text-[var(--site-w3-text)]";
+              const styleClass = getSiteBadgeClass(s, activeSites);
               return (
                 <button
                   key={s}
@@ -477,8 +479,8 @@ export function StockActionModal({
                       : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                   }`}
                 >
-                  <div className="text-xs font-bold">{SITE_LABELS[s]}</div>
-                  <div className="mt-0.5 font-mono text-sm font-bold">{siteTotals[s]}</div>
+                  <div className="text-xs font-bold">{getSiteLabel(s, activeSites)}</div>
+                  <div className="mt-0.5 font-mono text-sm font-bold">{siteTotals[s] ?? 0}</div>
                 </button>
               );
             })}
@@ -490,7 +492,7 @@ export function StockActionModal({
           <div className="space-y-1.5">
             <span className="block font-semibold text-[var(--foreground)]">目標廠區</span>
             <div className="grid grid-cols-3 gap-2">
-              {SITES.map((s) => {
+              {siteCodes.map((s) => {
                 const disabled = s === siteCode;
                 const selected = targetSiteCode === s;
                 return (
@@ -505,7 +507,7 @@ export function StockActionModal({
                         : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    {SITE_LABELS[s]}
+                    {getSiteLabel(s, activeSites)}
                   </button>
                 );
               })}
@@ -532,7 +534,7 @@ export function StockActionModal({
               <option value="">一般出貨（不扣預扣單）</option>
               {activeReservations.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.customer_project} · 剩 {r.remaining_qty} ({SITE_LABELS[r.site_code]} /{" "}
+                  {r.customer_project} · 剩 {r.remaining_qty} ({getSiteLabel(r.site_code, activeSites)} /{" "}
                   {r.due_date})
                 </option>
               ))}

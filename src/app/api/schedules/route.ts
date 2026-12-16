@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
       .order("created_at", { ascending: true });
 
     if (!includeVoided) query = query.eq("is_voided", false);
-    if (factory === "JS1" || factory === "JSH") query = query.eq("factory_code", factory);
+    if (factory && factory !== "ALL") query = query.eq("factory_code", factory);
     if (pendingMoOnly) {
       query = query.eq("is_voided", false).eq("shanghua_mo_no", "");
     } else if (weekStart && weekEnd) {
@@ -87,7 +87,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      factory_code?: "JS1" | "JSH";
+      factory_code?: string;
       ship_date?: string;
       customer_name?: string;
       shanghua_mo_no?: string;
@@ -99,7 +99,7 @@ export async function POST(req: NextRequest) {
       items?: Array<{
         sku: string;
         qty: number;
-        factory_code?: "JS1" | "JSH";
+        factory_code?: string;
         attribute?: string;
         spec_summary?: string;
       }>;

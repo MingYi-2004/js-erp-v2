@@ -16,9 +16,11 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import {
-  SITE_LABELS,
+  DEFAULT_SITES,
+  getSiteBadgeClass,
   type ActiveInventoryItem,
   type SiteCode,
+  type SiteItem,
 } from "@/types/erp";
 
 const MATRIX_FORMS = ["直式", "L", "T", "U", "D", "X", "45L", "45U", "45D"] as const;
@@ -29,6 +31,7 @@ const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
 interface InventoryPanelProps {
   selectedSku: string | null;
   canStockTx?: boolean;
+  sites?: SiteItem[];
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
   refreshSignal: number;
@@ -89,10 +92,15 @@ function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽"
 export function InventoryPanel({
   selectedSku,
   canStockTx = true,
+  sites,
   onSelectInventoryItem,
   onOpenStockAction,
   refreshSignal,
 }: InventoryPanelProps) {
+  const activeSites = useMemo(
+    () => (sites && sites.length > 0 ? sites.filter((s) => s.is_active) : DEFAULT_SITES),
+    [sites]
+  );
   const [viewMode, setViewMode] = useState<"list" | "matrix" | "accessories">("list");
   const [q, setQ] = useState("");
   const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
@@ -283,10 +291,14 @@ export function InventoryPanel({
   }, [matrixMaterialItems, matrixHeight]);
 
   const getSiteQty = (item: ActiveInventoryItem, site: SiteCode | "") => {
+    if (!site) return item.available_qty;
+    if (item.site_quantities && site in item.site_quantities) {
+      return item.site_quantities[site] ?? 0;
+    }
     if (site === "JS1") return item.js1_qty;
     if (site === "JSH") return item.jsh_qty;
     if (site === "W3") return item.w3_qty;
-    return item.available_qty;
+    return 0;
   };
 
   const renderSectionCard = (sectionKey: string, title: string, rows: ActiveInventoryItem[]) => {
@@ -316,15 +328,15 @@ export function InventoryPanel({
             </div>
           ) : (
             <>
-          {/* 電腦端固定欄寬表格（上下所有分區像素級對齊） */}
+          {/* 電腦端固定欄寬表格（動態支援任意數量廠房） */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
                 <col className="w-[140px]" />
                 <col />
-                <col className="w-[62px]" />
-                <col className="w-[62px]" />
-                <col className="w-[58px]" />
+                {activeSites.map((s) => (
+                  <col key={s.code} className="w-[60px]" />
+                ))}
                 <col className="w-[54px]" />
                 <col className="w-[54px]" />
                 <col className="w-[60px]" />
@@ -335,9 +347,11 @@ export function InventoryPanel({
                 <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
                   <th className="px-3 py-2 font-semibold">產品編號</th>
                   <th className="px-3 py-2 font-semibold">規格組合</th>
-                  <th className="px-2 py-2 text-right font-semibold">JS1</th>
-                  <th className="px-2 py-2 text-right font-semibold">JSH</th>
-                  <th className="px-2 py-2 text-right font-semibold">倉庫</th>
+                  {activeSites.map((s) => (
+                    <th key={s.code} className="px-2 py-2 text-right font-semibold truncate">
+                      {s.name}
+                    </th>
+                  ))}
                   <th className="px-2 py-2 text-right font-semibold">預扣</th>
                   <th className="px-2 py-2 text-right font-semibold">排單</th>
                   <th className="px-2 py-2 text-right font-semibold">可用</th>
@@ -362,33 +376,27 @@ export function InventoryPanel({
                       <td className="px-3 py-2.5 text-[var(--foreground)] truncate">
                         {item.spec_summary}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-mono font-semibold">
-                        <div className={item.js1_qty < 0 ? "font-bold text-[var(--error)]" : ""}>
-                          {item.js1_qty}
-                        </div>
-                        {(item.js1_sched_qty ?? 0) > 0 && (
-                          <div className="text-[10px] font-normal text-[var(--primary)]">
-                            排 +{item.js1_sched_qty}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-2 py-2.5 text-right font-mono font-semibold">
-                        <div className={item.jsh_qty < 0 ? "font-bold text-[var(--error)]" : ""}>
-                          {item.jsh_qty}
-                        </div>
-                        {(item.jsh_sched_qty ?? 0) > 0 && (
-                          <div className="text-[10px] font-normal text-[var(--primary)]">
-                            排 +{item.jsh_sched_qty}
-                          </div>
-                        )}
-                      </td>
-                      <td
-                        className={`px-2 py-2.5 text-right font-mono font-semibold ${
-                          item.w3_qty < 0 ? "font-bold text-[var(--error)]" : ""
-                        }`}
-                      >
-                        {item.w3_qty}
-                      </td>
+                      {activeSites.map((s) => {
+                        const qtyHere = getSiteQty(item, s.code);
+                        const schedQty =
+                          s.code === "JS1"
+                            ? item.js1_sched_qty ?? 0
+                            : s.code === "JSH"
+                            ? item.jsh_sched_qty ?? 0
+                            : 0;
+                        return (
+                          <td key={s.code} className="px-2 py-2.5 text-right font-mono font-semibold">
+                            <div className={qtyHere < 0 ? "font-bold text-[var(--error)]" : ""}>
+                              {qtyHere}
+                            </div>
+                            {schedQty > 0 && (
+                              <div className="text-[10px] font-normal text-[var(--primary)]">
+                                排 +{schedQty}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
                       <td className="px-2 py-2.5 text-right font-mono text-[var(--warning)]">
                         {item.reserved_qty > 0 ? item.reserved_qty : "-"}
                       </td>
@@ -493,25 +501,25 @@ export function InventoryPanel({
                       </button>
                     )}
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
-                    <div className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] py-1">
-                      <div className="text-[10px] text-[var(--site-js1-text)]">JS1</div>
-                      <div className={`font-mono font-bold ${item.js1_qty < 0 ? "text-[var(--error)]" : ""}`}>
-                        {item.js1_qty}
-                      </div>
-                    </div>
-                    <div className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] py-1">
-                      <div className="text-[10px] text-[var(--site-jsh-text)]">JSH</div>
-                      <div className={`font-mono font-bold ${item.jsh_qty < 0 ? "text-[var(--error)]" : ""}`}>
-                        {item.jsh_qty}
-                      </div>
-                    </div>
-                    <div className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] py-1">
-                      <div className="text-[10px] text-[var(--site-w3-text)]">倉庫</div>
-                      <div className={`font-mono font-bold ${item.w3_qty < 0 ? "text-[var(--error)]" : ""}`}>
-                        {item.w3_qty}
-                      </div>
-                    </div>
+                  <div
+                    className={`grid gap-1.5 text-center text-[11px] ${
+                      activeSites.length <= 3 ? "grid-cols-4" : "grid-cols-3"
+                    }`}
+                  >
+                    {activeSites.map((s) => {
+                      const qtyHere = getSiteQty(item, s.code);
+                      return (
+                        <div
+                          key={s.code}
+                          className={`rounded border py-1 ${getSiteBadgeClass(s.code, activeSites)}`}
+                        >
+                          <div className="text-[10px] truncate px-1">{s.name}</div>
+                          <div className={`font-mono font-bold ${qtyHere < 0 ? "text-[var(--error)]" : ""}`}>
+                            {qtyHere}
+                          </div>
+                        </div>
+                      );
+                    })}
                     <div className="rounded border border-[var(--border)] bg-[var(--secondary)] py-1">
                       <div className="text-[10px] text-[var(--muted-foreground)]">可用</div>
                       <div className={`font-mono font-bold ${item.available_qty < 0 ? "text-[var(--error)]" : ""}`}>
@@ -628,9 +636,11 @@ export function InventoryPanel({
                 className="md:hidden rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-xs font-medium text-[var(--foreground)]"
               >
                 <option value="">全部</option>
-                <option value="JS1">JS1</option>
-                <option value="JSH">JSH</option>
-                <option value="W3">倉庫</option>
+                {activeSites.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name}
+                  </option>
+                ))}
                 <option value="LOW">低庫存 ({alertCount})</option>
               </select>
             ) : (
@@ -658,18 +668,29 @@ export function InventoryPanel({
         {/* 電腦版篩選列（以及手機矩陣點擊「條件」展開列） */}
         {viewMode !== "matrix" ? (
           <div className="hidden md:flex flex-wrap items-center gap-1.5 text-xs">
-            {(["", "JS1", "JSH", "W3"] as (SiteCode | "")[]).map((s) => (
+            <button
+              type="button"
+              onClick={() => setSiteFilter("")}
+              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                siteFilter === ""
+                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              }`}
+            >
+              全部
+            </button>
+            {activeSites.map((s) => (
               <button
-                key={s || "ALL"}
+                key={s.code}
                 type="button"
-                onClick={() => setSiteFilter(s)}
+                onClick={() => setSiteFilter(s.code)}
                 className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  siteFilter === s
+                  siteFilter === s.code
                     ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
               >
-                {s ? SITE_LABELS[s] : "全部"}
+                {s.name}
               </button>
             ))}
 
@@ -709,9 +730,11 @@ export function InventoryPanel({
                 className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-xs font-medium"
               >
                 <option value="">全廠可用</option>
-                <option value="JS1">JS1</option>
-                <option value="JSH">JSH</option>
-                <option value="W3">倉庫</option>
+                {activeSites.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name}
+                  </option>
+                ))}
               </select>
 
               {/* 動態高度快篩 */}

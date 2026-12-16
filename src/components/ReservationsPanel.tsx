@@ -21,10 +21,13 @@ import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
+  DEFAULT_SITES,
+  getSiteLabel,
   SITE_LABELS,
   type CatalogItem,
   type ReservationItem,
   type SiteCode,
+  type SiteItem,
 } from "@/types/erp";
 
 const SITES: SiteCode[] = ["JS1", "JSH", "W3"];
@@ -117,6 +120,7 @@ interface ReservationsPanelProps {
   onSelectReservation: (item: ReservationItem) => void;
   isOnline: boolean;
   canReserve?: boolean;
+  sites?: SiteItem[];
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
@@ -127,10 +131,13 @@ export function ReservationsPanel({
   onSelectReservation,
   isOnline,
   canReserve = true,
+  sites,
   operatorName = "靖聖 / 管理者(我)",
   refreshSignal,
   onChanged,
 }: ReservationsPanelProps) {
+  const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
+  const siteCodes = activeSites.map((s) => s.code);
   const [items, setItems] = useState<ReservationItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
@@ -1117,8 +1124,8 @@ export function ReservationsPanel({
                       <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
                         品項 #{idx + 1}
                       </span>
-                      <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
-                        {SITES.map((s) => (
+                      <div className="inline-flex flex-wrap rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
+                        {siteCodes.map((s) => (
                           <button
                             key={s}
                             type="button"
@@ -1129,7 +1136,7 @@ export function ReservationsPanel({
                                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                             }`}
                           >
-                            {SITE_LABELS[s]}
+                            {getSiteLabel(s, activeSites)}
                           </button>
                         ))}
                       </div>

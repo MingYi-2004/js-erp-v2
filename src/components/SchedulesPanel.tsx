@@ -28,6 +28,8 @@ import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
+  DEFAULT_SITES,
+  getSiteLabel,
   SITE_LABELS,
   type CatalogItem,
   type DeliveryMethod,
@@ -36,6 +38,7 @@ import {
   type ProductionScheduleItem,
   type ScheduleStatus,
   type SiteCode,
+  type SiteItem,
 } from "@/types/erp";
 
 const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
@@ -44,7 +47,7 @@ const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "�
 
 interface ScheduleProductLine {
   key: string;
-  factoryCode: "JS1" | "JSH";
+  factoryCode: SiteCode;
   category: LineCategoryFilter;
   sku: string;
   specSummary: string;
@@ -56,7 +59,7 @@ interface ScheduleProductLine {
   searching: boolean;
 }
 
-function createEmptyLine(defaultFactory: "JS1" | "JSH" = "JS1"): ScheduleProductLine {
+function createEmptyLine(defaultFactory: SiteCode = "JS1"): ScheduleProductLine {
   return {
     key: `sl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     factoryCode: defaultFactory,
@@ -242,6 +245,7 @@ interface SchedulesPanelProps {
   canSchedule?: boolean;
   canConfirmMo?: boolean;
   dispatchAssignments?: DispatchAssignmentItem[];
+  sites?: SiteItem[];
   onSelectSchedule: (item: ProductionScheduleItem) => void;
   isOnline: boolean;
   operatorName?: string;
@@ -258,17 +262,25 @@ export function SchedulesPanel({
   canSchedule = true,
   canConfirmMo = true,
   dispatchAssignments = [],
+  sites,
   onSelectSchedule,
   isOnline,
   operatorName = "靖聖 / 管理者(我)",
   refreshSignal,
   onChanged,
 }: SchedulesPanelProps) {
+  const activeFactories = useMemo(() => {
+    const list = (sites && sites.length > 0 ? sites : DEFAULT_SITES).filter(
+      (s) => s.is_active && s.site_type === "factory"
+    );
+    return list.length > 0 ? list : DEFAULT_SITES.filter((s) => s.site_type === "factory");
+  }, [sites]);
+  const factoryCodes = useMemo(() => activeFactories.map((f) => f.code), [activeFactories]);
   const [subTab, setSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
   const [weeklyViewMode, setWeeklyViewMode] = useState<"list" | "matrix">("list");
   const [matrixFocus, setMatrixFocus] = useState<{
     kind: "線架" | "線槽";
-    factory: "JS1" | "JSH" | "ALL";
+    factory: string;
     date: string;
     label: string;
   } | null>(null);
@@ -286,7 +298,7 @@ export function SchedulesPanel({
     setWeekOffset(offset);
     setSubTab("weekly");
   }, [focusDate]);
-  const [factoryFilter, setFactoryFilter] = useState<"" | "JS1" | "JSH">(
+  const [factoryFilter, setFactoryFilter] = useState<string>(
     defaultFactoryScope === "JS1" || defaultFactoryScope === "JSH" ? defaultFactoryScope : ""
   );
   const [lineFilter, setLineFilter] = useState<"全部產線" | "線槽" | "線架" | "燈槽" | "配件">(
@@ -839,19 +851,19 @@ export function SchedulesPanel({
           {/* 第 2 排：廠區 + 清單/矩陣（文字） + 顯示作廢(ICON)（滿寬對齊） */}
           {subTab !== "pending_mo" && (
             <div className="flex items-center gap-1.5 w-full">
-              <div className="flex-1 grid grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-                {(["", "JS1", "JSH"] as const).map((f) => (
+              <div className="flex-1 flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 overflow-x-auto">
+                {["", ...factoryCodes].map((f) => (
                   <button
                     key={f || "ALL"}
                     type="button"
                     onClick={() => setFactoryFilter(f)}
-                    className={`whitespace-nowrap rounded-md py-1 text-[11px] font-medium transition-colors ${
+                    className={`flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
                       factoryFilter === f
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--muted-foreground)]"
                     }`}
                   >
-                    {f || "全部"}
+                    {f ? getSiteLabel(f, activeFactories) : "全部"}
                   </button>
                 ))}
               </div>
@@ -1019,19 +1031,19 @@ export function SchedulesPanel({
             {/* 第 2 排（平板：廠區在最左 + 清單矩陣 + 作廢ICON在右） / 單排元素 3,4,7（PC） */}
             {subTab !== "pending_mo" && (
               <div className="flex items-center gap-1.5 xl:contents">
-                <div className="grid w-[104px] grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
-                  {(["", "JS1", "JSH"] as const).map((f) => (
+                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
+                  {["", ...factoryCodes].map((f) => (
                     <button
                       key={f || "ALL"}
                       type="button"
                       onClick={() => setFactoryFilter(f)}
-                      className={`whitespace-nowrap rounded-md py-1 text-[11px] font-medium transition-colors ${
+                      className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
                         factoryFilter === f
                           ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                           : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                       }`}
                     >
-                      {f || "全部"}
+                      {f ? getSiteLabel(f, activeFactories) : "全部"}
                     </button>
                   ))}
                 </div>
@@ -1128,12 +1140,7 @@ export function SchedulesPanel({
                 return lineKind === "線架" ? isRack : !isRack;
               });
 
-              const factories: Array<"JS1" | "JSH"> =
-                factoryFilter === "JS1"
-                  ? ["JS1"]
-                  : factoryFilter === "JSH"
-                  ? ["JSH"]
-                  : ["JS1", "JSH"];
+              const factories: string[] = factoryFilter ? [factoryFilter] : factoryCodes;
 
               const calcCell = (rows: ProductionScheduleItem[]) => {
                 let main = 0;
@@ -1438,16 +1445,17 @@ export function SchedulesPanel({
               const jshSummary = summarizeFourBuckets(jshRows);
 
               const factoriesToShow: Array<{
-                code: "JS1" | "JSH";
+                code: string;
                 rows: ProductionScheduleItem[];
                 summary: ReturnType<typeof summarizeFourBuckets>;
-              }> = [];
-              if (!factoryFilter || factoryFilter === "JS1") {
-                factoriesToShow.push({ code: "JS1", rows: js1Rows, summary: js1Summary });
-              }
-              if (!factoryFilter || factoryFilter === "JSH") {
-                factoriesToShow.push({ code: "JSH", rows: jshRows, summary: jshSummary });
-              }
+              }> = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
+                const fRows = dayRows.filter((r) => r.factory_code === code);
+                return {
+                  code,
+                  rows: fRows,
+                  summary: summarizeFourBuckets(fRows),
+                };
+              });
 
               return (
                 <div
@@ -2229,7 +2237,7 @@ export function SchedulesPanel({
                       </span>
                       {/* 每個品項獨立選擇生產廠區 JS1 / JSH（支援同張單直式 JS1 + 彎頭 JSH） */}
                       <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
-                        {(["JS1", "JSH"] as const).map((f) => (
+                        {factoryCodes.map((f) => (
                           <button
                             key={f}
                             type="button"
@@ -2240,7 +2248,7 @@ export function SchedulesPanel({
                                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                             }`}
                           >
-                            {f}
+                            {getSiteLabel(f, activeFactories)}
                           </button>
                         ))}
                       </div>

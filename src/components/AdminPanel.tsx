@@ -15,23 +15,36 @@ import {
   Building2,
   GripVertical,
   X,
+  Warehouse,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
-import type {
-  CatalogItem,
-  DepartmentItem,
-  DispatchAssignmentItem,
-  DispatchLineType,
-  StaffMemberItem,
-  SupplierItem,
+import {
+  DEFAULT_SITES,
+  SITE_THEME_CLASSES,
+  type CatalogItem,
+  type DepartmentItem,
+  type DispatchAssignmentItem,
+  type DispatchLineType,
+  type SiteColorTheme,
+  type SiteItem,
+  type SiteType,
+  type StaffMemberItem,
+  type SupplierItem,
 } from "@/types/erp";
 
-type AdminTab = "org" | "staff" | "suppliers" | "sku";
+type AdminTab = "org" | "staff" | "sites" | "suppliers" | "sku";
 
 const SUPPLIER_TYPES = ["配件廠", "折彎廠", "表面處理", "原物料廠", "沖孔廠", "其他"] as const;
-const DISPATCH_FACTORIES: Array<"JS1" | "JSH"> = ["JS1", "JSH"];
 const DISPATCH_LINES: DispatchLineType[] = ["線槽", "線架", "燈槽", "配件"];
+const SITE_COLOR_OPTIONS: Array<{ id: SiteColorTheme; label: string }> = [
+  { id: "blue", label: "藍灰" },
+  { id: "green", label: "草綠" },
+  { id: "stone", label: "石紋" },
+  { id: "amber", label: "暖褐" },
+  { id: "teal", label: "青綠" },
+  { id: "purple", label: "淡紫" },
+];
 
 const BASIC_DEFAULT_TABS = ["catalog", "calendar", "comms"];
 
@@ -93,9 +106,23 @@ export function AdminPanel({
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
+  const [sites, setSites] = useState<SiteItem[]>(DEFAULT_SITES);
+  const [siteStockCounts, setSiteStockCounts] = useState<Record<string, number>>({});
+  const [sitesMigrationRequired, setSitesMigrationRequired] = useState(false);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [migration007Required, setMigration007Required] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // 廠房新增／編輯彈窗與停用防呆提醒
+  const [siteModalOpen, setSiteModalOpen] = useState(false);
+  const [editingSite, setEditingSite] = useState<SiteItem | null>(null);
+  const [siteCodeInput, setSiteCodeInput] = useState("");
+  const [siteNameInput, setSiteNameInput] = useState("");
+  const [siteTypeInput, setSiteTypeInput] = useState<SiteType>("warehouse");
+  const [siteColorInput, setSiteColorInput] = useState<SiteColorTheme>("amber");
+  const [siteSaving, setSiteSaving] = useState(false);
+  const [siteError, setSiteError] = useState("");
+  const [siteAlertMsg, setSiteAlertMsg] = useState("");
 
   // 同事拖曳排序狀態（滑鼠＋手指觸控通用）
   const [draggingStaffId, setDraggingStaffId] = useState<string | null>(null);
@@ -161,9 +188,10 @@ export function AdminPanel({
   const loadOrg = useCallback(async () => {
     setLoading(true);
     try {
-      const [orgRes, supRes] = await Promise.all([
+      const [orgRes, supRes, siteRes] = await Promise.all([
         fetch("/api/admin/org", { cache: "no-store" }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
+        fetch("/api/admin/sites", { cache: "no-store" }),
       ]);
       const json = (await orgRes.json()) as {
         departments?: DepartmentItem[];
@@ -182,10 +210,106 @@ export function AdminPanel({
         const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
         setSuppliers(supJson.suppliers ?? []);
       }
+      if (siteRes.ok) {
+        const siteJson = (await siteRes.json()) as {
+          sites?: SiteItem[];
+          stockCounts?: Record<string, number>;
+          migrationRequired?: boolean;
+        };
+        setSites(siteJson.sites && siteJson.sites.length > 0 ? siteJson.sites : DEFAULT_SITES);
+        setSiteStockCounts(siteJson.stockCounts ?? {});
+        setSitesMigrationRequired(Boolean(siteJson.migrationRequired));
+      }
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const openSiteModal = (s?: SiteItem) => {
+    setEditingSite(s ?? null);
+    setSiteCodeInput(s?.code || "");
+    setSiteNameInput(s?.name || "");
+    setSiteTypeInput(s?.site_type || "warehouse");
+    setSiteColorInput(s?.color_theme || "amber");
+    setSiteError("");
+    setSiteModalOpen(true);
+  };
+
+  const handleSaveSite = async () => {
+    setSiteError("");
+    if (!siteCodeInput.trim()) {
+      setSiteError("請填寫廠房代號（例：JS2、W4）");
+      return;
+    }
+    if (!siteNameInput.trim()) {
+      setSiteError("請填寫顯示名稱");
+      return;
+    }
+    setSiteSaving(true);
+    try {
+      const res = await fetch("/api/admin/sites", {
+        method: editingSite ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: siteCodeInput.trim().toUpperCase(),
+          name: siteNameInput.trim(),
+          site_type: siteTypeInput,
+          color_theme: siteColorInput,
+          ...(editingSite ? {} : { sort_order: (sites.length + 1) * 10 }),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setSiteError(json.error || "儲存失敗");
+        return;
+      }
+      setSiteModalOpen(false);
+      onOrgChanged();
+      void loadOrg();
+    } catch {
+      setSiteError("連線失敗");
+    } finally {
+      setSiteSaving(false);
+    }
+  };
+
+  const handleToggleSiteActive = async (s: SiteItem) => {
+    const res = await fetch("/api/admin/sites", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: s.code, is_active: !s.is_active }),
+    });
+    const json = (await res.json()) as { ok?: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      setSiteAlertMsg(json.error || "無法變更廠房狀態");
+      return;
+    }
+    onOrgChanged();
+    void loadOrg();
+  };
+
+  const handleMoveSite = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= sites.length) return;
+    const a = sites[index];
+    const b = sites[targetIdx];
+    const nextOrderA = b.sort_order === a.sort_order ? targetIdx * 10 + 10 : b.sort_order;
+    const nextOrderB = b.sort_order === a.sort_order ? index * 10 + 10 : a.sort_order;
+    await Promise.all([
+      fetch("/api/admin/sites", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: a.code, sort_order: nextOrderA }),
+      }),
+      fetch("/api/admin/sites", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: b.code, sort_order: nextOrderB }),
+      }),
+    ]);
+    onOrgChanged();
+    void loadOrg();
+  };
 
   const openSupplierModal = (sup?: SupplierItem) => {
     setEditingSup(sup ?? null);
@@ -445,7 +569,7 @@ export function AdminPanel({
     }
   };
 
-  const getDispatchAssignees = (factory: "JS1" | "JSH", line: DispatchLineType): string[] => {
+  const getDispatchAssignees = (factory: string, line: DispatchLineType): string[] => {
     return (
       dispatchAssignments.find((d) => d.factory_code === factory && d.line_type === line)
         ?.staff_names ?? []
@@ -453,7 +577,7 @@ export function AdminPanel({
   };
 
   const updateDispatchAssignees = async (
-    factory: "JS1" | "JSH",
+    factory: string,
     line: DispatchLineType,
     nextNames: string[]
   ) => {
@@ -609,6 +733,19 @@ export function AdminPanel({
         </div>
       )}
 
+      {sitesMigrationRequired && subTab === "sites" && (
+        <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/70 px-3.5 py-2.5 text-xs text-[var(--foreground)]">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
+          <span>
+            請至 Supabase SQL Editor 執行{" "}
+            <code className="rounded bg-[var(--secondary)] px-1 font-mono text-[11px]">
+              008_dynamic_sites.sql
+            </code>{" "}
+            後，即可自由新增租賃廠房／倉庫並解除舊廠區限制。
+          </span>
+        </div>
+      )}
+
       {/* 頂部書籤列（手機單排橫向滑動不折行） */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2">
         <div className="inline-flex flex-nowrap overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 scrollbar-thin">
@@ -622,6 +759,17 @@ export function AdminPanel({
             }`}
           >
             同事與權限 ({staff.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("sites")}
+            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+              subTab === "sites"
+                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            廠房管理 ({sites.filter((s) => s.is_active).length})
           </button>
           <button
             type="button"
@@ -677,6 +825,16 @@ export function AdminPanel({
             >
               <Plus className="h-3.5 w-3.5" />
               新增同事
+            </button>
+          )}
+          {subTab === "sites" && (
+            <button
+              type="button"
+              onClick={() => openSiteModal()}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增廠房
             </button>
           )}
           {subTab === "suppliers" && (
@@ -812,85 +970,88 @@ export function AdminPanel({
               </span>
             </div>
             <div className="divide-y divide-[var(--border)] p-3 space-y-2.5 text-xs">
-              {DISPATCH_FACTORIES.map((factory) => (
-                <div key={factory} className="pt-2.5 first:pt-0 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
-                        factory === "JS1"
-                          ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                          : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                      }`}
-                    >
-                      {factory} 廠
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                    {DISPATCH_LINES.map((line) => {
-                      const assigned = getDispatchAssignees(factory, line);
-                      const candidates = staff.filter(
-                        (s) => s.is_active && !assigned.includes(s.display_name)
-                      );
-                      return (
-                        <div
-                          key={`${factory}-${line}`}
-                          className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 space-y-1.5"
+              {sites
+                .filter((s) => s.is_active && s.site_type === "factory")
+                .map((factorySite) => {
+                  const factory = factorySite.code;
+                  return (
+                    <div key={factory} className="pt-2.5 first:pt-0 space-y-1.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                            SITE_THEME_CLASSES[factorySite.color_theme] || SITE_THEME_CLASSES.stone
+                          }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-[var(--foreground)]">{line}</span>
-                            <select
-                              value=""
-                              onChange={(e) => {
-                                const name = e.target.value;
-                                if (!name) return;
-                                void updateDispatchAssignees(factory, line, [...assigned, name]);
-                              }}
-                              className="max-w-[110px] rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
+                          {factorySite.name}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                        {DISPATCH_LINES.map((line) => {
+                          const assigned = getDispatchAssignees(factory, line);
+                          const candidates = staff.filter(
+                            (s) => s.is_active && !assigned.includes(s.display_name)
+                          );
+                          return (
+                            <div
+                              key={`${factory}-${line}`}
+                              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2 space-y-1.5"
                             >
-                              <option value="">+ 指派</option>
-                              {candidates.map((c) => (
-                                <option key={c.id} value={c.display_name}>
-                                  {c.display_name}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="flex flex-wrap gap-1 min-h-[22px]">
-                            {assigned.length === 0 ? (
-                              <span className="text-[10px] text-[var(--muted-foreground)]">
-                                不限（具接單權限皆可）
-                              </span>
-                            ) : (
-                              assigned.map((name) => (
-                                <span
-                                  key={name}
-                                  className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold text-[var(--foreground)]">{line}</span>
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    const name = e.target.value;
+                                    if (!name) return;
+                                    void updateDispatchAssignees(factory, line, [...assigned, name]);
+                                  }}
+                                  className="max-w-[110px] rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
                                 >
-                                  <span>{name}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      void updateDispatchAssignees(
-                                        factory,
-                                        line,
-                                        assigned.filter((x) => x !== name)
-                                      )
-                                    }
-                                    aria-label={`移除 ${name}`}
-                                    className="hover:text-[var(--error)]"
-                                  >
-                                    <X className="h-2.5 w-2.5" />
-                                  </button>
-                                </span>
-                              ))
-                            )}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+                                  <option value="">+ 指派</option>
+                                  {candidates.map((c) => (
+                                    <option key={c.id} value={c.display_name}>
+                                      {c.display_name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="flex flex-wrap gap-1 min-h-[22px]">
+                                {assigned.length === 0 ? (
+                                  <span className="text-[10px] text-[var(--muted-foreground)]">
+                                    不限（具接單權限皆可）
+                                  </span>
+                                ) : (
+                                  assigned.map((name) => (
+                                    <span
+                                      key={name}
+                                      className="inline-flex items-center gap-1 rounded-full border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+                                    >
+                                      <span>{name}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void updateDispatchAssignees(
+                                            factory,
+                                            line,
+                                            assigned.filter((x) => x !== name)
+                                          )
+                                        }
+                                        aria-label={`移除 ${name}`}
+                                        className="hover:text-[var(--error)]"
+                                      >
+                                        <X className="h-2.5 w-2.5" />
+                                      </button>
+                                    </span>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
             </div>
           </div>
 
@@ -1837,6 +1998,288 @@ export function AdminPanel({
           )}
         </div>
       </SafeFormModal>
+
+      {/* 分頁：廠房管理（區分生產廠區／純倉庫＋退租停用防呆） */}
+      {subTab === "sites" && (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+          {loading ? (
+            <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              載入中...
+            </div>
+          ) : (
+            <>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[74px]" />
+                    <col className="w-[100px]" />
+                    <col className="w-[140px]" />
+                    <col className="w-[120px]" />
+                    <col className="w-[110px]" />
+                    <col />
+                    <col className="w-[130px]" />
+                  </colgroup>
+                  <thead>
+                    <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                      <th className="px-2 py-2 text-center font-semibold">順序</th>
+                      <th className="px-3 py-2 font-semibold">代號</th>
+                      <th className="px-3 py-2 font-semibold">顯示名稱</th>
+                      <th className="px-3 py-2 font-semibold">場地類型</th>
+                      <th className="px-3 py-2 text-right font-semibold">在庫料號數</th>
+                      <th className="px-3 py-2 font-semibold">連動範圍</th>
+                      <th className="px-2 py-2 text-center font-semibold">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {sites.map((s, idx) => (
+                      <tr key={s.code} className={s.is_active ? "" : "opacity-55"}>
+                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void handleMoveSite(idx, -1)}
+                            title="上移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === sites.length - 1}
+                            onClick={() => void handleMoveSite(idx, 1)}
+                            title="下移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span
+                            className={`inline-block rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                              SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
+                            }`}
+                          >
+                            {s.code}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
+                          {s.name}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="rounded bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium">
+                            {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono font-semibold">
+                          {siteStockCounts[s.code] ?? 0}
+                        </td>
+                        <td className="px-3 py-2.5 text-[11px] text-[var(--muted-foreground)] truncate">
+                          {s.site_type === "factory"
+                            ? "庫存、調撥、預扣取貨、生產排程、接單指派"
+                            : "庫存、調撥、預扣取貨"}
+                        </td>
+                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openSiteModal(s)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                          >
+                            編輯
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleSiteActive(s)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          >
+                            {s.is_active ? "停用" : "啟用"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="md:hidden divide-y divide-[var(--border)]">
+                {sites.map((s, idx) => (
+                  <div key={s.code} className={`p-3 space-y-1.5 text-xs ${s.is_active ? "" : "opacity-55"}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
+                            SITE_THEME_CLASSES[s.color_theme] || SITE_THEME_CLASSES.stone
+                          }`}
+                        >
+                          {s.code}
+                        </span>
+                        <span className="font-bold text-[var(--foreground)] truncate">{s.name}</span>
+                        <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
+                          {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => void handleMoveSite(idx, -1)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === sites.length - 1}
+                          onClick={() => void handleMoveSite(idx, 1)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] p-1 disabled:opacity-25"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openSiteModal(s)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                        >
+                          編輯
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSiteActive(s)}
+                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                        >
+                          {s.is_active ? "停用" : "啟用"}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                      <span>{s.site_type === "factory" ? "庫存・排程・指派" : "庫存・調撥・預扣"}</span>
+                      <span className="font-mono">在庫 {siteStockCounts[s.code] ?? 0}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 新增 / 編輯廠房彈窗 */}
+      <SafeFormModal
+        open={siteModalOpen}
+        title={editingSite ? `編輯廠房 · ${editingSite.code}` : "新增租賃廠房 / 倉庫"}
+        isDirty={Boolean(siteCodeInput.trim() || siteNameInput.trim())}
+        onClose={() => setSiteModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setSiteModalOpen(false)}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={siteSaving || !siteCodeInput.trim() || !siteNameInput.trim()}
+              onClick={() => void handleSaveSite()}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {siteSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+              儲存
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">廠房代號（英數 2~12 碼）</label>
+              <input
+                type="text"
+                disabled={Boolean(editingSite)}
+                value={siteCodeInput}
+                onChange={(e) => setSiteCodeInput(e.target.value.toUpperCase())}
+                placeholder="例：JS2、W4"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs disabled:opacity-60"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">顯示名稱</label>
+              <input
+                type="text"
+                value={siteNameInput}
+                onChange={(e) => setSiteNameInput(e.target.value)}
+                placeholder="例：JS2 二廠、中和倉庫"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block font-semibold">場地類型</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSiteTypeInput("factory")}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  siteTypeInput === "factory"
+                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                }`}
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                生產廠區（含排程）
+              </button>
+              <button
+                type="button"
+                onClick={() => setSiteTypeInput("warehouse")}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  siteTypeInput === "warehouse"
+                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                }`}
+              >
+                <Warehouse className="h-3.5 w-3.5" />
+                純倉庫（僅庫存/預扣）
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block font-semibold">識別色系</label>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              {SITE_COLOR_OPTIONS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setSiteColorInput(c.id)}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-all ${
+                    SITE_THEME_CLASSES[c.id]
+                  } ${siteColorInput === c.id ? "ring-2 ring-[var(--primary)]" : "opacity-75"}`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {siteError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {siteError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      <NoticeDialog
+        open={Boolean(siteAlertMsg)}
+        mode="alert"
+        title="貼心提醒"
+        message={siteAlertMsg}
+        confirmText="知道了"
+        onConfirm={() => setSiteAlertMsg("")}
+        onCancel={() => setSiteAlertMsg("")}
+      />
 
       <NoticeDialog
         open={Boolean(deleteTarget)}

@@ -224,7 +224,7 @@ export async function PATCH(req: NextRequest) {
       target?: "department" | "job_title" | "staff" | "staff_reorder" | "dispatch_assignment";
       id?: string;
       orderedIds?: string[];
-      factory_code?: "JS1" | "JSH";
+      factory_code?: string;
       line_type?: "線槽" | "線架" | "燈槽" | "配件";
       staff_names?: string[];
       name?: string;
