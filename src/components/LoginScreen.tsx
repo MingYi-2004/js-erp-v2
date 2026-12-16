@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { LogIn, Loader2, Building2, Users, KeyRound, User } from "lucide-react";
+import { LogIn, Loader2, KeyRound, User } from "lucide-react";
 import type { SessionPayload } from "@/lib/auth";
 
 interface LoginScreenProps {
@@ -9,7 +9,6 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
-  const [kind, setKind] = useState<"staff" | "supplier">("staff");
   const [accountName, setAccountName] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -19,7 +18,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accountName.trim()) {
-      setErrorMsg(kind === "supplier" ? "請輸入協力廠名稱" : "請輸入姓名");
+      setErrorMsg("請輸入姓名或帳號");
       return;
     }
     setErrorMsg("");
@@ -29,7 +28,6 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          kind,
           name: accountName.trim(),
           password,
           remember,
@@ -61,49 +59,9 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4 text-xs">
-          {/* 身份切換：內部同仁 / 協力廠 */}
-          <div className="grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => {
-                setKind("staff");
-                setAccountName("");
-                setPassword("");
-                setErrorMsg("");
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-bold transition-colors ${
-                kind === "staff"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              內部同仁
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setKind("supplier");
-                setAccountName("");
-                setPassword("");
-                setErrorMsg("");
-              }}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-bold transition-colors ${
-                kind === "supplier"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <Building2 className="h-3.5 w-3.5" />
-              協力廠登入
-            </button>
-          </div>
-
-          {/* 手動輸入帳號 */}
+          {/* 單一帳號輸入：系統自動依權限名單判別對應視角 */}
           <div>
-            <label className="mb-1.5 block font-semibold">
-              {kind === "staff" ? "姓名" : "協力廠名稱"}
-            </label>
+            <label className="mb-1.5 block font-semibold">姓名 / 帳號</label>
             <div className="relative">
               <User className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
               <input
@@ -115,13 +73,13 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
                   setAccountName(e.target.value);
                   setErrorMsg("");
                 }}
-                placeholder={kind === "staff" ? "輸入姓名" : "輸入協力廠名稱"}
+                placeholder="輸入姓名或帳號"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2.5 pl-9 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
               />
             </div>
           </div>
 
-          {/* 手動輸入密碼 */}
+          {/* 密碼輸入 */}
           <div>
             <label className="mb-1.5 block font-semibold">密碼</label>
             <div className="relative">
@@ -134,7 +92,7 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
                   setPassword(e.target.value);
                   setErrorMsg("");
                 }}
-                placeholder="輸入密碼（未設密碼可留空）"
+                placeholder="輸入密碼(未設密碼直接登入即可)"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2.5 pl-9 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
               />
             </div>

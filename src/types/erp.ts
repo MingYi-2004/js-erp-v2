@@ -246,6 +246,7 @@ export interface SupplierItem {
   phone?: string;
   note?: string;
   is_active: boolean;
+  has_password?: boolean;
 }
 
 export interface PurchaseOrderItem {
@@ -316,6 +317,7 @@ export interface StaffMemberItem {
   can_stock_tx?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
+  has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
 }

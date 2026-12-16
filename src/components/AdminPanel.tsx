@@ -140,10 +140,17 @@ export function AdminPanel({
   const [supContact, setSupContact] = useState("");
   const [supPhone, setSupPhone] = useState("");
   const [supNote, setSupNote] = useState("");
-  const [supNewPassword, setSupNewPassword] = useState("");
-  const [supClearPassword, setSupClearPassword] = useState(false);
   const [supSaving, setSupSaving] = useState(false);
   const [supError, setSupError] = useState("");
+
+  // 重設密碼確認（方案 A：管理端一律只顯示 **** 避嫌，重設即清除密碼回免密碼登入）
+  const [resetPwdTarget, setResetPwdTarget] = useState<{
+    kind: "staff" | "supplier";
+    id: string;
+    name: string;
+  } | null>(null);
+  const [resetPwdBusy, setResetPwdBusy] = useState(false);
+  const [resetPwdNotice, setResetPwdNotice] = useState("");
 
   // 單位 / 職位 共用新增編輯彈窗
   const [dictModalOpen, setDictModalOpen] = useState(false);
@@ -168,8 +175,6 @@ export function AdminPanel({
   const [stDeptId, setStDeptId] = useState<string>("");
   const [stPerms, setStPerms] = useState<Record<string, boolean>>({});
   const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(BASIC_DEFAULT_TABS);
-  const [stNewPassword, setStNewPassword] = useState("");
-  const [stClearPassword, setStClearPassword] = useState(false);
   const [stSaving, setStSaving] = useState(false);
   const [stError, setStError] = useState("");
 
@@ -319,10 +324,44 @@ export function AdminPanel({
     setSupContact(sup?.contact_name || "");
     setSupPhone(sup?.phone || "");
     setSupNote(sup?.note || "");
-    setSupNewPassword("");
-    setSupClearPassword(false);
     setSupError("");
     setSupModalOpen(true);
+  };
+
+  const handleConfirmResetPassword = async () => {
+    if (!resetPwdTarget) return;
+    setResetPwdBusy(true);
+    try {
+      const res = await fetch("/api/auth/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "admin_reset",
+          target_kind: resetPwdTarget.kind,
+          target_id: resetPwdTarget.id,
+          clear_password: true,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setResetPwdNotice(json.error || "重設密碼失敗");
+        return;
+      }
+      if (resetPwdTarget.kind === "staff" && editingStaff?.id === resetPwdTarget.id) {
+        setEditingStaff({ ...editingStaff, has_password: false });
+      }
+      if (resetPwdTarget.kind === "supplier" && editingSup?.id === resetPwdTarget.id) {
+        setEditingSup({ ...editingSup, has_password: false });
+      }
+      setResetPwdNotice(`已重設「${resetPwdTarget.name}」的密碼，該帳號現在可直接免密碼登入並自行設定新密碼。`);
+      onOrgChanged();
+      void loadOrg();
+    } catch {
+      setResetPwdNotice("連線失敗，請稍後重試");
+    } finally {
+      setResetPwdBusy(false);
+      setResetPwdTarget(null);
+    }
   };
 
   const handleSaveSupplier = async () => {
@@ -359,20 +398,6 @@ export function AdminPanel({
       if (!res.ok || !json.ok) {
         setSupError(json.error || "儲存失敗");
         return;
-      }
-      const targetSupId = editingSup?.id || json.supplier?.id;
-      if (isAdmin && targetSupId && (supNewPassword.trim() || supClearPassword)) {
-        await fetch("/api/auth/password", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: "admin_reset",
-            target_kind: "supplier",
-            target_id: targetSupId,
-            new_password: supNewPassword.trim(),
-            clear_password: supClearPassword,
-          }),
-        });
       }
       setSupModalOpen(false);
       onOrgChanged();
@@ -514,8 +539,6 @@ export function AdminPanel({
           : [...ALL_STANDARD_TABS]
         : [...BASIC_DEFAULT_TABS]
     );
-    setStNewPassword("");
-    setStClearPassword(false);
     setStError("");
     setStaffModalOpen(true);
   };
@@ -545,20 +568,6 @@ export function AdminPanel({
       if (!res.ok || !json.ok) {
         setStError(json.error || "儲存失敗");
         return;
-      }
-      const targetId = editingStaff?.id || json.member?.id;
-      if (targetId && (stNewPassword.trim() || stClearPassword)) {
-        await fetch("/api/auth/password", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: "admin_reset",
-            target_kind: "staff",
-            target_id: targetId,
-            new_password: stNewPassword.trim(),
-            clear_password: stClearPassword,
-          }),
-        });
       }
       setStaffModalOpen(false);
       onOrgChanged();
@@ -1938,31 +1947,42 @@ export function AdminPanel({
             </>
           )}
 
-          <div className="space-y-2 border-t border-[var(--border)] pt-2.5">
-            <div className="flex items-center justify-between">
+          <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-semibold">登入密碼</span>
               {editingStaff && (
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stClearPassword}
-                    onChange={(e) => {
-                      setStClearPassword(e.target.checked);
-                      if (e.target.checked) setStNewPassword("");
-                    }}
-                  />
-                  <span>清空密碼</span>
-                </label>
+                <button
+                  type="button"
+                  disabled={resetPwdBusy}
+                  onClick={() =>
+                    setResetPwdTarget({
+                      kind: "staff",
+                      id: editingStaff.id,
+                      name: editingStaff.display_name,
+                    })
+                  }
+                  className="whitespace-nowrap rounded-md border border-[var(--error)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                >
+                  重設密碼
+                </button>
               )}
             </div>
-            <input
-              type="password"
-              disabled={stClearPassword}
-              value={stNewPassword}
-              onChange={(e) => setStNewPassword(e.target.value)}
-              placeholder={editingStaff ? "輸入新密碼（留空不變）" : "設定密碼（留空可空白登入）"}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs disabled:opacity-40"
-            />
+            {editingStaff ? (
+              <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs">
+                <span className="font-mono tracking-widest text-[var(--foreground)]">
+                  {editingStaff.has_password ? "****" : "未設定"}
+                </span>
+                <span className="text-[10px] text-[var(--muted-foreground)]">
+                  {editingStaff.has_password
+                    ? "已加密保護・重設將恢復免密碼登入"
+                    : "目前免密碼登入・同事登入後可自行設定"}
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
+                新建帳號預設免密碼，同事登入後可自行設定個人密碼
+              </div>
+            )}
           </div>
 
           {stError && (
@@ -2233,30 +2253,41 @@ export function AdminPanel({
 
           {isAdmin && (
             <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">協力廠登入密碼（選填）</span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold">登入密碼</span>
                 {editingSup && (
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--muted-foreground)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={supClearPassword}
-                      onChange={(e) => {
-                        setSupClearPassword(e.target.checked);
-                        if (e.target.checked) setSupNewPassword("");
-                      }}
-                    />
-                    <span>清空密碼</span>
-                  </label>
+                  <button
+                    type="button"
+                    disabled={resetPwdBusy}
+                    onClick={() =>
+                      setResetPwdTarget({
+                        kind: "supplier",
+                        id: editingSup.id,
+                        name: editingSup.name,
+                      })
+                    }
+                    className="whitespace-nowrap rounded-md border border-[var(--error)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                  >
+                    重設密碼
+                  </button>
                 )}
               </div>
-              <input
-                type="password"
-                disabled={supClearPassword}
-                value={supNewPassword}
-                onChange={(e) => setSupNewPassword(e.target.value)}
-                placeholder="設定或重設協力廠登入密碼"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs disabled:opacity-40"
-              />
+              {editingSup ? (
+                <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs">
+                  <span className="font-mono tracking-widest text-[var(--foreground)]">
+                    {editingSup.has_password ? "****" : "未設定"}
+                  </span>
+                  <span className="text-[10px] text-[var(--muted-foreground)]">
+                    {editingSup.has_password
+                      ? "已加密保護・重設將恢復免密碼登入"
+                      : "目前免密碼登入・登入後可自行設定"}
+                  </span>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
+                  新建帳號預設免密碼，對方登入後可自行設定密碼
+                </div>
+              )}
             </div>
           )}
 
@@ -2375,6 +2406,28 @@ export function AdminPanel({
           )}
         </div>
       </SafeFormModal>
+
+      <NoticeDialog
+        open={Boolean(resetPwdTarget)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定要重設「${resetPwdTarget?.name || ""}」的登入密碼嗎？重設後會清除原密碼並恢復免密碼登入，對方登入後可自行設定新密碼。`}
+        confirmText={resetPwdBusy ? "重設中..." : "確定重設"}
+        cancelText="取消"
+        danger
+        onConfirm={() => void handleConfirmResetPassword()}
+        onCancel={() => setResetPwdTarget(null)}
+      />
+
+      <NoticeDialog
+        open={Boolean(resetPwdNotice)}
+        mode="alert"
+        title="貼心提醒"
+        message={resetPwdNotice}
+        confirmText="知道了"
+        onConfirm={() => setResetPwdNotice("")}
+        onCancel={() => setResetPwdNotice("")}
+      />
 
       <NoticeDialog
         open={Boolean(siteAlertMsg)}

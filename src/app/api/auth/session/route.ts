@@ -130,64 +130,35 @@ export async function POST(req: NextRequest) {
       remember?: boolean;
     };
 
-    const kind = body.kind === "supplier" ? "supplier" : "staff";
     const name = (body.name || "").trim();
     const password = String(body.password ?? "");
     const remember = body.remember !== false;
 
     if (!name) {
-      return NextResponse.json(
-        { error: kind === "supplier" ? "請輸入協力廠名稱" : "請輸入姓名" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "請輸入姓名或帳號" }, { status: 400 });
     }
 
     const supabase = getSupabaseServerClient();
     const exp = Date.now() + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
-    let payload: SessionPayload;
+    let payload: SessionPayload | null = null;
 
-    if (kind === "supplier") {
-      const { data: sup, error } = await supabase
-        .from("suppliers")
-        .select("*")
-        .eq("name", name)
-        .eq("is_active", true)
-        .maybeSingle();
-
-      if (error || !sup || !verifyPassword(password, sup.password_hash)) {
-        return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
-      }
-
-      payload = {
-        kind: "supplier",
-        id: sup.id,
-        display_name: sup.name,
-        supplier_name: sup.name,
-        is_admin: false,
-        can_schedule: false,
-        can_confirm_mo: false,
-        can_order_supplier: false,
-        can_approve_audit: false,
-        can_reverse_tx: false,
-        can_void_docs: false,
-        can_manage_catalog: false,
-        can_stock_tx: false,
-        can_reserve: false,
-        can_ship_kiosk: false,
-        exp,
-      };
-    } else {
-      const { data: member, error } = await supabase
+    // 單一入口自動判別：優先比對內部同仁，未命中再比對協力廠名單（不對外區分入口）
+    const [{ data: member }, { data: sup }] = await Promise.all([
+      supabase
         .from("staff_members")
         .select("*")
         .eq("display_name", name)
         .eq("is_active", true)
-        .maybeSingle();
+        .maybeSingle(),
+      supabase
+        .from("suppliers")
+        .select("*")
+        .eq("name", name)
+        .eq("is_active", true)
+        .maybeSingle(),
+    ]);
 
-      if (error || !member || !verifyPassword(password, member.password_hash)) {
-        return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
-      }
-
+    if (member && verifyPassword(password, member.password_hash)) {
       let deptName = "未分配";
       if (member.department_id) {
         const { data: dept } = await supabase
@@ -228,6 +199,29 @@ export async function POST(req: NextRequest) {
           : null,
         exp,
       };
+    } else if (sup && verifyPassword(password, sup.password_hash)) {
+      payload = {
+        kind: "supplier",
+        id: sup.id,
+        display_name: sup.name,
+        supplier_name: sup.name,
+        is_admin: false,
+        can_schedule: false,
+        can_confirm_mo: false,
+        can_order_supplier: false,
+        can_approve_audit: false,
+        can_reverse_tx: false,
+        can_void_docs: false,
+        can_manage_catalog: false,
+        can_stock_tx: false,
+        can_reserve: false,
+        can_ship_kiosk: false,
+        exp,
+      };
+    }
+
+    if (!payload) {
+      return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
     }
 
     const token = signSessionToken(payload);

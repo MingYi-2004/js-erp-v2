@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
     let query = supabase
       .from("suppliers")
-      .select("id, name, supplier_type, contact_name, phone, note, is_active")
+      .select("id, name, supplier_type, contact_name, phone, note, is_active, password_hash")
       .order("name", { ascending: true });
 
     if (!includeInactive) {
@@ -21,9 +21,28 @@ export async function GET(req: NextRequest) {
 
     const { data, error } = await query;
     if (error) {
+      // 若尚未建立 password_hash 欄位則降級查詢
+      if (error.message.includes("password_hash")) {
+        let fb = supabase
+          .from("suppliers")
+          .select("id, name, supplier_type, contact_name, phone, note, is_active")
+          .order("name", { ascending: true });
+        if (!includeInactive) fb = fb.eq("is_active", true);
+        const fbRes = await fb;
+        if (fbRes.error) {
+          return NextResponse.json({ error: fbRes.error.message, suppliers: [] }, { status: 500 });
+        }
+        return NextResponse.json({
+          suppliers: (fbRes.data ?? []).map((row) => ({ ...row, has_password: false })),
+        });
+      }
       return NextResponse.json({ error: error.message, suppliers: [] }, { status: 500 });
     }
-    return NextResponse.json({ suppliers: data ?? [] });
+    const safeSuppliers = (data ?? []).map(({ password_hash, ...rest }) => ({
+      ...rest,
+      has_password: Boolean(password_hash),
+    }));
+    return NextResponse.json({ suppliers: safeSuppliers });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "讀取失敗", suppliers: [] },

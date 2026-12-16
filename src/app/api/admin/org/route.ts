@@ -81,15 +81,19 @@ export async function GET() {
     }
 
     const staff = (staffRes.data ?? [])
-      .map((s, idx) => ({
-        ...s,
-        sort_order: typeof s.sort_order === "number" ? s.sort_order : (idx + 1) * 10,
-        can_stock_tx: Boolean(s.can_stock_tx),
-        can_reserve: Boolean(s.can_reserve),
-        can_ship_kiosk: Boolean(s.can_ship_kiosk),
-        job_title: s.job_title || "行政",
-        department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
-      }))
+      .map((s, idx) => {
+        const { password_hash, ...safeStaff } = s;
+        return {
+          ...safeStaff,
+          has_password: Boolean(password_hash),
+          sort_order: typeof s.sort_order === "number" ? s.sort_order : (idx + 1) * 10,
+          can_stock_tx: Boolean(s.can_stock_tx),
+          can_reserve: Boolean(s.can_reserve),
+          can_ship_kiosk: Boolean(s.can_ship_kiosk),
+          job_title: s.job_title || "行政",
+          department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
+        };
+      })
       .sort((a, b) => {
         if (a.is_active !== b.is_active) return a.is_active ? -1 : 1;
         if (a.sort_order !== b.sort_order) return a.sort_order - b.sort_order;
