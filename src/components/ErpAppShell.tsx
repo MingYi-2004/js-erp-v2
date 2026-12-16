@@ -1045,8 +1045,21 @@ export function ErpAppShell() {
   const handleStockChanged = (sku?: string) => {
     setInventoryRefreshSignal((n) => n + 1);
     setReservationRefreshSignal((n) => n + 1);
+    setSupplierRefreshSignal((n) => n + 1);
+    setCalendarRefreshSignal((n) => n + 1);
     if (sku && sku === focusedSku) {
       void loadSkuLiveDetails(sku);
+    }
+    // 若正開啟協力廠訂單詳情，入庫後立即同步更新該筆狀態（例如轉為「交貨完成」與實際交貨日）
+    if (selectedPo) {
+      const targetId = selectedPo.id;
+      fetch("/api/purchase-orders?pendingOnly=false&includeVoided=true", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((j: { items?: PurchaseOrderItem[] }) => {
+          const fresh = (j.items ?? []).find((x) => x.id === targetId);
+          if (fresh) setSelectedPo(fresh);
+        })
+        .catch(() => {});
     }
   };
 
@@ -2304,125 +2317,186 @@ export function ErpAppShell() {
     );
   };
 
-  const renderPoInfoPanel = (po: PurchaseOrderItem) => (
-    <div className="space-y-3.5 text-xs">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className={`font-mono text-sm font-bold text-[var(--foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
-              {po.po_no}
-            </p>
-            <p className={`mt-0.5 text-xs font-semibold text-[var(--foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
-              {po.spec_summary || po.sku}
-            </p>
-            <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
-              {po.sku}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedPo(null);
-              setMobileSheetOpen(false);
-            }}
-            aria-label="取消選取"
-            className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
-          <div>
-            <dt className="text-[var(--muted-foreground)]">協力廠</dt>
-            <dd className="font-bold text-[var(--foreground)]">{po.supplier_name}</dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">預計交期</dt>
-            <dd className="font-mono font-semibold text-[var(--foreground)]">{po.due_date}</dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">已收 / 訂購</dt>
-            <dd className="font-mono font-bold text-[var(--foreground)]">
-              {po.received_qty} / {po.ordered_qty} {po.unit || "支"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">下訂類型</dt>
-            <dd className={`font-bold ${po.order_type === "急件下訂" ? "text-[var(--error)]" : "text-[var(--foreground)]"}`}>
-              {po.order_type}
-            </dd>
-          </div>
-          <div className="col-span-2">
-            <dt className="text-[var(--muted-foreground)]">給協力廠備註</dt>
-            <dd className="text-[var(--foreground)]">{po.supplier_note || "-"}</dd>
-          </div>
-          <div className="col-span-2">
-            <dt className="text-[var(--muted-foreground)]">內部備註</dt>
-            <dd className="text-[var(--foreground)]">{po.internal_note || "-"}</dd>
-          </div>
-        </dl>
-      </div>
-
-      {po.is_voided ? (
-        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
-          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
-            <Ban className="h-3.5 w-3.5" />
-            此單已作廢
-          </div>
-          <div className="text-[var(--foreground)]">作廢人：{po.voided_by || "-"}</div>
-          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
-            作廢時間：{formatDateTimeShort(po.voided_at)}
-          </div>
-          <div className="text-[var(--foreground)]">原因：{po.void_reason || "-"}</div>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {!po.is_confirmed && !po.is_closed && (
-            <button
-              type="button"
-              onClick={() => void handlePoAction(po, "confirm")}
-              className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)]"
-            >
-              標記協力廠已接單
-            </button>
-          )}
-          {!po.is_closed && canStockTx && (
+  const renderPoInfoPanel = (po: PurchaseOrderItem) => {
+    const isDelivered = po.is_closed && !po.is_voided;
+    const deliveredDateText = isDelivered
+      ? formatDateYmd(po.last_received_info?.received_at || po.due_date)
+      : "-";
+    const orderTypeLabel = po.order_type === "急件下訂" ? "急件下訂" : "一般庫存";
+    return (
+      <div className="space-y-3.5 text-xs">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className={`flex items-center gap-1.5 ${po.is_voided ? "doc-voided" : ""}`}>
+                <span className="text-[11px] text-[var(--muted-foreground)]">訂單編號</span>
+                <span className="font-mono text-sm font-bold text-[var(--foreground)]">
+                  {po.po_no}
+                </span>
+              </div>
+              <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] break-words ${po.is_voided ? "doc-voided" : ""}`}>
+                {po.spec_summary || po.sku}
+              </p>
+              <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
+                {po.sku}
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => {
-                const remain = Math.max(1, po.ordered_qty - po.received_qty);
+                setSelectedPo(null);
                 setMobileSheetOpen(false);
-                openStockActionModal(po.sku, po.spec_summary || po.sku, "入庫", po.id, remain);
               }}
-              className="w-full rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-js1-text)]"
+              aria-label="取消選取"
+              className="hidden md:inline-flex rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
             >
-              進貨入庫（剩 {Math.max(0, po.ordered_qty - po.received_qty)}）
+              <X className="h-3.5 w-3.5" />
             </button>
-          )}
-          {!po.is_closed && (
-            <button
-              type="button"
-              onClick={() => void handlePoAction(po, "close")}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--secondary)]"
-            >
-              手動結案
-            </button>
-          )}
-          {canVoidDocs && (
-            <button
-              type="button"
-              onClick={() => handleVoidPo(po)}
-              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
-            >
-              <Ban className="h-3.5 w-3.5" />
-              作廢此單
-            </button>
-          )}
+          </div>
+
+          {/* 三個完整日期：下單日期 / 預計交期 / 交貨完成日 */}
+          <div className="grid grid-cols-3 gap-1.5 border-t border-[var(--border)] pt-2.5 text-center">
+            <div className="rounded-lg bg-[var(--background)] px-1.5 py-1.5">
+              <div className="text-[10px] text-[var(--muted-foreground)]">下單日期</div>
+              <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--foreground)]">
+                {formatDateYmd(po.created_at)}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[var(--background)] px-1.5 py-1.5">
+              <div className="text-[10px] text-[var(--muted-foreground)]">預計交期</div>
+              <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--foreground)]">
+                {po.due_date}
+              </div>
+            </div>
+            <div className="rounded-lg bg-[var(--background)] px-1.5 py-1.5">
+              <div className="text-[10px] text-[var(--muted-foreground)]">交貨完成日</div>
+              <div
+                className={`mt-0.5 font-mono text-[11px] font-bold ${
+                  isDelivered ? "text-[var(--success)]" : "text-[var(--muted-foreground)]"
+                }`}
+              >
+                {deliveredDateText}
+              </div>
+            </div>
+          </div>
+
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
+            <div>
+              <dt className="text-[var(--muted-foreground)]">協力廠</dt>
+              <dd className="font-bold text-[var(--foreground)]">{po.supplier_name}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">狀態 / 類型</dt>
+              <dd className="flex items-center gap-1.5">
+                <span
+                  className={`font-bold ${
+                    po.order_type === "急件下訂" ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  {orderTypeLabel}
+                </span>
+                <span
+                  className={`font-bold ${
+                    po.is_voided
+                      ? "text-[var(--muted-foreground)]"
+                      : po.is_closed
+                      ? "text-[var(--success)]"
+                      : po.is_confirmed
+                      ? "text-[var(--primary)]"
+                      : "text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  {po.is_voided
+                    ? "已作廢"
+                    : po.is_closed
+                    ? "交貨完成"
+                    : po.is_confirmed
+                    ? "已接單"
+                    : "待確認"}
+                </span>
+              </dd>
+            </div>
+            <div className="col-span-2 flex items-center justify-between border-t border-[var(--border)]/60 pt-2">
+              <dt className="text-[var(--muted-foreground)]">已交 / 總訂購</dt>
+              <dd className="font-mono font-bold text-[var(--foreground)]">
+                <span className={po.received_qty >= po.ordered_qty ? "text-[var(--success)]" : ""}>
+                  {po.received_qty}
+                </span>{" "}
+                / {po.ordered_qty} {po.unit || "支"}
+              </dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="text-[var(--muted-foreground)]">給協力廠備註</dt>
+              <dd className="text-[var(--foreground)] break-words">{po.supplier_note || "-"}</dd>
+            </div>
+            <div className="col-span-2">
+              <dt className="text-[var(--muted-foreground)]">內部備註</dt>
+              <dd className="text-[var(--foreground)] break-words">{po.internal_note || "-"}</dd>
+            </div>
+          </dl>
         </div>
-      )}
-    </div>
-  );
+
+        {po.is_voided ? (
+          <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
+              <Ban className="h-3.5 w-3.5" />
+              此單已作廢
+            </div>
+            <div className="text-[var(--foreground)]">作廢人：{po.voided_by || "-"}</div>
+            <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+              作廢時間：{formatDateTimeShort(po.voided_at)}
+            </div>
+            <div className="text-[var(--foreground)]">原因：{po.void_reason || "-"}</div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {!po.is_closed && canStockTx && (
+              <button
+                type="button"
+                onClick={() => {
+                  const remain = Math.max(1, po.ordered_qty - po.received_qty);
+                  setMobileSheetOpen(false);
+                  openStockActionModal(po.sku, po.spec_summary || po.sku, "入庫", po.id, remain);
+                }}
+                className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                進貨入庫（剩 {Math.max(0, po.ordered_qty - po.received_qty)}）
+              </button>
+            )}
+            {!po.is_confirmed && !po.is_closed && (
+              <button
+                type="button"
+                onClick={() => void handlePoAction(po, "confirm")}
+                className="w-full rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-js1-text)]"
+              >
+                標記協力廠已接單
+              </button>
+            )}
+            {!po.is_closed && (
+              <button
+                type="button"
+                onClick={() => void handlePoAction(po, "close")}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--secondary)]"
+              >
+                手動結案
+              </button>
+            )}
+            {canVoidDocs && (
+              <button
+                type="button"
+                onClick={() => handleVoidPo(po)}
+                className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                作廢此單
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderInfoPanelContent = () => {
     if (activeTab === "suppliers" && selectedPo) {

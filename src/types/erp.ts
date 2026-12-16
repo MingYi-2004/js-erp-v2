@@ -271,6 +271,13 @@ export interface PurchaseOrderItem {
   void_reason: string | null;
   created_by: string;
   created_at: string;
+  updated_at?: string;
+  last_received_info?: {
+    qty?: number;
+    site_code?: string;
+    operator_name?: string;
+    received_at?: string;
+  } | null;
   spec_summary?: string;
   unit?: string;
 }

@@ -50,6 +50,10 @@ function formatMmDd(iso?: string | null): string {
   return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function formatOrderTypeLabel(orderType?: string | null): string {
+  return orderType === "急件下訂" ? "急件下訂" : "一般庫存";
+}
+
 function makeKey(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -283,12 +287,15 @@ export function SuppliersPanel({
         </div>
       ) : (
         <>
-          {/* 手機版：3 欄上下排列卡片（無橫向捲軸、無重疊；點擊開啟詳情浮窗看內部備註與右上進貨） */}
+          {/* 手機版：3 欄上下排列卡片（無橫向捲軸、無重疊；點擊開啟詳情浮窗看三日期、內部備註與右上進貨） */}
           <div className="md:hidden p-2.5 space-y-2">
             {rows.map((po) => {
               const selected = selectedPoId === po.id;
               const isOverdue = !po.is_voided && !po.is_closed && po.due_date < today;
+              const isDelivered = po.is_closed && !po.is_voided;
+              const deliveredIso = po.last_received_info?.received_at || po.due_date;
               const unitLabel = po.unit || "支";
+              const typeLabel = formatOrderTypeLabel(po.order_type);
               return (
                 <button
                   key={po.id}
@@ -301,56 +308,73 @@ export function SuppliersPanel({
                       : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
                   }`}
                 >
-                  {/* 卡片頂列：協力廠 + 單號 + 狀態 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className={`flex items-center gap-1.5 min-w-0 ${po.is_voided ? "doc-voided" : ""}`}>
+                  {/* 卡片頂列：左（協力廠 + 訂單編號 PO...）｜ 右（一般庫存/急件下訂 + 狀態） */}
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className={`flex items-center gap-1 min-w-0 ${po.is_voided ? "doc-voided" : ""}`}>
                       <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
                         {po.supplier_name}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                        訂單編號
                       </span>
                       <span className="font-mono text-[11px] font-bold text-[var(--foreground)] truncate">
                         {po.po_no}
                       </span>
-                      {po.order_type === "急件下訂" && !po.is_voided && (
-                        <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
-                          急件
+                    </div>
+                    <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                      {!po.is_voided && (
+                        <span
+                          className={`text-[10px] font-bold ${
+                            po.order_type === "急件下訂"
+                              ? "text-[var(--error)]"
+                              : "text-[var(--muted-foreground)]"
+                          }`}
+                        >
+                          {typeLabel}
                         </span>
                       )}
+                      <span className="text-[11px] font-bold">
+                        {po.is_voided ? (
+                          <span className="text-[var(--muted-foreground)] font-semibold">已作廢</span>
+                        ) : po.is_closed ? (
+                          <span className="text-[var(--success)]">交貨完成</span>
+                        ) : isOverdue ? (
+                          <span className="text-[var(--error)]">逾期</span>
+                        ) : po.is_confirmed ? (
+                          <span className="text-[var(--primary)]">已接單</span>
+                        ) : (
+                          <span className="text-[var(--muted-foreground)] font-semibold">待確認</span>
+                        )}
+                      </span>
                     </div>
-                    <span className="shrink-0 text-[11px] font-bold whitespace-nowrap">
-                      {po.is_voided ? (
-                        <span className="text-[var(--muted-foreground)] font-semibold">已作廢</span>
-                      ) : po.is_closed ? (
-                        <span className="text-[var(--success)]">已結案</span>
-                      ) : isOverdue ? (
-                        <span className="text-[var(--error)]">逾期</span>
-                      ) : po.is_confirmed ? (
-                        <span className="text-[var(--primary)]">已接單</span>
-                      ) : (
-                        <span className="text-[var(--muted-foreground)] font-semibold">待確認</span>
-                      )}
-                    </span>
                   </div>
 
-                  {/* 3 欄上下對齊：左（下單/預交日）｜中（產品規格/備註）｜右（總量/交貨量） */}
+                  {/* 3 欄上下對齊：左（訂 / 預 or 交）｜中（產品規格/備註）｜右（總量/交貨量） */}
                   <div
                     className={`grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 border-t border-[var(--border)]/60 pt-1.5 ${
                       po.is_voided ? "doc-voided" : ""
                     }`}
                   >
-                    {/* 左欄：下單日 / 預交日 */}
+                    {/* 左欄：下單日 / 預交日（交貨完成切換為「交」） */}
                     <div className="font-mono text-[10px] leading-snug whitespace-nowrap space-y-0.5">
                       <div className="text-[var(--muted-foreground)]">
                         訂 {formatMmDd(po.created_at)}
                       </div>
-                      <div
-                        className={
-                          isOverdue
-                            ? "font-bold text-[var(--error)]"
-                            : "font-semibold text-[var(--foreground)]"
-                        }
-                      >
-                        交 {formatMmDd(po.due_date)}
-                      </div>
+                      {isDelivered ? (
+                        <div className="font-bold text-[var(--success)]">
+                          交 {formatMmDd(deliveredIso)}
+                        </div>
+                      ) : (
+                        <div
+                          className={
+                            isOverdue
+                              ? "font-bold text-[var(--error)]"
+                              : "font-semibold text-[var(--foreground)]"
+                          }
+                        >
+                          預 {formatMmDd(po.due_date)}
+                        </div>
+                      )}
                     </div>
 
                     {/* 中欄：產品規格 / 備註 */}
@@ -386,20 +410,20 @@ export function SuppliersPanel({
             })}
           </div>
 
-          {/* 電腦與平板版：固定欄寬對齊表格（下單/預交日、單號/協力廠、規格/備註、交貨/總量、狀態） */}
+          {/* 電腦與平板版：固定欄寬對齊表格（下單/預(交)日、訂單編號/協力廠、規格/備註、交貨/總量、類型/狀態） */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
                 <col className="w-[108px]" />
-                <col className="w-[144px]" />
+                <col className="w-[186px]" />
                 <col />
-                <col className="w-[128px]" />
-                <col className="w-[74px]" />
+                <col className="w-[124px]" />
+                <col className="w-[132px]" />
               </colgroup>
               <thead>
                 <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                  <th className="px-3 py-2 font-semibold">下單 / 預交日</th>
-                  <th className="px-3 py-2 font-semibold">單號 / 協力廠</th>
+                  <th className="px-3 py-2 font-semibold">下單 / 預(交)日</th>
+                  <th className="px-3 py-2 font-semibold">協力廠 / 訂單編號</th>
                   <th className="px-3 py-2 font-semibold">產品規格 / 備註</th>
                   <th className="px-2 py-2 font-semibold">
                     <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
@@ -408,13 +432,16 @@ export function SuppliersPanel({
                       <span className="text-left">總量</span>
                     </div>
                   </th>
-                  <th className="px-2 py-2 text-center font-semibold">狀態</th>
+                  <th className="px-2 py-2 text-center font-semibold">類型 / 狀態</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {rows.map((po) => {
                   const selected = selectedPoId === po.id;
                   const isOverdue = !po.is_voided && !po.is_closed && po.due_date < today;
+                  const isDelivered = po.is_closed && !po.is_voided;
+                  const deliveredIso = po.last_received_info?.received_at || po.due_date;
+                  const typeLabel = formatOrderTypeLabel(po.order_type);
                   return (
                     <tr
                       key={po.id}
@@ -432,29 +459,33 @@ export function SuppliersPanel({
                         <div className="text-[10px] text-[var(--muted-foreground)]">
                           訂 {formatMmDd(po.created_at)}
                         </div>
-                        <div
-                          className={
-                            isOverdue
-                              ? "font-bold text-[var(--error)]"
-                              : "font-semibold text-[var(--foreground)]"
-                          }
-                        >
-                          交 {po.due_date.slice(5)}
-                        </div>
+                        {isDelivered ? (
+                          <div className="font-bold text-[var(--success)]">
+                            交 {formatMmDd(deliveredIso)}
+                          </div>
+                        ) : (
+                          <div
+                            className={
+                              isOverdue
+                                ? "font-bold text-[var(--error)]"
+                                : "font-semibold text-[var(--foreground)]"
+                            }
+                          >
+                            預 {formatMmDd(po.due_date)}
+                          </div>
+                        )}
                       </td>
                       <td className={`px-3 py-2.5 min-w-0 ${po.is_voided ? "doc-voided" : ""}`}>
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] font-semibold">
                             {po.supplier_name}
                           </span>
-                          {po.order_type === "急件下訂" && !po.is_voided && (
-                            <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
-                              急件
-                            </span>
-                          )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] font-bold text-[var(--foreground)] truncate">
-                          {po.po_no}
+                        <div className="mt-0.5 truncate">
+                          <span className="text-[10px] text-[var(--muted-foreground)] mr-1">訂單編號</span>
+                          <span className="font-mono text-[11px] font-bold text-[var(--foreground)]">
+                            {po.po_no}
+                          </span>
                         </div>
                       </td>
                       <td className={`px-3 py-2.5 min-w-0 ${po.is_voided ? "doc-voided" : ""}`}>
@@ -490,21 +521,34 @@ export function SuppliersPanel({
                         </div>
                       </td>
                       <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                        {po.is_voided ? (
-                          <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
-                            已作廢
-                          </span>
-                        ) : po.is_closed ? (
-                          <span className="text-[11px] font-bold text-[var(--success)]">已結案</span>
-                        ) : isOverdue ? (
-                          <span className="text-[11px] font-bold text-[var(--error)]">逾期</span>
-                        ) : po.is_confirmed ? (
-                          <span className="text-[11px] font-bold text-[var(--primary)]">已接單</span>
-                        ) : (
-                          <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
-                            待確認
-                          </span>
-                        )}
+                        <div className="inline-flex items-center gap-1.5">
+                          {!po.is_voided && (
+                            <span
+                              className={`text-[10px] font-bold ${
+                                po.order_type === "急件下訂"
+                                  ? "text-[var(--error)]"
+                                  : "text-[var(--muted-foreground)]"
+                              }`}
+                            >
+                              {typeLabel}
+                            </span>
+                          )}
+                          {po.is_voided ? (
+                            <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                              已作廢
+                            </span>
+                          ) : po.is_closed ? (
+                            <span className="text-[11px] font-bold text-[var(--success)]">交貨完成</span>
+                          ) : isOverdue ? (
+                            <span className="text-[11px] font-bold text-[var(--error)]">逾期</span>
+                          ) : po.is_confirmed ? (
+                            <span className="text-[11px] font-bold text-[var(--primary)]">已接單</span>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                              待確認
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -571,7 +615,7 @@ export function SuppliersPanel({
               }`}
             >
               <span className="md:hidden">歷史 ({historyOrders.length})</span>
-              <span className="hidden md:inline">已結案 / 已作廢 ({historyOrders.length})</span>
+              <span className="hidden md:inline">交貨完成 / 已作廢 ({historyOrders.length})</span>
             </button>
           </div>
 
@@ -647,7 +691,7 @@ export function SuppliersPanel({
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                {t}
+                {t === "一般庫存下訂" ? "一般庫存" : t}
               </button>
             ))}
           </div>
