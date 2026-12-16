@@ -540,19 +540,6 @@ export function ErpAppShell() {
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
 
-    fetch("/api/suppliers", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
-      .catch(() => {});
-
-    fetch("/api/summary", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { pendingComms?: number; pendingMemos?: number }) => {
-        setPendingComms(j.pendingComms ?? 0);
-        setPendingMemos(j.pendingMemos ?? 0);
-      })
-      .catch(() => {});
-
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -598,6 +585,8 @@ export function ErpAppShell() {
   }, []);
 
   useEffect(() => {
+    if (!sessionUser || sessionUser.kind !== "staff") return;
+    refreshSummaryCounts();
     fetch("/api/admin/org", { cache: "no-store" })
       .then((r) => r.json())
       .then(
@@ -616,7 +605,7 @@ export function ErpAppShell() {
       .then((r) => r.json())
       .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
       .catch(() => {});
-  }, [orgRefreshSignal, supplierRefreshSignal]);
+  }, [sessionUser, orgRefreshSignal, supplierRefreshSignal, refreshSummaryCounts]);
 
   const focusedSku =
     activeTab === "catalog"
