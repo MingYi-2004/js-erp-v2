@@ -173,6 +173,25 @@ export interface ReservationItem {
   site_available_qty?: number;
 }
 
+export interface PendingAuditItem {
+  id: string;
+  sku: string;
+  site_code: SiteCode;
+  stock_condition: StockCondition;
+  color_code: string;
+  original_qty: number;
+  requested_qty: number;
+  current_on_hand_qty?: number;
+  note: string;
+  submitted_by: string;
+  status: "待審核" | "已核准" | "已退回";
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  created_at: string;
+  spec_summary?: string;
+  unit?: string;
+}
+
 export interface TransactionItem {
   id: string;
   sku: string;

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { DEFAULT_STAFF_VISIBLE_TABS, requireAdmin, requireStaff } from "@/lib/serverAuth";
 
 const FALLBACK_DEPARTMENTS = [
   { id: "dept-1", name: "管理部", sort_order: 10, is_active: true },
@@ -34,7 +35,11 @@ const FALLBACK_STAFF = [
   { id: "staff-7", display_name: "黃業務", department_id: "dept-4", department_name: "業務課", job_title: "行政", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: false, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
 ];
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const isAdmin = auth.session.is_admin;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({
       departments: FALLBACK_DEPARTMENTS,
@@ -83,15 +88,27 @@ export async function GET() {
     const staff = (staffRes.data ?? [])
       .map((s, idx) => {
         const { password_hash, ...safeStaff } = s;
+        const deptName = s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配";
+        const sortOrder = typeof s.sort_order === "number" ? s.sort_order : (idx + 1) * 10;
+        if (!isAdmin) {
+          return {
+            id: safeStaff.id,
+            display_name: safeStaff.display_name,
+            department_id: safeStaff.department_id,
+            department_name: deptName,
+            sort_order: sortOrder,
+            is_active: Boolean(safeStaff.is_active),
+          };
+        }
         return {
           ...safeStaff,
           has_password: Boolean(password_hash),
-          sort_order: typeof s.sort_order === "number" ? s.sort_order : (idx + 1) * 10,
+          sort_order: sortOrder,
           can_stock_tx: Boolean(s.can_stock_tx),
           can_reserve: Boolean(s.can_reserve),
           can_ship_kiosk: Boolean(s.can_ship_kiosk),
           job_title: s.job_title || "行政",
-          department_name: s.department_id ? deptMap.get(s.department_id) || "未分配" : "未分配",
+          department_name: deptName,
         };
       })
       .sort((a, b) => {
@@ -127,6 +144,9 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -182,6 +202,20 @@ export async function POST(req: NextRequest) {
     const displayName = (body.display_name || "").trim();
     if (!displayName) return NextResponse.json({ error: "請填寫同事姓名" }, { status: 400 });
 
+    const [{ data: dupStaff }, { data: dupSup }] = await Promise.all([
+      supabase.from("staff_members").select("id").eq("display_name", displayName).maybeSingle(),
+      supabase.from("suppliers").select("id").eq("name", displayName).maybeSingle(),
+    ]);
+    if (dupStaff) {
+      return NextResponse.json({ error: `同事姓名「${displayName}」已存在` }, { status: 409 });
+    }
+    if (dupSup) {
+      return NextResponse.json(
+        { error: `「${displayName}」與協力廠名稱重複，請使用不同名稱以避免登入混淆` },
+        { status: 409 }
+      );
+    }
+
     const { data, error } = await supabase
       .from("staff_members")
       .insert({
@@ -202,14 +236,18 @@ export async function POST(req: NextRequest) {
         can_reserve: Boolean(body.can_reserve),
         can_ship_kiosk: Boolean(body.can_ship_kiosk),
         ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
-        ...(Array.isArray(body.visible_tabs) ? { visible_tabs: body.visible_tabs } : {}),
+        visible_tabs:
+          Array.isArray(body.visible_tabs) && body.visible_tabs.length > 0
+            ? body.visible_tabs
+            : [...DEFAULT_STAFF_VISIBLE_TABS],
         is_active: true,
       })
       .select()
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true, member: data });
+    const { password_hash: _ph, ...safeMember } = data;
+    return NextResponse.json({ ok: true, member: { ...safeMember, has_password: Boolean(_ph) } });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "新增失敗" },
@@ -219,6 +257,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -312,7 +353,29 @@ export async function PATCH(req: NextRequest) {
     }
 
     const patch: Record<string, unknown> = {};
-    if (body.display_name !== undefined) patch.display_name = body.display_name.trim();
+    if (body.display_name !== undefined) {
+      const nextName = body.display_name.trim();
+      if (!nextName) return NextResponse.json({ error: "同事姓名不可為空" }, { status: 400 });
+      const [{ data: dupStaff }, { data: dupSup }] = await Promise.all([
+        supabase
+          .from("staff_members")
+          .select("id")
+          .eq("display_name", nextName)
+          .neq("id", body.id)
+          .maybeSingle(),
+        supabase.from("suppliers").select("id").eq("name", nextName).maybeSingle(),
+      ]);
+      if (dupStaff) {
+        return NextResponse.json({ error: `同事姓名「${nextName}」已存在` }, { status: 409 });
+      }
+      if (dupSup) {
+        return NextResponse.json(
+          { error: `「${nextName}」與協力廠名稱重複，請使用不同名稱` },
+          { status: 409 }
+        );
+      }
+      patch.display_name = nextName;
+    }
     if (body.department_id !== undefined) patch.department_id = body.department_id || null;
     if (body.job_title !== undefined) patch.job_title = body.job_title.trim();
     if (body.factory_scope !== undefined) patch.factory_scope = body.factory_scope;
@@ -340,7 +403,8 @@ export async function PATCH(req: NextRequest) {
       .single();
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    return NextResponse.json({ ok: true, member: data });
+    const { password_hash: _ph, ...safeMember } = data;
+    return NextResponse.json({ ok: true, member: { ...safeMember, has_password: Boolean(_ph) } });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "更新失敗" },
@@ -350,6 +414,9 @@ export async function PATCH(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const auth = await requireAdmin(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }

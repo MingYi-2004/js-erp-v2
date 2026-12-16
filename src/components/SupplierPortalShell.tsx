@@ -398,6 +398,33 @@ export function SupplierPortalShell({
               </>
             )}
 
+            {!isAdminPreview && (
+              <div className="flex md:hidden items-center gap-1">
+                {onOpenPassword && (
+                  <button
+                    type="button"
+                    onClick={onOpenPassword}
+                    aria-label="修改密碼"
+                    title="修改密碼"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={onLogout}
+                    aria-label="登出"
+                    title="登出"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => void loadSupplierOrders()}

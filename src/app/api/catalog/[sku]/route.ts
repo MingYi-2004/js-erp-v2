@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaffPerm } from "@/lib/serverAuth";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ sku: string }> }
 ) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_manage_catalog,
+    "您的帳號無型錄維護權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase 連線" }, { status: 503 });
   }

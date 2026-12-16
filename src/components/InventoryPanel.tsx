@@ -7,16 +7,22 @@ import {
   LayoutList,
   Grid3X3,
   Wrench,
+  ClipboardCheck,
+  Check,
+  X,
   AlertTriangle,
   Loader2,
   Package,
   ChevronDown,
   ChevronRight,
 } from "lucide-react";
+import { NoticeDialog } from "@/components/NoticeDialog";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
+  getSiteLabel,
   type ActiveInventoryItem,
+  type PendingAuditItem,
   type SiteCode,
   type SiteItem,
 } from "@/types/erp";
@@ -29,9 +35,11 @@ const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
 interface InventoryPanelProps {
   selectedSku: string | null;
   canStockTx?: boolean;
+  canApproveAudit?: boolean;
   sites?: SiteItem[];
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
+  onAuditReviewed?: () => void;
   refreshSignal: number;
 }
 
@@ -87,19 +95,30 @@ function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽"
 export function InventoryPanel({
   selectedSku,
   canStockTx = true,
+  canApproveAudit = false,
   sites,
   onSelectInventoryItem,
   onOpenStockAction,
+  onAuditReviewed,
   refreshSignal,
 }: InventoryPanelProps) {
   const activeSites = useMemo(
     () => (sites && sites.length > 0 ? sites.filter((s) => s.is_active) : DEFAULT_SITES),
     [sites]
   );
-  const [viewMode, setViewMode] = useState<"list" | "matrix" | "accessories">("list");
+  const [viewMode, setViewMode] = useState<"list" | "matrix" | "accessories" | "audits">("list");
   const [q, setQ] = useState("");
   const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
   const [alertOnly, setAlertOnly] = useState(false);
+
+  // 盤點待審核清單狀態
+  const [auditFilter, setAuditFilter] = useState<"待審核" | "ALL">("待審核");
+  const [audits, setAudits] = useState<PendingAuditItem[]>([]);
+  const [pendingAuditCount, setPendingAuditCount] = useState(0);
+  const [auditsLoading, setAuditsLoading] = useState(false);
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<PendingAuditItem | null>(null);
+  const [auditAlertMsg, setAuditAlertMsg] = useState("");
 
   // 矩陣篩選條件（直接同時呈現線架／線槽／燈槽三大主體，各自可點擊縮放）
   const [matrixMaterial, setMatrixMaterial] = useState<string>("鋁製");
@@ -147,6 +166,60 @@ export function InventoryPanel({
     }, 150);
     return () => clearTimeout(timer);
   }, [fetchInventory, refreshSignal]);
+
+  const fetchAudits = useCallback(async () => {
+    setAuditsLoading(true);
+    try {
+      const res = await fetch(`/api/stock/audits?status=${encodeURIComponent(auditFilter)}`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        items?: PendingAuditItem[];
+        pendingCount?: number;
+      };
+      setAudits(json.items ?? []);
+      setPendingAuditCount(json.pendingCount ?? 0);
+    } catch {
+      // ignore
+    } finally {
+      setAuditsLoading(false);
+    }
+  }, [auditFilter]);
+
+  useEffect(() => {
+    void fetchAudits();
+  }, [fetchAudits, refreshSignal]);
+
+  const handleReviewAudit = async (
+    audit: PendingAuditItem,
+    decision: "approve" | "reject",
+    reviewNote = ""
+  ) => {
+    setReviewingId(audit.id);
+    try {
+      const res = await fetch("/api/stock/audits", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: audit.id,
+          decision,
+          review_note: reviewNote,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setAuditAlertMsg(json.error || "審核失敗");
+        return;
+      }
+      await Promise.all([fetchAudits(), fetchInventory()]);
+      onAuditReviewed?.();
+    } catch {
+      setAuditAlertMsg("連線失敗，請稍後重試");
+    } finally {
+      setReviewingId(null);
+    }
+  };
 
   const alertCount = useMemo(
     () => items.filter((i) => i.alert_level !== "ok").length,
@@ -603,9 +676,45 @@ export function InventoryPanel({
                 <Wrench className="h-3 w-3 md:h-3.5 md:w-3.5" />
                 配件
               </button>
+              {(canApproveAudit || pendingAuditCount > 0 || audits.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode("audits")}
+                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
+                    viewMode === "audits"
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  }`}
+                >
+                  <ClipboardCheck className="h-3 w-3 md:h-3.5 md:w-3.5" />
+                  <span className="md:hidden">審核</span>
+                  <span className="hidden md:inline">盤點審核</span>
+                  {pendingAuditCount > 0 && (
+                    <span
+                      className={`rounded-full px-1 py-0.2 font-mono text-[10px] font-bold leading-tight ${
+                        viewMode === "audits"
+                          ? "bg-white/25 text-white"
+                          : "bg-[var(--error)] text-white"
+                      }`}
+                    >
+                      {pendingAuditCount}
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
 
-            {viewMode !== "matrix" ? (
+            {viewMode === "audits" ? (
+              <select
+                value={auditFilter}
+                onChange={(e) => setAuditFilter(e.target.value as "待審核" | "ALL")}
+                aria-label="盤點審核狀態篩選"
+                className="md:hidden min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)]"
+              >
+                <option value="待審核">待審核</option>
+                <option value="ALL">全部紀錄</option>
+              </select>
+            ) : viewMode !== "matrix" ? (
               <select
                 value={mobileListFilterValue}
                 onChange={(e) => {
@@ -662,7 +771,39 @@ export function InventoryPanel({
         </div>
 
         {/* 電腦版篩選列（手機版已整合至第 2 排，不再佔用第 3 排） */}
-        {viewMode !== "matrix" ? (
+        {viewMode === "audits" ? (
+          <div className="hidden md:flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAuditFilter("待審核")}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  auditFilter === "待審核"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                }`}
+              >
+                待審核
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuditFilter("ALL")}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  auditFilter === "ALL"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                }`}
+              >
+                全部審核紀錄
+              </button>
+            </div>
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              {canApproveAudit
+                ? "核准後將以當下即時帳面自動計算差額並寫入流水帳"
+                : "僅顯示您提交的盤點申請審核進度"}
+            </span>
+          </div>
+        ) : viewMode !== "matrix" ? (
           <div className="hidden md:flex flex-wrap items-center gap-1.5 text-xs">
             <button
               type="button"
@@ -776,7 +917,127 @@ export function InventoryPanel({
       )}
 
       {/* 內容區 */}
-      {loading ? (
+      {viewMode === "audits" ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+          {auditsLoading ? (
+            <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              載入盤點申請中...
+            </div>
+          ) : audits.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+              <ClipboardCheck className="h-7 w-7 opacity-40" />
+              <span>{auditFilter === "待審核" ? "目前無待審核的盤點修正申請" : "尚無盤點審核紀錄"}</span>
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {audits.map((a) => {
+                const liveQty = a.current_on_hand_qty ?? a.original_qty;
+                const diff = a.requested_qty - (a.status === "待審核" ? liveQty : a.original_qty);
+                const busy = reviewingId === a.id;
+                const createdLabel = (() => {
+                  const d = new Date(a.created_at);
+                  if (Number.isNaN(d.getTime())) return a.created_at;
+                  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+                })();
+                return (
+                  <div
+                    key={a.id}
+                    className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                            a.site_code,
+                            activeSites
+                          )}`}
+                        >
+                          {getSiteLabel(a.site_code, activeSites)}
+                        </span>
+                        <span className="font-mono font-bold text-[var(--foreground)]">{a.sku}</span>
+                        <span
+                          className={`text-[11px] font-bold ${
+                            a.status === "待審核"
+                              ? "text-[var(--warning)]"
+                              : a.status === "已核准"
+                              ? "text-[var(--success)]"
+                              : "text-[var(--error)]"
+                          }`}
+                        >
+                          {a.status}
+                        </span>
+                      </div>
+                      {a.spec_summary && (
+                        <div className="text-[11px] text-[var(--foreground)] truncate">
+                          {a.spec_summary}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--muted-foreground)]">
+                        <span>
+                          申請時帳面 <strong>{a.original_qty}</strong>
+                        </span>
+                        {a.status === "待審核" && liveQty !== a.original_qty && (
+                          <span className="text-[var(--warning)] font-semibold">
+                            目前即時 <strong>{liveQty}</strong>
+                          </span>
+                        )}
+                        <span className="text-[var(--foreground)]">
+                          實盤申請 <strong>{a.requested_qty}</strong> {a.unit || "支"}（
+                          <strong
+                            className={
+                              diff > 0
+                                ? "text-[var(--success)]"
+                                : diff < 0
+                                ? "text-[var(--error)]"
+                                : ""
+                            }
+                          >
+                            {diff >= 0 ? `+${diff}` : diff}
+                          </strong>
+                          ）
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[var(--muted-foreground)]">
+                        <span>提交人：{a.submitted_by}（{createdLabel}）</span>
+                        {a.reviewed_by && <span>審核人：{a.reviewed_by}</span>}
+                        {a.note && <span className="text-[var(--secondary-foreground)]">備註：{a.note}</span>}
+                      </div>
+                    </div>
+
+                    {a.status === "待審核" && canApproveAudit && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleReviewAudit(a, "approve")}
+                          className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                          核准生效
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setRejectTarget(a)}
+                          className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)]/60 bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          退回
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : loading ? (
         <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入中...
@@ -923,6 +1184,35 @@ export function InventoryPanel({
           })}
         </div>
       )}
+
+      <NoticeDialog
+        open={Boolean(rejectTarget)}
+        mode="prompt"
+        title="貼心提醒"
+        message={
+          rejectTarget
+            ? `確定退回 ${rejectTarget.submitted_by} 提交的「${rejectTarget.sku}」盤點申請（實盤 ${rejectTarget.requested_qty}）？`
+            : ""
+        }
+        placeholder="請輸入退回原因（選填）"
+        confirmText="確認退回"
+        danger
+        onConfirm={(val) => {
+          const target = rejectTarget;
+          setRejectTarget(null);
+          if (target) void handleReviewAudit(target, "reject", val || "");
+        }}
+        onCancel={() => setRejectTarget(null)}
+      />
+
+      <NoticeDialog
+        open={Boolean(auditAlertMsg)}
+        mode="alert"
+        title="貼心提醒"
+        message={auditAlertMsg}
+        onConfirm={() => setAuditAlertMsg("")}
+        onCancel={() => setAuditAlertMsg("")}
+      />
     </div>
   );
 }

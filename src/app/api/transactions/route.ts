@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [] });
   }
@@ -53,8 +57,15 @@ export async function GET(req: NextRequest) {
   }
 }
 
-/** 帳務沖銷：寫入反向異動，不硬刪原紀錄，並自動回滾關聯預扣單 */
+/** 帳務沖銷：寫入反向異動，不硬刪原紀錄，並自動回滾關聯預扣單與協力廠訂單 */
 export async function POST(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_reverse_tx,
+    "您的帳號無帳務沖銷權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -66,7 +77,7 @@ export async function POST(req: NextRequest) {
       reason?: string;
     };
     const txId = (body.tx_id || "").trim();
-    const operator = (body.operator_name || "靖聖 / 管理者(我)").trim();
+    const operator = auth.session.display_name;
     const reason = (body.reason || "").trim();
     if (!txId) return NextResponse.json({ error: "缺少流水帳 ID" }, { status: 400 });
     if (!reason) return NextResponse.json({ error: "請填寫沖銷／退回原因" }, { status: 400 });
@@ -126,6 +137,27 @@ export async function POST(req: NextRequest) {
             status: restored > 0 ? "進行中" : "已出完",
           })
           .eq("id", resRow.id);
+      }
+    }
+
+    // 若原單為關聯協力廠訂單的進貨入庫，沖銷時自動扣回已到貨量並重新開啟訂單
+    if (orig.ref_type === "PO" && orig.ref_id && orig.delta_qty > 0) {
+      const { data: poRow } = await supabase
+        .from("purchase_orders")
+        .select("id, ordered_qty, received_qty, is_voided")
+        .eq("id", orig.ref_id)
+        .maybeSingle();
+
+      if (poRow && !poRow.is_voided) {
+        const nextReceived = Math.max(0, (poRow.received_qty ?? 0) - orig.delta_qty);
+        const nextClosed = nextReceived >= poRow.ordered_qty;
+        await supabase
+          .from("purchase_orders")
+          .update({
+            received_qty: nextReceived,
+            is_closed: nextClosed,
+          })
+          .eq("id", poRow.id);
       }
     }
 

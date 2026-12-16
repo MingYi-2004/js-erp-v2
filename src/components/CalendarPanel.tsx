@@ -39,7 +39,7 @@ interface CalendarPanelProps {
   canViewSchedules?: boolean;
   canViewReservations?: boolean;
   canViewSuppliers?: boolean;
-  onJumpToSchedule: (s: ProductionScheduleItem) => void;
+  onJumpToSchedule: (s: ProductionScheduleItem, group?: ProductionScheduleItem[]) => void;
   onJumpToReservation: (r: ReservationItem) => void;
   onJumpToPo: (po: PurchaseOrderItem) => void;
 }
@@ -418,7 +418,21 @@ export function CalendarPanel({
               <button
                 key={`s-${s.id}`}
                 type="button"
-                onClick={() => onJumpToSchedule(s)}
+                onClick={() => {
+                  const idemPrefix = (s.idempotency_key || "").replace(/_\d+$/, "");
+                  const mo = (s.shanghua_mo_no || "").trim();
+                  const siblings = schedules.filter((other) => {
+                    if (other.id === s.id) return true;
+                    if (mo && (other.shanghua_mo_no || "").trim() === mo && other.ship_date === s.ship_date) {
+                      return true;
+                    }
+                    if (idemPrefix && other.idempotency_key && other.idempotency_key.replace(/_\d+$/, "") === idemPrefix) {
+                      return true;
+                    }
+                    return false;
+                  });
+                  onJumpToSchedule(s, siblings.length > 0 ? siblings : [s]);
+                }}
                 className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">

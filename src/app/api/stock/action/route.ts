@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
 import type { SiteCode, StockCondition } from "@/types/erp";
 
-const VALID_SITES = new Set<SiteCode>(["JS1", "JSH", "W3"]);
-
 export async function POST(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -23,34 +26,53 @@ export async function POST(req: NextRequest) {
       purchase_order_id?: string | null;
       operator_name?: string;
       note?: string;
-      is_admin?: boolean;
       idempotency_key?: string;
     };
 
     const sku = (body.sku || "").trim();
     const action = body.action;
-    const site = body.site_code;
+    const site = (body.site_code || "").trim().toUpperCase();
     const qty = Number(body.qty);
     const cond = body.stock_condition || "成品";
     const color = (body.color_code || "無").trim() || "無";
-    const operator = (body.operator_name || "靖聖 / 管理者(我)").trim();
+    const isKioskFlow = action === "出貨" && Boolean(body.reservation_id);
+    const isPoFlow = action === "入庫" && Boolean(body.purchase_order_id);
+
+    // 細粒度權限把關：平板出貨站允許 can_ship_kiosk，協力廠入庫允許 can_order_supplier，其餘須 can_stock_tx
+    const hasPerm =
+      session.is_admin ||
+      Boolean(session.can_stock_tx) ||
+      (isKioskFlow && Boolean(session.can_ship_kiosk)) ||
+      (isPoFlow && Boolean(session.can_order_supplier)) ||
+      (action === "盤點" && Boolean(session.can_approve_audit));
+
+    if (!hasPerm) {
+      return NextResponse.json({ error: "您的帳號無此庫存異動權限" }, { status: 403 });
+    }
+
+    // 除平板取貨站可指定實際經手同事外，其餘一律以登入 Session 姓名記錄操作人
+    const operator =
+      isKioskFlow && body.operator_name?.trim()
+        ? body.operator_name.trim()
+        : session.display_name;
     const note = (body.note || "").trim();
     const idempotencyKey = body.idempotency_key?.trim() || null;
 
-    if (!sku || !action || !site || !VALID_SITES.has(site)) {
-      return NextResponse.json({ error: "請選擇料號、動作與廠區" }, { status: 400 });
+    const supabase = getSupabaseServerClient();
+    const { allActive: validSites } = await getActiveSiteSets(supabase);
+
+    if (!sku || !action || !site || !validSites.has(site)) {
+      return NextResponse.json({ error: "請選擇料號、動作與有效啟用廠區" }, { status: 400 });
     }
     if (!Number.isInteger(qty) || (action !== "盤點" && qty <= 0) || (action === "盤點" && qty < 0)) {
       return NextResponse.json({ error: "請輸入有效數量" }, { status: 400 });
     }
 
-    const supabase = getSupabaseServerClient();
-
-    // 調撥：一步直轉（來源廠扣帳 + 目標廠入帳）
+    // 調撥：一步直轉（來源廠扣帳 + 目標廠入帳；若目標廠失敗立即自動回滾來源廠）
     if (action === "調撥") {
-      const targetSite = body.target_site_code;
-      if (!targetSite || !VALID_SITES.has(targetSite) || targetSite === site) {
-        return NextResponse.json({ error: "請選擇不同的目標廠區" }, { status: 400 });
+      const targetSite = (body.target_site_code || "").trim().toUpperCase();
+      if (!targetSite || !validSites.has(targetSite) || targetSite === site) {
+        return NextResponse.json({ error: "請選擇不同的啟用目標廠區" }, { status: 400 });
       }
 
       const outRes = await supabase.rpc("exec_stock_movement", {
@@ -84,7 +106,21 @@ export async function POST(req: NextRequest) {
         p_idempotency_key: idempotencyKey ? `${idempotencyKey}_in` : null,
       });
       if (inRes.error) {
-        return NextResponse.json({ error: inRes.error.message }, { status: 500 });
+        // 補償性回滾來源廠扣帳，避免庫存憑空消失
+        await supabase.rpc("exec_stock_movement", {
+          p_sku: sku,
+          p_site_code: site,
+          p_action: "沖銷",
+          p_delta_qty: qty,
+          p_operator_name: operator,
+          p_stock_condition: cond,
+          p_color_code: color,
+          p_ref_type: "MANUAL",
+          p_ref_id: null,
+          p_note: `調撥至 ${targetSite} 失敗自動回滾`,
+          p_idempotency_key: idempotencyKey ? `${idempotencyKey}_rollback` : null,
+        });
+        return NextResponse.json({ error: `調撥目標廠入帳失敗（已自動回滾）：${inRes.error.message}` }, { status: 500 });
       }
 
       return NextResponse.json({
@@ -95,7 +131,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 盤點修正：管理者直接生效；非管理者送進待審核表
+    // 盤點修正：具「盤點核准」權限或最高管理者直接生效；其餘同仁送進 pending_audits 待審核清單
     if (action === "盤點") {
       const { data: balRow } = await supabase
         .from("inventory_balances")
@@ -107,8 +143,9 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
 
       const currentQty = balRow?.on_hand_qty ?? 0;
+      const canApproveAudit = Boolean(session.is_admin || session.can_approve_audit);
 
-      if (body.is_admin === false) {
+      if (!canApproveAudit) {
         const { data: auditRow, error: auditErr } = await supabase
           .from("pending_audits")
           .insert({
@@ -120,12 +157,13 @@ export async function POST(req: NextRequest) {
             requested_qty: qty,
             note,
             submitted_by: operator,
+            status: "待審核",
           })
           .select()
           .single();
 
         if (auditErr) return NextResponse.json({ error: auditErr.message }, { status: 500 });
-        return NextResponse.json({ ok: true, pendingAudit: auditRow });
+        return NextResponse.json({ ok: true, pendingApproval: true, pendingAudit: auditRow });
       }
 
       const delta = qty - currentQty;
@@ -146,7 +184,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, result: rpcRes.data?.[0] ?? null });
     }
 
-    // 入庫 / 出貨
+    // 入庫 / 出貨：先檢查冪等序號是否已執行，避免網路重試造成 PO / 預扣重複加減
+    let alreadyExecuted = false;
+    if (idempotencyKey) {
+      const { data: dupTx } = await supabase
+        .from("transactions")
+        .select("id")
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (dupTx) alreadyExecuted = true;
+    }
+
     const delta = action === "入庫" ? qty : -qty;
     const reservationId = action === "出貨" && body.reservation_id ? body.reservation_id : null;
     const purchaseOrderId = action === "入庫" && body.purchase_order_id ? body.purchase_order_id : null;
@@ -167,6 +215,14 @@ export async function POST(req: NextRequest) {
 
     if (rpcRes.error) {
       return NextResponse.json({ error: rpcRes.error.message }, { status: 500 });
+    }
+
+    if (alreadyExecuted) {
+      return NextResponse.json({
+        ok: true,
+        deduplicated: true,
+        result: rpcRes.data?.[0] ?? null,
+      });
     }
 
     // 若填了儲位，順手更新至該庫存列

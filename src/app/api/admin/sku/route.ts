@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaffPerm } from "@/lib/serverAuth";
 
 export async function PATCH(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_manage_catalog,
+    "無型錄維護權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -54,6 +62,15 @@ export async function PATCH(req: NextRequest) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    // 同步連動未設 FK 的 production_schedules.sku（其餘表皆有 ON UPDATE CASCADE）
+    if (newSku && newSku !== currentSku) {
+      await supabase
+        .from("production_schedules")
+        .update({ sku: newSku })
+        .eq("sku", currentSku);
+    }
+
     return NextResponse.json({ ok: true, item: data });
   } catch (err) {
     return NextResponse.json(

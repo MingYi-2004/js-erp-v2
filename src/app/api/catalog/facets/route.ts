@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/serverAuth";
 
 const MATERIAL_ORDER = ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他", "-"];
 const ATTR_ORDER = ["主體", "另件", "配件", "其他", "-"];
@@ -113,6 +114,9 @@ async function loadTupleCache(): Promise<FacetTuple[]> {
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({
       dynamic: false,

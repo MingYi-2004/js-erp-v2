@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
+import { getTaiwanStamp } from "@/lib/taiwanTime";
 import type { SiteCode } from "@/types/erp";
-
-const VALID_SITES = new Set<SiteCode>(["JS1", "JSH", "W3"]);
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -33,13 +37,16 @@ export async function PATCH(
 
     // 軟刪除作廢（槓掉留底，不硬刪）
     if (body.action === "void") {
+      if (!session.is_admin && !session.can_void_docs) {
+        return NextResponse.json({ error: "您的帳號無作廢單據權限" }, { status: 403 });
+      }
       const { data, error } = await supabase
         .from("reservations")
         .update({
           is_voided: true,
           status: "已作廢",
           voided_at: new Date().toISOString(),
-          voided_by: (body.voided_by || "靖聖 / 管理者(我)").trim(),
+          voided_by: session.display_name,
           void_reason: (body.void_reason || "").trim(),
         })
         .eq("id", id)
@@ -49,6 +56,12 @@ export async function PATCH(
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       return NextResponse.json({ ok: true, item: data });
     }
+
+    if (!session.is_admin && !session.can_reserve) {
+      return NextResponse.json({ error: "您的帳號無修改客戶預扣權限" }, { status: 403 });
+    }
+
+    const { allActive: validSites } = await getActiveSiteSets(supabase);
 
     // 讀取原紀錄，計算已出貨量並保護不可低於已出貨量
     const { data: current, error: fetchErr } = await supabase
@@ -71,9 +84,10 @@ export async function PATCH(
     if (typeof body.customer_project === "string" && body.customer_project.trim()) {
       patch.customer_project = body.customer_project.trim();
     }
-    if (body.site_code && VALID_SITES.has(body.site_code) && body.site_code !== current.site_code) {
-      patch.site_code = body.site_code;
-      changeLogs.push(`廠區 ${current.site_code}→${body.site_code}`);
+    const nextSite = (body.site_code || "").trim().toUpperCase();
+    if (nextSite && validSites.has(nextSite) && nextSite !== current.site_code) {
+      patch.site_code = nextSite;
+      changeLogs.push(`廠區 ${current.site_code}→${nextSite}`);
     }
     if (typeof body.original_qty === "number" && Number.isInteger(body.original_qty)) {
       if (body.original_qty < shippedQty || body.original_qty <= 0) {
@@ -106,11 +120,10 @@ export async function PATCH(
       patch.sales_order_no = body.sales_order_no.trim();
     }
 
-    const editor = (body.edited_by || "靖聖 / 管理者(我)").trim();
+    const editor = session.display_name;
     const baseNote = typeof body.note === "string" ? body.note.trim() : current.note || "";
     if (changeLogs.length > 0) {
-      const now = new Date();
-      const stamp = `${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      const stamp = getTaiwanStamp();
       const logEntry = `[${stamp} ${editor}改: ${changeLogs.join(", ")}]`;
       patch.note = baseNote ? `${baseNote} ${logEntry}` : logEntry;
     } else if (typeof body.note === "string") {

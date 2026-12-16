@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import type { DeliveryMethod, ProductionScheduleItem } from "@/types/erp";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [] });
   }
@@ -81,6 +85,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_schedule,
+    "您的帳號無新增生管排程權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -107,14 +118,14 @@ export async function POST(req: NextRequest) {
       idempotency_key?: string;
     };
 
-    const factory = body.factory_code;
+    const factory = (body.factory_code || "").trim().toUpperCase();
     const shipDate = (body.ship_date || "").trim();
     const customerName = (body.customer_name || "").trim();
     const moNo = (body.shanghua_mo_no || "").trim();
     const baseSpecNote = (body.spec_note || "").trim();
     const deliveryMethod: DeliveryMethod =
       body.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨";
-    const createdBy = (body.created_by || "靖聖 / 管理者(我)").trim();
+    const createdBy = auth.session.display_name;
     const baseKey = body.idempotency_key?.trim() || null;
 
     if (!shipDate || !customerName) {
@@ -122,22 +133,36 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = getSupabaseServerClient();
+    const { factories: validFactories } = await getActiveSiteSets(supabase);
+    const defaultFactory = validFactories.has(factory)
+      ? factory
+      : Array.from(validFactories)[0] || "JS1";
 
-    // 多品項模式：每個品項可各自指定 JS1 或 JSH，並依產編屬性自動歸類主體／另件
+    // 冪等防重送檢查
+    if (baseKey) {
+      const { data: dupRows } = await supabase
+        .from("production_schedules")
+        .select("*")
+        .or(`idempotency_key.eq.${baseKey},idempotency_key.eq.${baseKey}_0`)
+        .limit(1);
+      if (dupRows && dupRows.length > 0) {
+        return NextResponse.json({ ok: true, deduplicated: true, items: dupRows });
+      }
+    }
+
+    // 多品項模式：每個品項可各自指定啟用生產廠區，並依產編屬性自動歸類主體／另件
     if (Array.isArray(body.items) && body.items.length > 0) {
       const validItems = body.items
-        .map((it) => ({
-          sku: String(it.sku || "").trim(),
-          qty: Math.floor(Number(it.qty)),
-          factory_code:
-            it.factory_code === "JSH" || it.factory_code === "JS1"
-              ? it.factory_code
-              : factory === "JSH"
-              ? "JSH"
-              : "JS1",
-          attribute: (it.attribute || "").trim(),
-          spec_summary: (it.spec_summary || "").trim(),
-        }))
+        .map((it) => {
+          const itemFactory = (it.factory_code || "").trim().toUpperCase();
+          return {
+            sku: String(it.sku || "").trim(),
+            qty: Math.floor(Number(it.qty)),
+            factory_code: validFactories.has(itemFactory) ? itemFactory : defaultFactory,
+            attribute: (it.attribute || "").trim(),
+            spec_summary: (it.spec_summary || "").trim(),
+          };
+        })
         .filter((it) => it.sku && it.qty > 0);
 
       if (validItems.length === 0) {
@@ -216,7 +241,7 @@ export async function POST(req: NextRequest) {
     const { data, error } = await supabase
       .from("production_schedules")
       .insert({
-        factory_code: factory,
+        factory_code: defaultFactory,
         ship_date: shipDate,
         customer_name: customerName,
         shanghua_mo_no: moNo,

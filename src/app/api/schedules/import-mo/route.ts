@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaffPerm } from "@/lib/serverAuth";
 
 interface PendingRow {
   id: string;
@@ -464,6 +465,13 @@ function matchOrdersToPending(
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_schedule,
+    "您的帳號無批次補單號權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }

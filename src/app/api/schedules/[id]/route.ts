@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
 import type { DeliveryMethod, ScheduleStatus } from "@/types/erp";
 
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -17,7 +22,7 @@ export async function PATCH(
       voided_by?: string;
       void_reason?: string;
       operator_name?: string;
-      factory_code?: "JS1" | "JSH";
+      factory_code?: string;
       ship_date?: string;
       customer_name?: string;
       shanghua_mo_no?: string;
@@ -39,12 +44,15 @@ export async function PATCH(
 
     // 1. 軟刪除作廢（槓掉留底，不硬刪）
     if (body.action === "void") {
+      if (!session.is_admin && !session.can_void_docs) {
+        return NextResponse.json({ error: "您的帳號無作廢單據權限" }, { status: 403 });
+      }
       const { data, error } = await supabase
         .from("production_schedules")
         .update({
           is_voided: true,
           voided_at: new Date().toISOString(),
-          voided_by: (body.voided_by || "靖聖 / 管理者(我)").trim(),
+          voided_by: session.display_name,
           void_reason: (body.void_reason || "").trim(),
         })
         .eq("id", id)
@@ -57,11 +65,14 @@ export async function PATCH(
 
     // 2. 現場組長 1 鍵確認接單
     if (body.action === "confirm") {
+      if (!session.is_admin && !session.can_confirm_mo) {
+        return NextResponse.json({ error: "您的帳號無組長接單權限" }, { status: 403 });
+      }
       const { data, error } = await supabase
         .from("production_schedules")
         .update({
           status: "已確認接單",
-          confirmed_by: (body.operator_name || "現場組長").trim(),
+          confirmed_by: session.display_name,
           confirmed_at: new Date().toISOString(),
         })
         .eq("id", id)
@@ -74,6 +85,9 @@ export async function PATCH(
 
     // 3. 現場組長進度／完工／異常回報
     if (body.action === "report") {
+      if (!session.is_admin && !session.can_confirm_mo && !session.can_schedule) {
+        return NextResponse.json({ error: "您的帳號無排程進度回報權限" }, { status: 403 });
+      }
       const patch: Record<string, unknown> = {};
       if (body.status) patch.status = body.status;
       if (typeof body.produced_main_qty === "number") {
@@ -101,6 +115,11 @@ export async function PATCH(
     }
 
     // 4. 一般修改（含改期追蹤、切換公司送貨↔客戶自取、補單號）
+    if (!session.is_admin && !session.can_schedule) {
+      return NextResponse.json({ error: "您的帳號無修改生管排程權限" }, { status: 403 });
+    }
+
+    const { factories: validFactories } = await getActiveSiteSets(supabase);
     const { data: current } = await supabase
       .from("production_schedules")
       .select("ship_date, original_ship_date")
@@ -108,8 +127,9 @@ export async function PATCH(
       .single();
 
     const patch: Record<string, unknown> = {};
-    if (body.factory_code === "JS1" || body.factory_code === "JSH") {
-      patch.factory_code = body.factory_code;
+    const nextFactory = (body.factory_code || "").trim().toUpperCase();
+    if (nextFactory && validFactories.has(nextFactory)) {
+      patch.factory_code = nextFactory;
     }
     if (typeof body.customer_name === "string" && body.customer_name.trim()) {
       patch.customer_name = body.customer_name.trim();

@@ -87,6 +87,7 @@ export function NoticeDialog({
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault();
+                  if (requiredInput && !inputValue.trim()) return;
                   onConfirm(inputValue);
                 }
               }}

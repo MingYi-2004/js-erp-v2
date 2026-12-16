@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/serverAuth";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({
       messages: [],
@@ -12,8 +16,8 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const { searchParams } = new URL(req.url);
-  const owner = (searchParams.get("owner") || "靖聖 / 管理者(我)").trim();
+  // 個人備忘錄強制限定只讀本人，防止越權偷看他人私密備忘
+  const owner = auth.session.display_name;
 
   try {
     const supabase = getSupabaseServerClient();
@@ -76,6 +80,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -109,7 +116,7 @@ export async function POST(req: NextRequest) {
       const { data, error } = await supabase
         .from("team_memos")
         .insert({
-          owner_name: (body.owner_name || "靖聖 / 管理者(我)").trim(),
+          owner_name: auth.session.display_name,
           title: (body.title || "").trim(),
           content,
           due_date: body.due_date || null,
@@ -134,7 +141,7 @@ export async function POST(req: NextRequest) {
     // message
     const recipients = (body.recipient_names ?? []).map((s) => s.trim()).filter(Boolean);
     const recipientName = recipients.length > 0 ? recipients.join("、") : "全體同事";
-    const senderName = (body.sender_name || "靖聖 / 管理者(我)").trim();
+    const senderName = auth.session.display_name;
 
     const firstTry = await supabase
       .from("internal_messages")
@@ -200,6 +207,9 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -222,7 +232,11 @@ export async function PATCH(req: NextRequest) {
 
     if (body.kind === "memo") {
       if (body.delete) {
-        const { error } = await supabase.from("team_memos").delete().eq("id", body.id);
+        const { error } = await supabase
+          .from("team_memos")
+          .delete()
+          .eq("id", body.id)
+          .eq("owner_name", auth.session.display_name);
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         return NextResponse.json({ ok: true });
       }
@@ -233,6 +247,7 @@ export async function PATCH(req: NextRequest) {
         .from("team_memos")
         .update(patch)
         .eq("id", body.id)
+        .eq("owner_name", auth.session.display_name)
         .select()
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });

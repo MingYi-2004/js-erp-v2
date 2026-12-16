@@ -279,7 +279,7 @@ export function SchedulesPanel({
   sites,
   onSelectSchedule,
   isOnline,
-  operatorName = "靖聖 / 管理者(我)",
+  operatorName = "",
   refreshSignal,
   onChanged,
 }: SchedulesPanelProps) {

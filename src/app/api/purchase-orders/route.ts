@@ -1,23 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { canSessionViewTab, requireAnySession, requireStaffPerm } from "@/lib/serverAuth";
+import { getTaiwanCompactDate, getTaiwanDateIso } from "@/lib/taiwanTime";
 
 function formatPoPrefix(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `PO${y}${m}${day}`;
+  return `PO${getTaiwanCompactDate()}`;
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await requireAnySession(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [] });
+  }
+
+  const isSupplier = session.kind === "supplier";
+  if (
+    !isSupplier &&
+    !canSessionViewTab(session, "suppliers") &&
+    !session.can_order_supplier
+  ) {
+    return NextResponse.json({ error: "無權限檢視協力廠訂單", items: [] }, { status: 403 });
   }
 
   const { searchParams } = new URL(req.url);
   const pendingOnly = searchParams.get("pendingOnly") !== "false";
   const includeVoided = searchParams.get("includeVoided") === "true";
-  const supplier = (searchParams.get("supplier") || "").trim();
+  const requestedSupplier = (searchParams.get("supplier") || "").trim();
+  const supplier = isSupplier
+    ? (session.supplier_name || session.display_name || "").trim()
+    : requestedSupplier;
 
   try {
     const supabase = getSupabaseServerClient();
@@ -60,6 +74,8 @@ export async function GET(req: NextRequest) {
 
     const enriched = rows.map((r) => ({
       ...r,
+      // 協力廠帳號存取時，後端直接清空內部備註，避免透過 API JSON 外洩
+      internal_note: isSupplier ? "" : r.internal_note ?? "",
       remaining_qty: Math.max(0, (r.ordered_qty ?? 0) - (r.received_qty ?? 0)),
       spec_summary: specMap.get(r.sku)?.spec_summary || "",
       unit: specMap.get(r.sku)?.unit || "支",
@@ -75,6 +91,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => s.can_order_supplier,
+    "您的帳號無協力廠下訂權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -97,7 +120,7 @@ export async function POST(req: NextRequest) {
     const orderType = body.order_type === "急件下訂" ? "急件下訂" : "一般庫存下訂";
     const supplierNote = (body.supplier_note || "").trim();
     const internalNote = (body.internal_note || "").trim();
-    const createdBy = (body.created_by || "靖聖 / 管理者(我)").trim();
+    const createdBy = auth.session.display_name;
     const baseKey = body.idempotency_key?.trim() || null;
 
     const validItems = (body.items ?? [])
@@ -137,44 +160,62 @@ export async function POST(req: NextRequest) {
     }
 
     const prefix = formatPoPrefix();
-    const { data: todayPos } = await supabase
-      .from("purchase_orders")
-      .select("po_no")
-      .like("po_no", `${prefix}%`)
-      .order("po_no", { ascending: false })
-      .limit(1);
+    const taiwanToday = getTaiwanDateIso();
 
-    let seq = 1;
-    if (todayPos && todayPos.length > 0) {
-      const lastSuffix = todayPos[0].po_no.replace(prefix, "").replace(/^[-_]/, "");
-      const parsed = Number.parseInt(lastSuffix, 10);
-      if (Number.isFinite(parsed)) seq = parsed + 1;
+    // 併發下單單號衝突時自動重試（最多 4 次）
+    let insertedRows = null;
+    let lastInsertErr: { message: string; code?: string } | null = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { data: todayPos } = await supabase
+        .from("purchase_orders")
+        .select("po_no")
+        .like("po_no", `${prefix}%`)
+        .order("po_no", { ascending: false })
+        .limit(1);
+
+      let seq = 1;
+      if (todayPos && todayPos.length > 0) {
+        const lastSuffix = todayPos[0].po_no.replace(prefix, "").replace(/^[-_]/, "");
+        const parsed = Number.parseInt(lastSuffix, 10);
+        if (Number.isFinite(parsed)) seq = parsed + 1;
+      }
+
+      const rows = validItems.map((line, idx) => {
+        const poNo = `${prefix}-${String(seq + idx).padStart(3, "0")}`;
+        return {
+          po_no: poNo,
+          supplier_id: supplierId,
+          supplier_name: supplierName,
+          sku: line.sku,
+          order_type: orderType,
+          ordered_qty: line.qty,
+          received_qty: 0,
+          order_date: taiwanToday,
+          due_date: dueDate,
+          supplier_note: supplierNote,
+          internal_note: internalNote,
+          created_by: createdBy,
+          idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
+        };
+      });
+
+      const { data, error } = await supabase.from("purchase_orders").insert(rows).select();
+      if (!error) {
+        insertedRows = data ?? [];
+        lastInsertErr = null;
+        break;
+      }
+      lastInsertErr = error;
+      if (error.code !== "23505" || !error.message.includes("po_no")) {
+        break;
+      }
     }
 
-    const rows = validItems.map((line, idx) => {
-      const poNo = `${prefix}-${String(seq + idx).padStart(3, "0")}`;
-      return {
-        po_no: poNo,
-        supplier_id: supplierId,
-        supplier_name: supplierName,
-        sku: line.sku,
-        order_type: orderType,
-        ordered_qty: line.qty,
-        received_qty: 0,
-        due_date: dueDate,
-        supplier_note: supplierNote,
-        internal_note: internalNote,
-        created_by: createdBy,
-        idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
-      };
-    });
-
-    const { data, error } = await supabase.from("purchase_orders").insert(rows).select();
-    if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 });
+    if (lastInsertErr) {
+      return NextResponse.json({ error: lastInsertErr.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, items: data ?? [] });
+    return NextResponse.json({ ok: true, items: insertedRows ?? [] });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "建立協力廠訂單失敗" },

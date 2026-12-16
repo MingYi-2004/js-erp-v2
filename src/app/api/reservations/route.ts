@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import type { ReservationItem, SiteCode } from "@/types/erp";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [] });
   }
@@ -84,6 +88,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => Boolean(s.can_reserve),
+    "您的帳號無新增客戶預扣權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -103,14 +114,17 @@ export async function POST(req: NextRequest) {
       idempotency_key?: string;
     };
 
-    const defaultSite = body.site_code;
+    const defaultSite = (body.site_code || "").trim().toUpperCase();
     const customer = (body.customer_project || "").trim();
     const moNo = (body.mo_no || "").trim();
     const salesOrderNo = (body.sales_order_no || "").trim();
     const dueDate = (body.due_date || "").trim();
     const baseNote = (body.note || "").trim();
-    const createdBy = (body.created_by || "靖聖 / 管理者(我)").trim();
+    const createdBy = auth.session.display_name;
     const baseKey = body.idempotency_key?.trim() || null;
+
+    const supabase = getSupabaseServerClient();
+    const { allActive: validSites } = await getActiveSiteSets(supabase);
 
     const lineItems: Array<{ sku: string; qty: number; site_code: SiteCode }> =
       Array.isArray(body.items) && body.items.length > 0
@@ -118,18 +132,21 @@ export async function POST(req: NextRequest) {
             .map((i) => ({
               sku: String(i.sku || "").trim(),
               qty: Number(i.qty),
-              site_code: (i.site_code || defaultSite) as SiteCode,
+              site_code: (i.site_code || defaultSite || "").trim().toUpperCase() as SiteCode,
             }))
-            .filter((i) => i.sku && Number.isInteger(i.qty) && i.qty > 0 && Boolean(i.site_code))
-        : body.sku && Number.isInteger(Number(body.qty)) && Number(body.qty) > 0 && defaultSite
+            .filter(
+              (i) => i.sku && Number.isInteger(i.qty) && i.qty > 0 && validSites.has(i.site_code)
+            )
+        : body.sku &&
+          Number.isInteger(Number(body.qty)) &&
+          Number(body.qty) > 0 &&
+          validSites.has(defaultSite)
         ? [{ sku: body.sku.trim(), qty: Number(body.qty), site_code: defaultSite }]
         : [];
 
     if (lineItems.length === 0 || !customer || !dueDate) {
-      return NextResponse.json({ error: "請填寫客戶名稱、廠區、出貨日與至少一項產品" }, { status: 400 });
+      return NextResponse.json({ error: "請填寫客戶名稱、有效廠區、出貨日與至少一項產品" }, { status: 400 });
     }
-
-    const supabase = getSupabaseServerClient();
 
     const rowsWithMo = lineItems.map((line, idx) => ({
       sku: line.sku,

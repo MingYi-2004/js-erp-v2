@@ -52,10 +52,12 @@ interface StockActionModalProps {
   initialPurchaseOrderId?: string;
   initialQty?: number;
   isOnline: boolean;
+  canApproveAudit?: boolean;
+  canViewSuppliers?: boolean;
   sites?: SiteItem[];
   operatorName?: string;
   onClose: () => void;
-  onSuccess: (sku: string) => void;
+  onSuccess: (sku: string, pendingApproval?: boolean) => void;
 }
 
 function makeIdempotencyKey(): string {
@@ -73,8 +75,10 @@ export function StockActionModal({
   initialPurchaseOrderId = "",
   initialQty = 1,
   isOnline,
+  canApproveAudit = false,
+  canViewSuppliers = false,
   sites,
-  operatorName = "靖聖 / 管理者(我)",
+  operatorName = "",
   onClose,
   onSuccess,
 }: StockActionModalProps) {
@@ -128,12 +132,16 @@ export function StockActionModal({
     setErrorMsg("");
     setIdempotencyKey(makeIdempotencyKey());
 
-    // 載入未結案協力廠下訂清單（供入庫連結與分批交貨）
-    fetch("/api/purchase-orders?pendingOnly=true", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { items?: PendingPoBrief[] }) => setPendingPos(j.items ?? []))
-      .catch(() => setPendingPos([]));
-  }, [open, initialSku, initialSpec, initialAction, initialPurchaseOrderId, initialQty]);
+    // 僅在具協力廠檢視／下訂權限時才載入未結案協力廠下訂清單
+    if (canViewSuppliers || initialPurchaseOrderId) {
+      fetch("/api/purchase-orders?pendingOnly=true", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : { items: [] }))
+        .then((j: { items?: PendingPoBrief[] }) => setPendingPos(j.items ?? []))
+        .catch(() => setPendingPos([]));
+    } else {
+      setPendingPos([]);
+    }
+  }, [open, initialSku, initialSpec, initialAction, initialPurchaseOrderId, initialQty, canViewSuppliers]);
 
   // 取得該 SKU 三廠即時庫存與進行中預扣單
   useEffect(() => {
@@ -261,16 +269,19 @@ export function StockActionModal({
           purchase_order_id: action === "入庫" && purchaseOrderId ? purchaseOrderId : null,
           operator_name: operatorName,
           note: autoNote,
-          is_admin: true,
           idempotency_key: idempotencyKey,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        pendingApproval?: boolean;
+        error?: string;
+      };
       if (!res.ok || !json.ok) {
         setErrorMsg(json.error || "寫入失敗");
         return;
       }
-      onSuccess(sku);
+      onSuccess(sku, Boolean(json.pendingApproval));
       onClose();
     } catch {
       setErrorMsg("連線失敗，請稍後重試");
@@ -302,7 +313,7 @@ export function StockActionModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            確認{action}
+            {action === "盤點" && !canApproveAudit ? "送出盤點申請" : `確認${action}`}
           </button>
         </>
       }
@@ -548,6 +559,11 @@ export function StockActionModal({
 
         {/* 5. 數量（點擊全選，單位顯示於右側） */}
         <div className="space-y-1.5">
+          {action === "盤點" && !canApproveAudit && (
+            <div className="rounded-lg border border-[var(--warning)]/60 bg-amber-50/70 px-3 py-2 text-[11px] text-[var(--warning)]">
+              此盤點修正將送入「盤點審核」清單，待具盤點核准權限的主管核准後才會更新庫存帳面。
+            </div>
+          )}
           <QuantityInput
             size="md"
             min={action === "盤點" ? 0 : 1}

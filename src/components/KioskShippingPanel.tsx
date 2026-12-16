@@ -25,7 +25,7 @@ import {
 } from "@/types/erp";
 
 const SITES: SiteCode[] = ["JS1", "JSH", "W3"];
-const KIOSK_OPERATORS = ["王組長", "李組長", "張倉管", "林課長", "陳助理", "靖聖 / 管理者(我)"];
+const KIOSK_OPERATORS: string[] = [];
 
 export interface PickupSchedule {
   id: string;

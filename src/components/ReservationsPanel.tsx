@@ -131,7 +131,7 @@ export function ReservationsPanel({
   isOnline,
   canReserve = true,
   sites,
-  operatorName = "靖聖 / 管理者(我)",
+  operatorName = "",
   refreshSignal,
   onChanged,
 }: ReservationsPanelProps) {

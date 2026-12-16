@@ -90,7 +90,7 @@ export function SuppliersPanel({
   onSelectPo,
   isOnline,
   canOrderSupplier = true,
-  operatorName = "靖聖 / 管理者(我)",
+  operatorName = "",
   refreshSignal,
   onChanged,
 }: SuppliersPanelProps) {

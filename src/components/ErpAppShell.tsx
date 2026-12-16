@@ -140,7 +140,8 @@ const DEPARTMENTS = ["全部單位", "管理部", "生管課", "行政課", "業
 const DEMO_COLLEAGUES: ColleagueOption[] = [];
 
 const RIGHT_PANEL_KEY = "js_erp_v2_right_panel_open";
-const CURRENT_USER_NAME = "靖聖 / 管理者(我)";
+const CURRENT_USER_NAME = "";
+const BASIC_VISIBLE_TABS: NavTabId[] = ["catalog", "calendar", "comms"];
 
 function getTaiwanTodayDisplay(): string {
   const now = new Date();
@@ -230,6 +231,7 @@ export function ErpAppShell() {
   const canSchedule = Boolean(sessionUser?.is_admin || sessionUser?.can_schedule);
   const canConfirmMo = Boolean(sessionUser?.can_confirm_mo);
   const canOrderSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_order_supplier);
+  const canApproveAudit = Boolean(sessionUser?.is_admin || sessionUser?.can_approve_audit);
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
   const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);
   const canReserve = Boolean(sessionUser?.is_admin || sessionUser?.can_reserve);
@@ -239,7 +241,9 @@ export function ErpAppShell() {
     if (item.id === "admin") return false;
     if (isAdminAccount) return true;
     const allowed = sessionUser?.visible_tabs;
-    if (!Array.isArray(allowed) || allowed.length === 0) return true;
+    if (!Array.isArray(allowed) || allowed.length === 0) {
+      return BASIC_VISIBLE_TABS.includes(item.id);
+    }
     return allowed.includes(item.id);
   });
 
@@ -639,6 +643,26 @@ export function ErpAppShell() {
     await fetch("/api/auth/session", { method: "DELETE" });
     setSupplierPortalName(null);
     setSessionUser(null);
+    setSelectedItem(null);
+    setSelectedInvItem(null);
+    setSelectedReservation(null);
+    setSelectedSchedule(null);
+    setSelectedScheduleGroup([]);
+    setSelectedPo(null);
+    setSelectedPickup(null);
+    setPreviewSchedule(null);
+    setMobileSheetOpen(false);
+    setMobileNavOpen(false);
+    setLiveStock(null);
+    setSkuSchedules([]);
+    setSkuTransactions([]);
+    setLiveStaff([]);
+    setLiveDepartments([]);
+    setDispatchAssignments([]);
+    setSuppliers([]);
+    setPendingComms(0);
+    setPendingMemos(0);
+    setActiveTab("catalog");
     void refreshAuthSession();
   };
 
@@ -1042,11 +1066,21 @@ export function ErpAppShell() {
     setStockModalOpen(true);
   };
 
-  const handleStockChanged = (sku?: string) => {
+  const handleStockChanged = (sku?: string, pendingApproval?: boolean) => {
     setInventoryRefreshSignal((n) => n + 1);
     setReservationRefreshSignal((n) => n + 1);
     setSupplierRefreshSignal((n) => n + 1);
     setCalendarRefreshSignal((n) => n + 1);
+    refreshSummaryCounts();
+    if (pendingApproval) {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "已送出盤點修正申請，待具盤點核准權限的主管於「廠房庫存 → 盤點審核」核准後即會更新帳面。",
+        confirmText: "知道了",
+        onConfirm: closeNotice,
+      });
+    }
     if (sku && sku === focusedSku) {
       void loadSkuLiveDetails(sku);
     }
@@ -2928,9 +2962,14 @@ export function ErpAppShell() {
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
                 canStockTx={canStockTx}
+                canApproveAudit={canApproveAudit}
                 sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}
+                onAuditReviewed={() => {
+                  refreshSummaryCounts();
+                  if (focusedSku) void loadSkuLiveDetails(focusedSku);
+                }}
                 refreshSignal={inventoryRefreshSignal}
               />
             ) : activeTab === "schedules" ? (
@@ -2991,11 +3030,11 @@ export function ErpAppShell() {
                 canViewSchedules={canViewSchedules}
                 canViewReservations={canViewReservations || canViewKiosk}
                 canViewSuppliers={canViewSuppliers}
-                onJumpToSchedule={(s) => {
+                onJumpToSchedule={(s, group) => {
                   if (!canViewSchedules) return;
                   setScheduleFocusDate(s.ship_date);
                   setSelectedSchedule(s);
-                  setSelectedScheduleGroup([s]);
+                  setSelectedScheduleGroup(group && group.length > 0 ? group : [s]);
                   setActiveTab("schedules");
                   setMobileSheetOpen(true);
                 }}
@@ -3483,10 +3522,12 @@ export function ErpAppShell() {
         initialPurchaseOrderId={stockModalPoId}
         initialQty={stockModalQty}
         isOnline={isOnline}
+        canApproveAudit={canApproveAudit}
+        canViewSuppliers={canViewSuppliers || canOrderSupplier}
         sites={activeSites}
         operatorName={currentUserName}
         onClose={() => setStockModalOpen(false)}
-        onSuccess={(sku) => handleStockChanged(sku)}
+        onSuccess={(sku, pendingApproval) => handleStockChanged(sku, pendingApproval)}
       />
 
       {/* 同事通聯表單彈窗 */}

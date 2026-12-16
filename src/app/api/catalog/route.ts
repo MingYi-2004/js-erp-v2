@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/serverAuth";
 import type { CatalogItem, CatalogSearchResponse } from "@/types/erp";
 
 const SELECT_COLUMNS =
@@ -8,6 +9,9 @@ const SELECT_COLUMNS =
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   const startedAt = Date.now();
   const { searchParams } = new URL(req.url);
 

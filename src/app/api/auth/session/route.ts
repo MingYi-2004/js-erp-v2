@@ -40,7 +40,15 @@ export async function GET(req: NextRequest) {
         .maybeSingle();
 
       if (!sup || !sup.is_active) {
-        return NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+        const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+        res.cookies.set(SESSION_COOKIE_NAME, "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 0,
+        });
+        return res;
       }
 
       return NextResponse.json({
@@ -57,7 +65,15 @@ export async function GET(req: NextRequest) {
       .maybeSingle();
 
     if (!liveMember || !liveMember.is_active) {
-      return NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+      const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+      res.cookies.set(SESSION_COOKIE_NAME, "", {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: 0,
+      });
+      return res;
     }
 
     let deptName = session.department_name || "未分配";
@@ -94,16 +110,28 @@ export async function GET(req: NextRequest) {
       can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
       visible_tabs: isAdmin
         ? null
-        : Array.isArray(liveMember.visible_tabs)
+        : Array.isArray(liveMember.visible_tabs) && liveMember.visible_tabs.length > 0
         ? liveMember.visible_tabs
-        : null,
+        : ["catalog", "calendar", "comms"],
     };
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       authenticated: true,
       user: refreshedUser,
       hasPassword: Boolean(liveMember.password_hash),
     });
+    // 若 is_admin 狀態與舊 Cookie 不同，自動同步最新簽章 Cookie
+    if (Boolean(session.is_admin) !== isAdmin) {
+      const remainingSec = Math.max(60, Math.floor((session.exp - Date.now()) / 1000));
+      res.cookies.set(SESSION_COOKIE_NAME, signSessionToken(refreshedUser), {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        path: "/",
+        maxAge: remainingSec,
+      });
+    }
+    return res;
   } catch (err) {
     return NextResponse.json(
       {
@@ -194,9 +222,9 @@ export async function POST(req: NextRequest) {
         can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
         visible_tabs: isAdmin
           ? null
-          : Array.isArray(member.visible_tabs)
+          : Array.isArray(member.visible_tabs) && member.visible_tabs.length > 0
           ? member.visible_tabs
-          : null,
+          : ["catalog", "calendar", "comms"],
         exp,
       };
     } else if (sup && verifyPassword(password, sup.password_hash)) {
@@ -247,6 +275,7 @@ export async function DELETE() {
   res.cookies.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
     path: "/",
     maxAge: 0,
   });

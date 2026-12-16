@@ -1,16 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { getSessionFromRequest, hashPassword, verifyPassword } from "@/lib/auth";
+import { hashPassword, verifyPassword } from "@/lib/auth";
+import { requireAnySession } from "@/lib/serverAuth";
 
 export async function POST(req: NextRequest) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
 
-  const session = getSessionFromRequest(req);
-  if (!session) {
-    return NextResponse.json({ error: "請先登入" }, { status: 401 });
-  }
+  const auth = await requireAnySession(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
 
   try {
     const body = (await req.json()) as {

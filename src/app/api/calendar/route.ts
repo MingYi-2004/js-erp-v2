@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { canSessionViewTab, requireStaff } from "@/lib/serverAuth";
+import { getTaiwanDateParts } from "@/lib/taiwanTime";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ schedules: [], reservations: [], purchaseOrders: [] });
   }
@@ -9,39 +15,50 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const month = searchParams.get("month") || ""; // YYYY-MM
   const match = /^(\d{4})-(\d{2})$/.exec(month);
-  const now = new Date();
-  const year = match ? Number(match[1]) : now.getFullYear();
-  const mon = match ? Number(match[2]) : now.getMonth() + 1;
+  const tw = getTaiwanDateParts();
+  const year = match ? Number(match[1]) : Number(tw.year);
+  const mon = match ? Number(match[2]) : Number(tw.month);
 
   const startDate = `${year}-${String(mon).padStart(2, "0")}-01`;
   const lastDay = new Date(year, mon, 0).getDate();
   const endDate = `${year}-${String(mon).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
 
+  const allowSchedules = canSessionViewTab(session, "schedules");
+  const allowReservations =
+    canSessionViewTab(session, "reservations") || canSessionViewTab(session, "kiosk");
+  const allowSuppliers = canSessionViewTab(session, "suppliers");
+
   try {
     const supabase = getSupabaseServerClient();
 
     const [schedRes, resvRes, poRes] = await Promise.all([
-      supabase
-        .from("production_schedules")
-        .select("*")
-        .eq("is_voided", false)
-        .gte("ship_date", startDate)
-        .lte("ship_date", endDate)
-        .order("ship_date", { ascending: true }),
-      supabase
-        .from("reservations")
-        .select("*")
-        .eq("is_voided", false)
-        .gte("due_date", startDate)
-        .lte("due_date", endDate)
-        .order("due_date", { ascending: true }),
-      supabase
-        .from("purchase_orders")
-        .select("*")
-        .eq("is_voided", false)
-        .gte("due_date", startDate)
-        .lte("due_date", endDate)
-        .order("due_date", { ascending: true }),
+      allowSchedules
+        ? supabase
+            .from("production_schedules")
+            .select("*")
+            .eq("is_voided", false)
+            .gte("ship_date", startDate)
+            .lte("ship_date", endDate)
+            .order("ship_date", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      allowReservations
+        ? supabase
+            .from("reservations")
+            .select("*")
+            .eq("is_voided", false)
+            .gte("due_date", startDate)
+            .lte("due_date", endDate)
+            .order("due_date", { ascending: true })
+        : Promise.resolve({ data: [] }),
+      allowSuppliers
+        ? supabase
+            .from("purchase_orders")
+            .select("*")
+            .eq("is_voided", false)
+            .gte("due_date", startDate)
+            .lte("due_date", endDate)
+            .order("due_date", { ascending: true })
+        : Promise.resolve({ data: [] }),
     ]);
 
     const schedules = schedRes.data ?? [];

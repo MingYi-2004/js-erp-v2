@@ -1,10 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import {
+  fetchAllSupabaseRows,
+  getActiveSiteSets,
+  requireStaff,
+  requireStaffPerm,
+} from "@/lib/serverAuth";
 import type { ActiveInventoryItem, InventoryBalanceRow, SiteCode } from "@/types/erp";
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [], total: 0 });
   }
@@ -82,32 +91,53 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 活躍品項總覽：只撈取有實體庫存、有設安全庫存、有進行中預扣或有在途訂單的料號
+    // 活躍品項總覽：分頁完整撈取（突破 Supabase 預設 1,000 筆靜默截斷限制）
     const [balRes, resRes, poRes, schedRes] = await Promise.all([
-      supabase
-        .from("inventory_balances")
-        .select("*")
-        .or("on_hand_qty.neq.0,safety_stock.gt.0"),
-      supabase
-        .from("reservations")
-        .select("sku, site_code, remaining_qty")
-        .eq("is_voided", false)
-        .gt("remaining_qty", 0),
-      supabase
-        .from("purchase_orders")
-        .select("sku, ordered_qty, received_qty")
-        .eq("is_voided", false)
-        .eq("is_closed", false),
-      supabase
-        .from("production_schedules")
-        .select("sku, factory_code, main_qty, part_qty")
-        .eq("is_voided", false)
-        .neq("status", "已完成")
-        .neq("sku", ""),
+      fetchAllSupabaseRows<InventoryBalanceRow>((from, to) =>
+        supabase
+          .from("inventory_balances")
+          .select("*")
+          .or("on_hand_qty.neq.0,safety_stock.gt.0")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllSupabaseRows<{ sku: string; site_code: string; remaining_qty: number }>((from, to) =>
+        supabase
+          .from("reservations")
+          .select("sku, site_code, remaining_qty")
+          .eq("is_voided", false)
+          .gt("remaining_qty", 0)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllSupabaseRows<{ sku: string; ordered_qty: number; received_qty: number }>((from, to) =>
+        supabase
+          .from("purchase_orders")
+          .select("sku, ordered_qty, received_qty")
+          .eq("is_voided", false)
+          .eq("is_closed", false)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllSupabaseRows<{
+        sku: string;
+        factory_code: string;
+        main_qty: number;
+        part_qty: number;
+      }>((from, to) =>
+        supabase
+          .from("production_schedules")
+          .select("sku, factory_code, main_qty, part_qty")
+          .eq("is_voided", false)
+          .neq("status", "已完成")
+          .neq("sku", "")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
-    if (balRes.error) throw balRes.error;
-    if (resRes.error) throw resRes.error;
+    if (balRes.error) throw new Error(balRes.error.message);
+    if (resRes.error) throw new Error(resRes.error.message);
 
     const balances = (balRes.data ?? []) as InventoryBalanceRow[];
     const activeReservations = resRes.data ?? [];
@@ -271,6 +301,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => Boolean(s.can_stock_tx),
+    "您的帳號無修改安全庫存與儲位權限"
+  );
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
   }
@@ -285,14 +322,15 @@ export async function PATCH(req: NextRequest) {
     };
 
     const sku = (body.sku || "").trim();
-    const site = body.site_code;
-    if (!sku || !site) {
-      return NextResponse.json({ error: "請提供料號與廠區" }, { status: 400 });
+    const site = (body.site_code || "").trim().toUpperCase();
+    const supabase = getSupabaseServerClient();
+    const { allActive: validSites } = await getActiveSiteSets(supabase);
+    if (!sku || !site || !validSites.has(site)) {
+      return NextResponse.json({ error: "請提供有效料號與啟用廠區" }, { status: 400 });
     }
 
     const cond = (body.stock_condition || "成品").trim();
     const color = (body.color_code || "無").trim() || "無";
-    const supabase = getSupabaseServerClient();
 
     const { data, error } = await supabase
       .from("inventory_balances")

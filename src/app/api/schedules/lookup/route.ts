@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff } from "@/lib/serverAuth";
+import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
 
 export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
   if (!isSupabaseConfigured()) {
     return NextResponse.json({ items: [] });
   }
@@ -20,11 +25,13 @@ export async function GET(req: NextRequest) {
       .select("*")
       .eq("is_voided", false)
       .order("ship_date", { ascending: true })
-      .limit(80);
+      .limit(pickupOnly ? 200 : 80);
 
     if (pickupOnly) {
-      // 客戶自取必須包含「已完成」（剛完工待客人來取貨）與製作中的單據
-      query = query.eq("delivery_method", "客戶自取");
+      // 客戶自取僅顯示近 30 天與未來單據，避免歷史舊單塞滿上限導致新單消失
+      query = query
+        .eq("delivery_method", "客戶自取")
+        .gte("ship_date", getTaiwanDateOffsetIso(-30));
     } else if (sku) {
       query = query.eq("sku", sku).neq("status", "已完成");
     } else {
