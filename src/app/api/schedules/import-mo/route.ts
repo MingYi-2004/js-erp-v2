@@ -125,10 +125,8 @@ export async function POST(req: NextRequest) {
     }
 
     const body = (await req.json()) as {
-      mode?: "commit" | "ocr";
+      mode?: "commit";
       matches?: Array<{ schedule_id: string; mo_no: string }>;
-      imageBase64?: string;
-      mimeType?: string;
     };
 
     // 模式 2：確認批次寫入配對好的單號
@@ -144,80 +142,6 @@ export async function POST(req: NextRequest) {
         if (!error) updatedCount++;
       }
       return NextResponse.json({ ok: true, updatedCount });
-    }
-
-    // 模式 3：截圖 Ctrl+V Gemini AI 辨識
-    if (body.mode === "ocr" && body.imageBase64) {
-      const apiKey = process.env.GEMINI_API_KEY?.trim();
-      if (!apiKey) {
-        return NextResponse.json(
-          { error: "尚未設定 GEMINI_API_KEY，可先使用「上傳 .xlsx」或 Enter 連打補單號" },
-          { status: 400 }
-        );
-      }
-
-      const geminiResp = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  {
-                    text: '請辨識這張上華 ERP 畫面截圖中的「客戶名稱」與「製造單號」（通常為 OO 開頭或 7~12 碼數字），只回傳純 JSON 陣列格式：[{"customer":"客戶名","mo_no":"OO1151213001"}]，不要加任何說明文字。',
-                  },
-                  {
-                    inline_data: {
-                      mime_type: body.mimeType || "image/png",
-                      data: body.imageBase64,
-                    },
-                  },
-                ],
-              },
-            ],
-          }),
-        }
-      );
-
-      if (!geminiResp.ok) {
-        return NextResponse.json({ error: "Gemini 影像辨識失敗，請稍後重試" }, { status: 502 });
-      }
-
-      const gJson = (await geminiResp.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const rawText = gJson.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-      const jsonMatch = rawText.match(/\[[\s\S]*\]/);
-      let pairs: ParsedMoPair[] = [];
-      if (jsonMatch) {
-        try {
-          const parsed = JSON.parse(jsonMatch[0]) as Array<{ customer?: string; mo_no?: string }>;
-          pairs = parsed
-            .filter((p) => p.customer && p.mo_no)
-            .map((p) => ({
-              customer: String(p.customer).trim(),
-              mo_no: normalizeMo(String(p.mo_no)),
-            }));
-        } catch {
-          pairs = [];
-        }
-      }
-
-      const { data: pendingData } = await supabase
-        .from("production_schedules")
-        .select("id, factory_code, ship_date, customer_name, main_qty, part_qty, spec_note")
-        .eq("is_voided", false)
-        .eq("shanghua_mo_no", "")
-        .order("ship_date", { ascending: true });
-
-      const result = matchPairsToPending(pairs, (pendingData ?? []) as PendingRow[]);
-      return NextResponse.json({
-        ok: true,
-        parsedCount: pairs.length,
-        ...result,
-      });
     }
 
     return NextResponse.json({ error: "無效的請求格式" }, { status: 400 });

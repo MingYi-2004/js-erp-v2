@@ -173,6 +173,43 @@ function formatDateTimeShort(iso: string | null): string {
   return `${m}/${day} ${hh}:${mm}`;
 }
 
+function formatDateYmd(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+const SCHEDULE_ELBOW_RE =
+  /水平90|垂直90|45°|45L|45U|45D|L型|T型|U型|D型|X型|垂直上T|垂直下T|右側彎通|左側彎通|平行上T|平行下T|彎頭|三通|十字/;
+
+function isElbowScheduleItem(item: ProductionScheduleItem): boolean {
+  const hay = `${item.spec_summary || ""} ${item.spec_note || ""}`.toUpperCase();
+  return item.attribute === "彎頭" || SCHEDULE_ELBOW_RE.test(hay);
+}
+
+function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
+  const parts = (specNote || "")
+    .split("｜")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let projectName = "";
+  const rest: string[] = [];
+  for (const p of parts) {
+    if (p.startsWith("工程:")) {
+      projectName = p.slice(3).trim();
+    } else {
+      rest.push(p);
+    }
+  }
+  const cleanSpec = (specSummary || "").trim() || rest[0] || "";
+  const extraNote = rest.filter((p) => p !== cleanSpec).join("｜");
+  return { projectName, cleanSpec, extraNote };
+}
+
 export function ErpAppShell() {
   const [activeTab, setActiveTab] = useState<NavTabId>("catalog");
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
@@ -235,6 +272,7 @@ export function ErpAppShell() {
   const [selectedInvItem, setSelectedInvItem] = useState<ActiveInventoryItem | null>(null);
   const [selectedReservation, setSelectedReservation] = useState<ReservationItem | null>(null);
   const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
+  const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
   const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
   const [supplierPortalName, setSupplierPortalName] = useState<string | null>(null);
   const [previewSchedule, setPreviewSchedule] = useState<ProductionScheduleItem | null>(null);
@@ -725,6 +763,7 @@ export function ErpAppShell() {
     setSelectedInvItem(null);
     setSelectedReservation(null);
     setSelectedSchedule(null);
+    setSelectedScheduleGroup([]);
     setSelectedPickup(null);
     setMobileSheetOpen(false);
   };
@@ -771,13 +810,23 @@ export function ErpAppShell() {
     setMobileSheetOpen(true);
   };
 
-  const handleSelectSchedule = (item: ProductionScheduleItem) => {
-    if (selectedSchedule?.id === item.id) {
+  const handleSelectSchedule = (
+    item: ProductionScheduleItem,
+    groupItems?: ProductionScheduleItem[]
+  ) => {
+    const nextGroup = groupItems && groupItems.length > 0 ? groupItems : [item];
+    if (
+      selectedSchedule &&
+      (selectedSchedule.id === item.id ||
+        selectedScheduleGroup.some((x) => x.id === item.id))
+    ) {
       setSelectedSchedule(null);
+      setSelectedScheduleGroup([]);
       setMobileSheetOpen(false);
       return;
     }
     setSelectedSchedule(item);
+    setSelectedScheduleGroup(nextGroup);
     setMobileSheetOpen(true);
   };
 
@@ -822,38 +871,64 @@ export function ErpAppShell() {
 
   const handleSaveEditSchedule = async () => {
     if (!selectedSchedule) return;
+    const activeGroup =
+      selectedScheduleGroup.length > 0 &&
+      selectedScheduleGroup.some((x) => x.id === selectedSchedule.id)
+        ? selectedScheduleGroup
+        : [selectedSchedule];
+    const nextMo = editSchedMoSuffix.trim() ? `OO${editSchedMoSuffix.trim()}` : "";
     setEditSchedError("");
     setEditSchedSaving(true);
     try {
-      const res = await fetch(`/api/schedules/${encodeURIComponent(selectedSchedule.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update",
-          customer_name: editSchedCustomer.trim(),
-          ship_date: editSchedDate,
-          factory_code: editSchedFactory,
+      const updatedItems: ProductionScheduleItem[] = [];
+      for (const target of activeGroup) {
+        const isPrimary = target.id === selectedSchedule.id;
+        const payload = isPrimary
+          ? {
+              action: "update",
+              customer_name: editSchedCustomer.trim(),
+              ship_date: editSchedDate,
+              factory_code: editSchedFactory,
+              delivery_method: editSchedDelivery,
+              shanghua_mo_no: nextMo,
+              sku: editSchedSku,
+              attribute: editSchedAttr,
+              qty: editSchedQty,
+              spec_note: editSchedNote.trim(),
+            }
+          : {
+              action: "update",
+              customer_name: editSchedCustomer.trim(),
+              ship_date: editSchedDate,
+              delivery_method: editSchedDelivery,
+              shanghua_mo_no: nextMo,
+            };
+        const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem; error?: string };
+        if (!res.ok || !json.ok || !json.item) {
+          setEditSchedError(json.error || "修改失敗");
+          return;
+        }
+        updatedItems.push({
+          ...target,
+          ...json.item,
           delivery_method: editSchedDelivery,
-          shanghua_mo_no: editSchedMoSuffix.trim() ? `OO${editSchedMoSuffix.trim()}` : "",
-          sku: editSchedSku,
-          attribute: editSchedAttr,
-          qty: editSchedQty,
-          spec_note: editSchedNote.trim(),
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem; error?: string };
-      if (!res.ok || !json.ok || !json.item) {
-        setEditSchedError(json.error || "修改失敗");
-        return;
+          ...(isPrimary
+            ? {
+                sku: editSchedSku,
+                spec_summary: editSchedSpec,
+                unit: editSchedUnit,
+              }
+            : {}),
+        });
       }
-      setSelectedSchedule({
-        ...selectedSchedule,
-        ...json.item,
-        delivery_method: editSchedDelivery,
-        sku: editSchedSku,
-        spec_summary: editSchedSpec,
-        unit: editSchedUnit,
-      });
+      const nextPrimary = updatedItems.find((u) => u.id === selectedSchedule.id) ?? updatedItems[0];
+      setSelectedSchedule(nextPrimary);
+      setSelectedScheduleGroup(updatedItems);
       setEditSchedOpen(false);
       setScheduleRefreshSignal((n) => n + 1);
       setInventoryRefreshSignal((n) => n + 1);
@@ -866,29 +941,46 @@ export function ErpAppShell() {
 
   const handleQuickSchedulePatch = async (
     s: ProductionScheduleItem,
-    patch: Record<string, unknown>
+    patch: Record<string, unknown>,
+    applyToGroupItems?: ProductionScheduleItem[]
   ) => {
-    const res = await fetch(`/api/schedules/${encodeURIComponent(s.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
-    if (res.ok && json.ok && json.item) {
-      setSelectedSchedule({
-        ...s,
-        ...json.item,
-        ...(patch.delivery_method ? { delivery_method: patch.delivery_method as DeliveryMethod } : {}),
+    const targets = applyToGroupItems && applyToGroupItems.length > 0 ? applyToGroupItems : [s];
+    const updatedMap = new Map<string, ProductionScheduleItem>();
+    for (const target of targets) {
+      if (target.is_voided) continue;
+      const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
       });
+      const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
+      if (res.ok && json.ok && json.item) {
+        updatedMap.set(target.id, {
+          ...target,
+          ...json.item,
+          ...(patch.delivery_method
+            ? { delivery_method: patch.delivery_method as DeliveryMethod }
+            : {}),
+        });
+      }
+    }
+    if (updatedMap.size > 0) {
+      setSelectedSchedule((prev) => (prev && updatedMap.has(prev.id) ? updatedMap.get(prev.id)! : prev));
+      setSelectedScheduleGroup((prev) =>
+        prev.map((it) => (updatedMap.has(it.id) ? updatedMap.get(it.id)! : it))
+      );
       setScheduleRefreshSignal((n) => n + 1);
     }
   };
 
-  const handleVoidSchedule = (s: ProductionScheduleItem) => {
+  const handleVoidSchedule = (s: ProductionScheduleItem, groupItems?: ProductionScheduleItem[]) => {
+    const targets = (groupItems && groupItems.length > 0 ? groupItems : [s]).filter((x) => !x.is_voided);
     setNoticeState({
       open: true,
       mode: "prompt",
-      message: `作廢排程「${s.customer_name} · ${s.shanghua_mo_no || "待補單號"}」｜操作人：${CURRENT_USER_NAME}`,
+      message: `作廢排程「${s.customer_name} · ${s.shanghua_mo_no || "待補單號"}」${
+        targets.length > 1 ? `（共 ${targets.length} 項品項一併作廢）` : ""
+      }｜操作人：${currentUserName}`,
       placeholder: "輸入作廢原因",
       requiredInput: false,
       confirmText: "確定作廢",
@@ -896,18 +988,27 @@ export function ErpAppShell() {
       danger: true,
       onConfirm: async (reason) => {
         closeNotice();
-        const res = await fetch(`/api/schedules/${encodeURIComponent(s.id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "void",
-            voided_by: currentUserName,
-            void_reason: (reason || "").trim() || "手動取消",
-          }),
-        });
-        const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
-        if (res.ok && json.ok && json.item) {
-          setSelectedSchedule({ ...s, ...json.item });
+        const updatedMap = new Map<string, ProductionScheduleItem>();
+        for (const target of targets) {
+          const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "void",
+              voided_by: currentUserName,
+              void_reason: (reason || "").trim() || "手動取消",
+            }),
+          });
+          const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
+          if (res.ok && json.ok && json.item) {
+            updatedMap.set(target.id, { ...target, ...json.item });
+          }
+        }
+        if (updatedMap.size > 0) {
+          setSelectedSchedule((prev) => (prev && updatedMap.has(prev.id) ? updatedMap.get(prev.id)! : prev));
+          setSelectedScheduleGroup((prev) =>
+            prev.map((it) => (updatedMap.has(it.id) ? updatedMap.get(it.id)! : it))
+          );
           setScheduleRefreshSignal((n) => n + 1);
           setInventoryRefreshSignal((n) => n + 1);
         }
@@ -1882,89 +1983,240 @@ export function ErpAppShell() {
     );
   };
 
-  const renderScheduleInfoPanel = (s: ProductionScheduleItem) => (
-    <div className="space-y-3.5 text-xs">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className={`text-sm font-bold text-[var(--foreground)] ${s.is_voided ? "doc-voided" : ""}`}>
-              {s.customer_name}
-            </p>
-            <p className={`mt-0.5 font-mono text-xs font-semibold ${s.is_voided ? "doc-voided" : ""}`}>
-              {s.shanghua_mo_no || "待補單號"}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedSchedule(null);
-              setMobileSheetOpen(false);
-            }}
-            aria-label="取消選取"
-            className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+  const renderScheduleInfoPanel = (
+    s: ProductionScheduleItem,
+    groupItems?: ProductionScheduleItem[]
+  ) => {
+    const items =
+      groupItems && groupItems.length > 0 && groupItems.some((x) => x.id === s.id)
+        ? groupItems
+        : [s];
+    const allVoided = items.every((x) => x.is_voided);
+    const anyVoidedItem = items.find((x) => x.is_voided) ?? null;
+    const issueItems = items.filter((x) => x.has_issue && !x.is_voided);
+    const factories = Array.from(new Set(items.map((x) => x.factory_code)));
+    const projectName =
+      items.map((x) => parseScheduleSpecMeta(x.spec_note, x.spec_summary).projectName).find(Boolean) ||
+      "";
+    const extraNotes = Array.from(
+      new Set(
+        items
+          .map((x) => parseScheduleSpecMeta(x.spec_note, x.spec_summary).extraNote)
+          .filter(Boolean)
+      )
+    );
+    const straightItems = items.filter((x) => !isElbowScheduleItem(x));
+    const elbowItems = items.filter((x) => isElbowScheduleItem(x));
 
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
-          <div>
-            <dt className="text-[var(--muted-foreground)]">生產廠區</dt>
-            <dd className="font-bold text-[var(--foreground)]">{s.factory_code}</dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">預定出貨日</dt>
-            <dd className="font-mono font-semibold text-[var(--foreground)]">
-              {s.ship_date}
-              {s.original_ship_date && (
-                <div className="text-[10px] text-[var(--error)]">原 {s.original_ship_date}</div>
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">主體 / 另件</dt>
-            <dd className="font-mono font-bold text-[var(--foreground)]">
-              {s.main_qty} / {s.part_qty}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">實產回報</dt>
-            <dd className="font-mono text-[var(--foreground)]">
-              {s.produced_main_qty} / {s.produced_part_qty}
-            </dd>
-          </div>
-          {s.sku && (
-            <div className="col-span-2">
-              <dt className="text-[var(--muted-foreground)]">綁定產編</dt>
-              <dd className="font-mono font-semibold text-[var(--foreground)]">{s.sku}</dd>
-            </div>
-          )}
-          <div className="col-span-2">
-            <dt className="text-[var(--muted-foreground)]">規格備註</dt>
-            <dd className="text-[var(--foreground)]">{s.spec_note || "-"}</dd>
-          </div>
-          {s.confirmed_by && (
-            <div className="col-span-2">
-              <dt className="text-[var(--muted-foreground)]">組長接單確認</dt>
-              <dd className="text-[var(--success)] font-medium">
-                {s.confirmed_by} · {formatDateTimeShort(s.confirmed_at)}
-              </dd>
-            </div>
-          )}
-        </dl>
+    const summarizeConfirm = (list: ProductionScheduleItem[]) => {
+      if (list.length === 0) return null;
+      const confirmed = list.filter((x) => Boolean(x.confirmed_by));
+      if (confirmed.length === 0) return { done: false, text: "待接單" };
+      const latest = confirmed[confirmed.length - 1];
+      return {
+        done: confirmed.length === list.length,
+        text: `${latest.confirmed_by}${latest.confirmed_at ? ` ${formatDateTimeShort(latest.confirmed_at)}` : ""}`,
+      };
+    };
 
-        {/* 快速切換：配送方式（公司送貨 ↔ 客戶自取）與進度狀態 */}
-        {!s.is_voided && (
-          <div className="space-y-2.5 border-t border-[var(--border)] pt-2.5">
-            <div className="space-y-1">
-              <span className="text-[var(--muted-foreground)]">配送方式</span>
+    const straightConfirm = summarizeConfirm(straightItems);
+    const elbowConfirm = summarizeConfirm(elbowItems);
+
+    return (
+      <div className="space-y-3 text-xs">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-3">
+          {/* 第一層：左（公司名/工程名稱、製造單號）｜ 右（下單日期、預交日期） */}
+          <div className="space-y-2">
+            <div className="flex items-start justify-between gap-2">
+              <div className={`min-w-0 flex-1 space-y-0.5 ${allVoided ? "doc-voided" : ""}`}>
+                <div className="flex items-baseline gap-1 min-w-0">
+                  <span className="shrink-0 text-[11px] text-[var(--muted-foreground)]">公司名：</span>
+                  <span className="text-sm font-bold text-[var(--foreground)] break-words">
+                    {s.customer_name}
+                  </span>
+                </div>
+                {projectName && (
+                  <div className="flex items-baseline gap-1 min-w-0">
+                    <span className="shrink-0 text-[11px] text-[var(--muted-foreground)]">工程名稱：</span>
+                    <span className="text-xs font-medium text-[var(--foreground)] break-words">
+                      {projectName}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="shrink-0 flex items-start gap-1.5 text-right">
+                <div>
+                  <div className="text-[10px] text-[var(--muted-foreground)]">下單日期</div>
+                  <div className="font-mono text-[11px] font-semibold text-[var(--foreground)] whitespace-nowrap">
+                    {formatDateYmd(s.created_at)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSchedule(null);
+                    setSelectedScheduleGroup([]);
+                    setMobileSheetOpen(false);
+                  }}
+                  aria-label="取消選取"
+                  className="hidden md:inline-flex rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-start justify-between gap-2">
+              <div className={`min-w-0 ${allVoided ? "doc-voided" : ""}`}>
+                <div className="text-[10px] text-[var(--muted-foreground)]">製造單號</div>
+                <div className="font-mono text-xs font-bold text-[var(--foreground)] break-all">
+                  {s.shanghua_mo_no || "待補單號"}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-[10px] text-[var(--muted-foreground)]">預交日期</div>
+                <div className="font-mono text-xs font-bold text-[var(--foreground)] whitespace-nowrap">
+                  {s.ship_date}
+                </div>
+                {s.original_ship_date && (
+                  <div className="font-mono text-[10px] text-[var(--error)] whitespace-nowrap">
+                    原 {s.original_ship_date}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 第二層：生產廠區 ｜ 接單狀態（直式 / 彎頭） */}
+          <div className="grid grid-cols-2 gap-2.5 border-t border-[var(--border)] pt-2.5">
+            <div>
+              <div className="text-[10px] text-[var(--muted-foreground)]">生產廠區</div>
+              <div className="mt-0.5 font-mono text-xs font-bold text-[var(--foreground)]">
+                {factories.join(" / ")}
+              </div>
+            </div>
+            <div className="text-right">
+              <div className="text-[10px] text-[var(--muted-foreground)]">接單狀態</div>
+              <div className="mt-0.5 space-y-0.5 text-[11px]">
+                {straightConfirm && (
+                  <div className="truncate">
+                    <span className="text-[var(--muted-foreground)]">直式：</span>
+                    <span
+                      className={
+                        straightConfirm.done
+                          ? "font-semibold text-[var(--success)]"
+                          : "font-medium text-[var(--muted-foreground)]"
+                      }
+                    >
+                      {straightConfirm.text}
+                    </span>
+                  </div>
+                )}
+                {elbowConfirm && (
+                  <div className="truncate">
+                    <span className="text-[var(--muted-foreground)]">彎頭：</span>
+                    <span
+                      className={
+                        elbowConfirm.done
+                          ? "font-semibold text-[var(--success)]"
+                          : "font-medium text-[var(--muted-foreground)]"
+                      }
+                    >
+                      {elbowConfirm.text}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* 第三層：規格備註（1. 2. 3. 完整顯示、隱藏產編）｜ 中間細分隔線 ｜ 右側數量與進度 */}
+          <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--muted-foreground)]">
+              <span>規格備註</span>
+              <span className="w-[104px] text-right">數量 / 進度</span>
+            </div>
+            <div className="divide-y divide-[var(--border)]/60 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              {items.map((it, idx) => {
+                const { cleanSpec } = parseScheduleSpecMeta(it.spec_note, it.spec_summary);
+                return (
+                  <div
+                    key={it.id}
+                    className={`flex items-stretch gap-2 px-2.5 py-2 ${it.is_voided ? "doc-voided" : ""}`}
+                  >
+                    <div className="min-w-0 flex-1 pr-1 leading-relaxed text-[11px] text-[var(--foreground)]">
+                      <span className="font-mono font-bold text-[var(--muted-foreground)] mr-1">
+                        {idx + 1}.
+                      </span>
+                      {factories.length > 1 && (
+                        <span className="mr-1 rounded border border-[var(--border)] bg-[var(--card)] px-1 py-0.5 font-mono text-[9px] font-bold">
+                          {it.factory_code}
+                        </span>
+                      )}
+                      <span className="font-medium break-words">{cleanSpec || "-"}</span>
+                    </div>
+                    <div className="w-[104px] shrink-0 border-l border-[var(--border)] pl-2 flex flex-col items-end justify-center gap-1">
+                      <div className="font-mono text-xs font-bold text-[var(--foreground)] whitespace-nowrap">
+                        {it.main_qty + it.part_qty} {it.unit || "支"}
+                      </div>
+                      {it.is_voided ? (
+                        <span className="text-[10px] font-semibold text-[var(--muted-foreground)]">
+                          已作廢
+                        </span>
+                      ) : (
+                        <select
+                          value={it.status}
+                          aria-label={`調整第 ${idx + 1} 項進度`}
+                          onChange={(e) =>
+                            void handleQuickSchedulePatch(it, {
+                              action: "report",
+                              status: e.target.value as ScheduleStatus,
+                            })
+                          }
+                          className={`w-full rounded border border-[var(--border)] bg-[var(--card)] px-1 py-0.5 text-[10px] font-bold ${
+                            it.status === "已完成"
+                              ? "text-[var(--success)]"
+                              : it.status === "日期有更動"
+                              ? "text-[var(--error)]"
+                              : it.status === "已確認接單" || it.status === "交期確定"
+                              ? "text-[var(--primary)]"
+                              : "text-[var(--foreground)]"
+                          }`}
+                        >
+                          {SCHEDULE_STATUSES.map((st) => (
+                            <option key={st} value={st} className="text-[var(--foreground)]">
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {extraNotes.length > 0 && (
+              <div className="rounded-lg bg-[var(--background)] px-2.5 py-1.5 text-[11px] text-[var(--secondary-foreground)]">
+                備註：{extraNotes.join("｜")}
+              </div>
+            )}
+          </div>
+
+          {/* 第四層：配送方式（公司送貨 / 客戶自取，整張單同步切換） */}
+          {!allVoided && (
+            <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+              <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">配送方式</span>
               <div className="grid grid-cols-2 gap-1.5">
                 {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() =>
-                      void handleQuickSchedulePatch(s, { action: "update", delivery_method: m })
+                      void handleQuickSchedulePatch(
+                        s,
+                        { action: "update", delivery_method: m },
+                        items
+                      )
                     }
                     className={`rounded-lg border py-1.5 text-xs font-bold transition-colors ${
                       s.delivery_method === m
@@ -1977,90 +2229,80 @@ export function ErpAppShell() {
                 ))}
               </div>
             </div>
+          )}
+        </div>
 
+        {/* 異常紀錄卡片 */}
+        {issueItems.length > 0 && (
+          <div className="rounded-xl border border-[var(--error)] bg-red-50/80 p-3.5 space-y-2">
+            <div className="font-bold text-[var(--error)]">現場異常回報</div>
             <div className="space-y-1">
-              <label className="text-[var(--muted-foreground)]">進度狀態</label>
-              <select
-                value={s.status}
-                onChange={(e) =>
-                  void handleQuickSchedulePatch(s, {
-                    action: "report",
-                    status: e.target.value as ScheduleStatus,
-                  })
-                }
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-semibold"
-              >
-                {SCHEDULE_STATUSES.map((st) => (
-                  <option key={st} value={st}>
-                    {st}
-                  </option>
-                ))}
-              </select>
+              {issueItems.map((it) => (
+                <div key={it.id} className="text-[var(--foreground)]">
+                  {it.issue_note || "未填寫說明"}
+                </div>
+              ))}
             </div>
+            <button
+              type="button"
+              onClick={() =>
+                void handleQuickSchedulePatch(
+                  issueItems[0],
+                  {
+                    action: "report",
+                    has_issue: false,
+                    issue_note: "",
+                  },
+                  issueItems
+                )
+              }
+              className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
+            >
+              解除異常標記
+            </button>
+          </div>
+        )}
+
+        {/* 作廢紀錄或底部操作鈕 */}
+        {allVoided && anyVoidedItem ? (
+          <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
+              <Ban className="h-3.5 w-3.5" />
+              此單已作廢
+            </div>
+            <div className="text-[var(--foreground)]">作廢人：{anyVoidedItem.voided_by || "-"}</div>
+            <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+              作廢時間：{formatDateTimeShort(anyVoidedItem.voided_at)}
+            </div>
+            <div className="text-[var(--foreground)]">原因：{anyVoidedItem.void_reason || "-"}</div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {canSchedule && (
+              <button
+                type="button"
+                onClick={() => openEditScheduleModal(s)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
+                修改 / 改期
+              </button>
+            )}
+            {canVoidDocs && (
+              <button
+                type="button"
+                onClick={() => handleVoidSchedule(s, items)}
+                className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                作廢此單
+              </button>
+            )}
           </div>
         )}
       </div>
-
-      {/* 異常紀錄卡片 */}
-      {s.has_issue && !s.is_voided && (
-        <div className="rounded-xl border border-[var(--error)] bg-red-50/80 p-3.5 space-y-2">
-          <div className="font-bold text-[var(--error)]">現場異常回報</div>
-          <div className="text-[var(--foreground)]">{s.issue_note || "未填寫說明"}</div>
-          <button
-            type="button"
-            onClick={() =>
-              void handleQuickSchedulePatch(s, {
-                action: "report",
-                has_issue: false,
-                issue_note: "",
-              })
-            }
-            className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
-          >
-            解除異常標記
-          </button>
-        </div>
-      )}
-
-      {/* 作廢紀錄或操作鈕 */}
-      {s.is_voided ? (
-        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
-          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
-            <Ban className="h-3.5 w-3.5" />
-            此單已作廢
-          </div>
-          <div className="text-[var(--foreground)]">作廢人：{s.voided_by || "-"}</div>
-          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
-            作廢時間：{formatDateTimeShort(s.voided_at)}
-          </div>
-          <div className="text-[var(--foreground)]">原因：{s.void_reason || "-"}</div>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {canSchedule && (
-            <button
-              type="button"
-              onClick={() => openEditScheduleModal(s)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
-            >
-              <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
-              修改 / 改期
-            </button>
-          )}
-          {canVoidDocs && (
-            <button
-              type="button"
-              onClick={() => handleVoidSchedule(s)}
-              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
-            >
-              <Ban className="h-3.5 w-3.5" />
-              作廢此單
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
+    );
+  };
 
   const renderPoInfoPanel = (po: PurchaseOrderItem) => (
     <div className="space-y-3.5 text-xs">
@@ -2187,7 +2429,7 @@ export function ErpAppShell() {
       return renderPoInfoPanel(selectedPo);
     }
     if (activeTab === "schedules" && selectedSchedule) {
-      return renderScheduleInfoPanel(selectedSchedule);
+      return renderScheduleInfoPanel(selectedSchedule, selectedScheduleGroup);
     }
     if (activeTab === "reservations" && selectedReservation) {
       return renderReservationInfoPanel(selectedReservation, false);
@@ -2679,6 +2921,7 @@ export function ErpAppShell() {
                   if (!canViewSchedules) return;
                   setScheduleFocusDate(s.ship_date);
                   setSelectedSchedule(s);
+                  setSelectedScheduleGroup([s]);
                   setActiveTab("schedules");
                   setMobileSheetOpen(true);
                 }}
