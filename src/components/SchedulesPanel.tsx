@@ -228,11 +228,26 @@ function getStatusTextClass(status: ScheduleStatus): string {
 }
 
 interface MatchedMoPreview {
-  schedule_id: string;
+  group_key: string;
+  schedule_ids: string[];
   customer_name: string;
   factory_code: string;
   ship_date: string;
   mo_no: string;
+  excel_customer?: string;
+  excel_due_date?: string;
+}
+
+interface DiscrepancyMoPreview {
+  group_key: string;
+  schedule_ids: string[];
+  customer_name: string;
+  factory_code: string;
+  ship_date: string;
+  suggested_mo_no: string;
+  candidate_mo_nos: string[];
+  reason: string;
+  excel_due_date?: string;
 }
 
 interface SchedulesPanelProps {
@@ -553,8 +568,9 @@ export function SchedulesPanel({
   const [importPreview, setImportPreview] = useState<{
     parsedCount: number;
     matched: MatchedMoPreview[];
-    unmatched: Array<{ customer: string; mo_no: string }>;
+    discrepancies: DiscrepancyMoPreview[];
   } | null>(null);
+  const [discrepancyMap, setDiscrepancyMap] = useState<Record<string, DiscrepancyMoPreview>>({});
   const [importTip, setImportTip] = useState("");
 
   const handleExcelUpload = async (file: File) => {
@@ -574,16 +590,22 @@ export function SchedulesPanel({
         error?: string;
         parsedCount?: number;
         matched?: MatchedMoPreview[];
-        unmatched?: Array<{ customer: string; mo_no: string }>;
+        discrepancies?: DiscrepancyMoPreview[];
       };
       if (!res.ok || !json.ok) {
         setImportError(json.error || "Excel 解析失敗");
         return;
       }
+      const nextDiscrepancies = json.discrepancies ?? [];
+      const nextMap: Record<string, DiscrepancyMoPreview> = {};
+      for (const d of nextDiscrepancies) {
+        nextMap[d.group_key] = d;
+      }
+      setDiscrepancyMap(nextMap);
       setImportPreview({
         parsedCount: json.parsedCount ?? 0,
         matched: json.matched ?? [],
-        unmatched: json.unmatched ?? [],
+        discrepancies: nextDiscrepancies,
       });
     } catch {
       setImportError("上傳失敗，請重試");
@@ -604,7 +626,7 @@ export function SchedulesPanel({
         body: JSON.stringify({
           mode: "commit",
           matches: importPreview.matched.map((m) => ({
-            schedule_id: m.schedule_id,
+            schedule_ids: m.schedule_ids,
             mo_no: m.mo_no,
           })),
         }),
@@ -614,8 +636,12 @@ export function SchedulesPanel({
         setImportError(json.error || "批次寫入失敗");
         return;
       }
-      setImportTip(`已成功補齊 ${json.updatedCount ?? 0} 筆製造單號`);
-      setImportPreview(null);
+      const remainWarn =
+        importPreview.discrepancies.length > 0
+          ? `；另有 ${importPreview.discrepancies.length} 單有誤差已停止自動輸入，請依下方灰色單號確認後儲存`
+          : "";
+      setImportTip(`已成功補齊 ${json.updatedCount ?? 0} 張製造單號${remainWarn}`);
+      setImportPreview((prev) => (prev ? { ...prev, matched: [] } : null));
       onChanged();
       void fetchSchedules();
     } catch {
@@ -646,6 +672,12 @@ export function SchedulesPanel({
         )
       );
       setMoDrafts((prev) => {
+        const next = { ...prev };
+        delete next[group.groupKey];
+        return next;
+      });
+      setDiscrepancyMap((prev) => {
+        if (!prev[group.groupKey]) return prev;
         const next = { ...prev };
         delete next[group.groupKey];
         return next;
@@ -1892,19 +1924,31 @@ export function SchedulesPanel({
 
             {importPreview && (
               <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3 space-y-2 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-[var(--site-js1-text)]">
-                    解析 {importPreview.parsedCount} 筆，成功配對 {importPreview.matched.length} 筆
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="font-bold text-[var(--site-js1-text)]">
+                      解析報表 {importPreview.parsedCount} 張訂單：精準配對 {importPreview.matched.length} 單
+                      {importPreview.discrepancies.length > 0 && (
+                        <span className="ml-2 text-[var(--error)]">
+                          · 誤差待確認 {importPreview.discrepancies.length} 單（已停止自動輸入）
+                        </span>
+                      )}
+                    </div>
+                    {importPreview.discrepancies.length > 0 && (
+                      <div className="text-[11px] text-[var(--secondary-foreground)]">
+                        出現誤差之單據已於下方標註「請確認製單號碼」並以灰色顯示報表 OO 單號提醒，確認無誤後直接輸入並儲存即可。
+                      </div>
+                    )}
+                  </div>
                   {importPreview.matched.length > 0 && (
                     <button
                       type="button"
                       disabled={importBusy}
                       onClick={() => void handleCommitMatchedMos()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                      className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      一鍵寫入 ({importPreview.matched.length})
+                      一鍵寫入精準單 ({importPreview.matched.length})
                     </button>
                   )}
                 </div>
@@ -1912,11 +1956,11 @@ export function SchedulesPanel({
                   <div className="space-y-1 max-h-40 overflow-y-auto">
                     {importPreview.matched.map((m) => (
                       <div
-                        key={m.schedule_id}
+                        key={m.group_key}
                         className="flex items-center justify-between rounded bg-[var(--card)] px-2.5 py-1.5 font-mono text-[11px]"
                       >
                         <span className="font-sans font-semibold">
-                          {m.customer_name}（{m.factory_code} · {m.ship_date}）
+                          {m.customer_name}（{m.factory_code} · 預交 {m.excel_due_date || m.ship_date}）
                         </span>
                         <strong className="text-[var(--primary)]">{m.mo_no}</strong>
                       </div>
@@ -1945,8 +1989,15 @@ export function SchedulesPanel({
                 <tbody className="divide-y divide-[var(--border)]">
                   {pendingMoGroups.map((group, idx) => {
                     const factories = Array.from(new Set(group.items.map((i) => i.factory_code)));
+                    const disc = discrepancyMap[group.groupKey];
+                    const suggestedSuffix = disc
+                      ? disc.suggested_mo_no.replace(/^OO/i, "")
+                      : "";
                     return (
-                      <tr key={group.groupKey} className="hover:bg-[var(--secondary)]/40">
+                      <tr
+                        key={group.groupKey}
+                        className={disc ? "bg-amber-50/50 hover:bg-amber-50/80" : "hover:bg-[var(--secondary)]/40"}
+                      >
                         <td className="px-3 py-2.5 font-mono whitespace-nowrap align-top">
                           {group.ship_date}
                         </td>
@@ -1976,10 +2027,25 @@ export function SchedulesPanel({
                               </div>
                             ))}
                           </div>
+                          {disc && (
+                            <div className="pt-1 text-[11px] leading-snug">
+                              <span className="font-bold text-[var(--error)]">請確認製單號碼：</span>
+                              <span className="font-mono text-[var(--muted-foreground)]">
+                                {disc.candidate_mo_nos.join(" / ")}
+                              </span>
+                              <div className="text-[10px] text-[var(--warning)]">
+                                {disc.reason}
+                              </div>
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 align-top">
                           <div className="flex items-center gap-1.5 max-w-[240px]">
-                            <div className="flex flex-1 items-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--background)] focus-within:border-[var(--primary)]">
+                            <div
+                              className={`flex flex-1 items-center overflow-hidden rounded-lg border bg-[var(--background)] focus-within:border-[var(--primary)] ${
+                                disc ? "border-[var(--warning)]" : "border-[var(--border)]"
+                              }`}
+                            >
                               <span className="border-r border-[var(--border)] bg-[var(--secondary)] px-2 py-1.5 font-mono text-[11px] font-bold">
                                 OO
                               </span>
@@ -2003,8 +2069,8 @@ export function SchedulesPanel({
                                     void handleRapidSaveMoGroup(group, idx);
                                   }
                                 }}
-                                placeholder="1151213001"
-                                className="w-full bg-transparent px-2 py-1.5 font-mono text-xs focus:outline-none"
+                                placeholder={suggestedSuffix}
+                                className="w-full bg-transparent px-2 py-1.5 font-mono text-xs placeholder:text-[var(--muted-foreground)]/60 focus:outline-none"
                               />
                             </div>
                             <button
