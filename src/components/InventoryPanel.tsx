@@ -23,7 +23,7 @@ import {
 
 const MATRIX_FORMS = ["直式", "L", "T", "U", "D", "X", "45L", "45U", "45D"] as const;
 const BASE_WIDTHS = ["50W", "100W", "150W", "200W", "300W", "400W"];
-const MATERIAL_OPTIONS = ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"] as const;
+const MATERIAL_OPTIONS = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製"] as const;
 const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
 
 interface InventoryPanelProps {
@@ -64,11 +64,8 @@ function classifyForm(formType: string, specSummary: string): string {
 
 function matchMaterialGroup(itemMaterial: string, filterMaterial: string): boolean {
   if (!filterMaterial) return true;
-  if (filterMaterial === "鐵製") {
+  if (filterMaterial === "黑鐵製" || filterMaterial === "鐵製") {
     return itemMaterial === "鐵製" || itemMaterial === "黑鐵製";
-  }
-  if (filterMaterial === "其他") {
-    return !["鋁製", "鐵製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製"].includes(itemMaterial);
   }
   return itemMaterial === filterMaterial;
 }
