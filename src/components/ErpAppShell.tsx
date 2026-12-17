@@ -153,6 +153,9 @@ const DEPARTMENTS = ["全部單位", "管理部", "生管課", "行政課", "業
 const DEMO_COLLEAGUES: ColleagueOption[] = [];
 
 const RIGHT_PANEL_KEY = "js_erp_v2_right_panel_open";
+const RIGHT_PANEL_WIDTH_KEY = "js_erp_v2_right_panel_width";
+const RIGHT_PANEL_MIN_WIDTH = 300;
+const RIGHT_PANEL_DEFAULT_WIDTH = 384;
 const CURRENT_USER_NAME = "";
 const BASIC_VISIBLE_TABS: NavTabId[] = ["catalog", "calendar", "comms"];
 
@@ -236,6 +239,10 @@ function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
 export function ErpAppShell() {
   const [activeTab, setActiveTab] = useState<NavTabId>("calendar");
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(RIGHT_PANEL_DEFAULT_WIDTH);
+  const [isResizingRightPanel, setIsResizingRightPanel] = useState(false);
+  const rightPanelWidthRef = useRef<number>(RIGHT_PANEL_DEFAULT_WIDTH);
+  rightPanelWidthRef.current = rightPanelWidth;
   const [isOnline, setIsOnline] = useState(true);
   const [todayText, setTodayText] = useState("");
   const [pendingComms, setPendingComms] = useState(0);
@@ -675,9 +682,22 @@ export function ErpAppShell() {
     try {
       const saved = window.localStorage.getItem(RIGHT_PANEL_KEY);
       if (saved === "false") setRightPanelOpen(false);
+      const savedW = Number(window.localStorage.getItem(RIGHT_PANEL_WIDTH_KEY));
+      const maxW = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.floor(window.innerWidth / 3));
+      if (Number.isFinite(savedW) && savedW >= RIGHT_PANEL_MIN_WIDTH) {
+        setRightPanelWidth(Math.min(maxW, Math.round(savedW)));
+      } else {
+        setRightPanelWidth(Math.min(maxW, RIGHT_PANEL_DEFAULT_WIDTH));
+      }
     } catch {
       // ignore
     }
+
+    const onWindowResize = () => {
+      const maxW = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.floor(window.innerWidth / 3));
+      setRightPanelWidth((prev) => Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(maxW, prev)));
+    };
+    window.addEventListener("resize", onWindowResize);
 
     setIsOnline(navigator.onLine);
     const onOnline = () => setIsOnline(true);
@@ -686,6 +706,7 @@ export function ErpAppShell() {
     window.addEventListener("offline", onOffline);
 
     return () => {
+      window.removeEventListener("resize", onWindowResize);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
@@ -866,6 +887,55 @@ export function ErpAppShell() {
       cancelled = true;
     };
   }, [selectedReservation?.id, inventoryRefreshSignal, reservationRefreshSignal]);
+
+  const startResizeRightPanel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = rightPanelWidthRef.current;
+    setIsResizingRightPanel(true);
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const maxW = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.floor(window.innerWidth / 3));
+      const nextW = Math.round(
+        Math.max(RIGHT_PANEL_MIN_WIDTH, Math.min(maxW, startWidth + (startX - ev.clientX)))
+      );
+      setRightPanelWidth(nextW);
+    };
+
+    const onPointerUp = () => {
+      setIsResizingRightPanel(false);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      try {
+        window.localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(rightPanelWidthRef.current));
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+  };
+
+  const resetRightPanelWidth = () => {
+    const maxW = Math.max(RIGHT_PANEL_MIN_WIDTH, Math.floor(window.innerWidth / 3));
+    const nextW = Math.min(maxW, RIGHT_PANEL_DEFAULT_WIDTH);
+    setRightPanelWidth(nextW);
+    try {
+      window.localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(nextW));
+    } catch {
+      // ignore
+    }
+  };
 
   const toggleRightPanel = () => {
     setRightPanelOpen((prev) => {
@@ -2408,11 +2478,11 @@ export function ErpAppShell() {
             </div>
           </div>
 
-          {/* 第三層：規格備註（1. 2. 3. 完整顯示、隱藏產編）｜ 中間細分隔線 ｜ 右側數量與三階段操作（含退回上一步＆完工前異常回報） */}
+          {/* 第三層：規格與進度（排版 A：上排完整規格不擠壓、下排左數量進度＋右操作按鈕，穩定兩排內顯示） */}
           <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--muted-foreground)]">
-              <span>規格備註</span>
-              <span className="w-[122px] text-right">數量 / 進度</span>
+              <span>規格與進度</span>
+              <span className="font-mono text-[10px]">共 {items.length} 項</span>
             </div>
             <div className="divide-y divide-[var(--border)]/60 rounded-lg border border-[var(--border)] bg-[var(--background)]">
               {items.map((it, idx) => {
@@ -2424,9 +2494,10 @@ export function ErpAppShell() {
                 return (
                   <div
                     key={it.id}
-                    className={`flex items-stretch gap-2 px-2.5 py-2 ${it.is_voided ? "doc-voided" : ""}`}
+                    className={`px-2.5 py-2 space-y-1.5 ${it.is_voided ? "doc-voided" : ""}`}
                   >
-                    <div className="min-w-0 flex-1 pr-1 leading-relaxed text-[11px] text-[var(--foreground)]">
+                    {/* 第 1 排：完整產品規格（吃滿全寬，輕鬆 1~2 行顯示） */}
+                    <div className="leading-snug text-[11px] text-[var(--foreground)] break-words">
                       <span className="font-mono font-bold text-[var(--muted-foreground)] mr-1">
                         {idx + 1}.
                       </span>
@@ -2435,15 +2506,17 @@ export function ErpAppShell() {
                           {it.factory_code}
                         </span>
                       )}
-                      <span className="font-medium break-words">{cleanSpec || "-"}</span>
+                      <span className="font-semibold">{cleanSpec || "-"}</span>
                     </div>
-                    <div className="w-[122px] shrink-0 border-l border-[var(--border)] pl-2 flex flex-col items-end justify-center gap-1.5">
-                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+
+                    {/* 第 2 排：左（數量 · 狀態）｜ 右（推進 / 退回 / 異常回報） */}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 whitespace-nowrap">
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {it.main_qty + it.part_qty} {it.unit || "支"}
                         </span>
                         <span
-                          className={`text-[10px] font-bold ${
+                          className={`text-[11px] font-bold ${
                             it.is_voided
                               ? "text-[var(--muted-foreground)]"
                               : getScheduleStatusTextClass(it.status, it.confirmed_by)
@@ -3431,9 +3504,44 @@ export function ErpAppShell() {
           </main>
 
           {showRightPanel && (
-            <aside className="hidden md:flex md:sticky md:top-12 md:h-[calc(100vh-3rem)] md:w-76 lg:w-80 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--sidebar)] p-3.5 overflow-y-auto scrollbar-thin">
-              {renderInfoPanelContent()}
-            </aside>
+            <>
+              {/* 電腦／平板端：中央可按壓拖拉縮放把手（最大不超過整螢幕 1/3、雙擊恢復預設寬度） */}
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="拖拉調整右側詳細資訊欄寬度（雙擊恢復預設）"
+                title="左右拖拉調整寬度（最大整螢幕 1/3）｜雙擊恢復預設"
+                onPointerDown={startResizeRightPanel}
+                onDoubleClick={resetRightPanelWidth}
+                className={`hidden md:flex md:sticky md:top-12 md:h-[calc(100vh-3rem)] w-2 -mx-1 z-20 shrink-0 cursor-col-resize select-none touch-none items-center justify-center group`}
+              >
+                <div
+                  className={`h-full w-px transition-colors ${
+                    isResizingRightPanel
+                      ? "bg-[var(--primary)] w-[2px]"
+                      : "bg-[var(--border)] group-hover:bg-[var(--primary)]/80"
+                  }`}
+                />
+                <div
+                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-0.5 rounded-full border px-0.5 py-2 shadow-sm transition-all ${
+                    isResizingRightPanel
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)] scale-110"
+                      : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] group-hover:border-[var(--primary)] group-hover:text-[var(--primary)]"
+                  }`}
+                >
+                  <span className="h-1 w-1 rounded-full bg-current" />
+                  <span className="h-1 w-1 rounded-full bg-current" />
+                  <span className="h-1 w-1 rounded-full bg-current" />
+                </div>
+              </div>
+
+              <aside
+                style={{ width: `${rightPanelWidth}px` }}
+                className="hidden md:flex md:sticky md:top-12 md:h-[calc(100vh-3rem)] shrink-0 flex-col bg-[var(--sidebar)] p-3.5 overflow-y-auto scrollbar-thin"
+              >
+                {renderInfoPanelContent()}
+              </aside>
+            </>
           )}
         </div>
       </div>
