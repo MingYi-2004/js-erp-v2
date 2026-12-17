@@ -692,6 +692,28 @@ export function ErpAppShell() {
     void refreshAuthSession();
   }, [refreshAuthSession, orgRefreshSignal]);
 
+  // 視窗切回前景與每 30 秒輕量檢查登入狀態，確保管理者執行「全員強制登出」或停用帳號時即時踢回登入畫面
+  useEffect(() => {
+    if (!sessionUser) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshAuthSession();
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshAuthSession();
+      }
+    }, 30000);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+      window.clearInterval(interval);
+    };
+  }, [sessionUser, refreshAuthSession]);
+
   const handleLogout = async () => {
     await fetch("/api/auth/session", { method: "DELETE" });
     setSupplierPortalName(null);

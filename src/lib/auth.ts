@@ -25,6 +25,7 @@ export interface SessionPayload {
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   visible_tabs?: string[] | null;
+  iat?: number;
   exp: number;
 }
 

@@ -8,6 +8,7 @@ import {
   verifyPassword,
   type SessionPayload,
 } from "@/lib/auth";
+import { getStaffForceLogoutAt } from "@/lib/serverAuth";
 
 export async function GET(req: NextRequest) {
   const session = getSessionFromRequest(req);
@@ -90,6 +91,21 @@ export async function GET(req: NextRequest) {
       liveMember.is_admin || String(liveMember.display_name || "").trim() === "陳明義"
     );
 
+    if (!isAdmin) {
+      const revokedAt = await getStaffForceLogoutAt(supabase);
+      if (revokedAt > 0 && (session.iat ?? 0) < revokedAt) {
+        const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+        res.cookies.set(SESSION_COOKIE_NAME, "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 0,
+        });
+        return res;
+      }
+    }
+
     const refreshedUser: SessionPayload = {
       ...session,
       display_name: liveMember.display_name,
@@ -167,7 +183,8 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = getSupabaseServerClient();
-    const exp = Date.now() + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
+    const nowMs = Date.now();
+    const exp = nowMs + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
     let payload: SessionPayload | null = null;
 
     // 單一入口自動判別：優先比對內部同仁，未命中再比對協力廠名單（不對外區分入口）
@@ -225,6 +242,7 @@ export async function POST(req: NextRequest) {
           : Array.isArray(member.visible_tabs) && member.visible_tabs.length > 0
           ? member.visible_tabs
           : ["catalog", "calendar", "comms"],
+        iat: nowMs,
         exp,
       };
     } else if (sup && verifyPassword(password, sup.password_hash)) {
@@ -244,6 +262,7 @@ export async function POST(req: NextRequest) {
         can_stock_tx: false,
         can_reserve: false,
         can_ship_kiosk: false,
+        iat: nowMs,
         exp,
       };
     }

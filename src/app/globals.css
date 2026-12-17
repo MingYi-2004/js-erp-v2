@@ -75,6 +75,21 @@ textarea {
   border-radius: 999px;
 }
 
+/* 手機端隱藏捲軸軌道、電腦端固定捲軸槽寬度，杜絕切換分頁時內容左右縮排偏移 */
+@media (max-width: 767px) {
+  .scrollbar-thin {
+    scrollbar-width: none;
+  }
+  .scrollbar-thin::-webkit-scrollbar {
+    display: none;
+  }
+}
+@media (min-width: 768px) {
+  .scrollbar-thin {
+    scrollbar-gutter: stable;
+  }
+}
+
 /* 單據作廢刪除線（槓掉留底樣式） */
 .doc-voided {
   text-decoration: line-through;

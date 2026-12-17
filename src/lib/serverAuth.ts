@@ -9,6 +9,58 @@ export type AuthResult =
 
 export const DEFAULT_STAFF_VISIBLE_TABS = ["catalog", "calendar", "comms"] as const;
 
+const SYSTEM_CONFIG_OWNER = "__SYSTEM_CONFIG__";
+const FORCE_LOGOUT_TITLE = "staff_force_logout_at";
+
+/** 讀取最後一次「全員強制登出」時間戳（毫秒）；0 代表尚未觸發過 */
+export async function getStaffForceLogoutAt(supabase: SupabaseClient): Promise<number> {
+  try {
+    const { data } = await supabase
+      .from("team_memos")
+      .select("content")
+      .eq("owner_name", SYSTEM_CONFIG_OWNER)
+      .eq("title", FORCE_LOGOUT_TITLE)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const parsed = Number(data?.content || 0);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** 寫入「全員強制登出」時間戳（毫秒），立即作廢所有同事既有登入狀態 */
+export async function setStaffForceLogoutAt(
+  supabase: SupabaseClient,
+  timestampMs: number
+): Promise<void> {
+  const { data: existing } = await supabase
+    .from("team_memos")
+    .select("id")
+    .eq("owner_name", SYSTEM_CONFIG_OWNER)
+    .eq("title", FORCE_LOGOUT_TITLE)
+    .limit(1)
+    .maybeSingle();
+
+  if (existing?.id) {
+    const { error } = await supabase
+      .from("team_memos")
+      .update({ content: String(timestampMs), is_done: true })
+      .eq("id", existing.id);
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await supabase.from("team_memos").insert({
+      owner_name: SYSTEM_CONFIG_OWNER,
+      title: FORCE_LOGOUT_TITLE,
+      content: String(timestampMs),
+      is_pinned: false,
+      is_done: true,
+    });
+    if (error) throw new Error(error.message);
+  }
+}
+
 /**
  * 即時驗證登入 Cookie 並回查資料庫確認帳號仍啟用與最新權限
  * - 已停用帳號立即被拒絕存取 API
@@ -65,6 +117,14 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
     const isAdmin = Boolean(
       member.is_admin || String(member.display_name || "").trim() === "陳明義"
     );
+
+    // 若管理者執行過「全員強制登出」，踢除所有在該時間點之前登入的非管理者同事
+    if (!isAdmin) {
+      const revokedAt = await getStaffForceLogoutAt(supabase);
+      if (revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
+        return null;
+      }
+    }
 
     const visibleTabs = isAdmin
       ? null

@@ -17,6 +17,7 @@ import {
   Warehouse,
   ChevronDown,
   ChevronRight,
+  LogOut,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
@@ -151,6 +152,10 @@ export function AdminPanel({
   } | null>(null);
   const [resetPwdBusy, setResetPwdBusy] = useState(false);
   const [resetPwdNotice, setResetPwdNotice] = useState("");
+
+  // 一鍵強制所有同事登出
+  const [forceLogoutConfirmOpen, setForceLogoutConfirmOpen] = useState(false);
+  const [forceLogoutBusy, setForceLogoutBusy] = useState(false);
 
   // 單位 / 職位 共用新增編輯彈窗
   const [dictModalOpen, setDictModalOpen] = useState(false);
@@ -361,6 +366,26 @@ export function AdminPanel({
     } finally {
       setResetPwdBusy(false);
       setResetPwdTarget(null);
+    }
+  };
+
+  const handleConfirmForceLogoutAll = async () => {
+    setForceLogoutBusy(true);
+    try {
+      const res = await fetch("/api/auth/force-logout", { method: "POST" });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setResetPwdNotice(json.error || "執行全員強制登出失敗");
+        setForceLogoutConfirmOpen(false);
+        return;
+      }
+      setForceLogoutConfirmOpen(false);
+      setResetPwdNotice("已將所有同事強制踢回登入畫面（不含您本人），對方所有裝置須重新登入。");
+    } catch {
+      setForceLogoutConfirmOpen(false);
+      setResetPwdNotice("連線失敗，請稍後重試");
+    } finally {
+      setForceLogoutBusy(false);
     }
   };
 
@@ -1255,7 +1280,7 @@ export function AdminPanel({
                   <span className="text-[10px] text-[var(--primary)]">儲存順序中...</span>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                 {staffByDeptGroups.length > 0 && (
                   <button
                     type="button"
@@ -1265,6 +1290,16 @@ export function AdminPanel({
                     {allDeptsCollapsed ? "全部展開" : "全部收合"}
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={forceLogoutBusy}
+                  onClick={() => setForceLogoutConfirmOpen(true)}
+                  title="立即作廢所有同事的登入狀態，踢回登入畫面"
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)]/55 bg-[var(--card)] px-2 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                >
+                  <LogOut className="h-3 w-3" />
+                  全員登出
+                </button>
                 <button
                   type="button"
                   onClick={() => openStaffModal()}
@@ -2417,6 +2452,20 @@ export function AdminPanel({
         danger
         onConfirm={() => void handleConfirmResetPassword()}
         onCancel={() => setResetPwdTarget(null)}
+      />
+
+      <NoticeDialog
+        open={forceLogoutConfirmOpen}
+        mode="confirm"
+        title="貼心提醒"
+        message="確定要將所有同事（不含您本人）強制踢回登入畫面嗎？執行後所有同事目前手機與電腦裝置的登入狀態將立即失效，必須重新輸入帳號密碼登入。"
+        confirmText={forceLogoutBusy ? "處理中..." : "確認全員登出"}
+        cancelText="取消"
+        danger
+        onConfirm={() => void handleConfirmForceLogoutAll()}
+        onCancel={() => {
+          if (!forceLogoutBusy) setForceLogoutConfirmOpen(false);
+        }}
       />
 
       <NoticeDialog
