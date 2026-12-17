@@ -474,7 +474,7 @@ export function ErpAppShell() {
     let resolvedHome: NavTabId = "calendar";
     try {
       const raw = window.localStorage.getItem(homeTabStorageKey);
-      if (raw && NAV_ITEMS.some((n) => n.id === raw)) {
+      if (raw && raw !== "admin" && NAV_ITEMS.some((n) => n.id === raw)) {
         resolvedHome = raw as NavTabId;
       }
     } catch {
@@ -482,13 +482,10 @@ export function ErpAppShell() {
     }
     setHomeTab(resolvedHome);
 
-    // 每次重新開啟 APP 或切換帳號登入時，自動導向該員工設定的首頁（預設整合月曆）
+    // 每次重新開啟 APP 或切換帳號登入時，自動導向該員工設定的首頁（預設整合月曆；權限管理不可設為首頁）
     if (appliedHomeUserRef.current !== userSig) {
       appliedHomeUserRef.current = userSig;
-      const canEnter =
-        resolvedHome === "admin"
-          ? isAdminAccount
-          : visibleNavItems.some((v) => v.id === resolvedHome);
+      const canEnter = visibleNavItems.some((v) => v.id === resolvedHome);
       if (canEnter) {
         setActiveTab(resolvedHome);
       } else if (visibleNavItems.some((v) => v.id === "calendar")) {
@@ -497,9 +494,10 @@ export function ErpAppShell() {
         setActiveTab(visibleNavItems[0].id);
       }
     }
-  }, [sessionUser, homeTabStorageKey, isAdminAccount, visibleNavItems]);
+  }, [sessionUser, homeTabStorageKey, visibleNavItems]);
 
   const saveHomeTab = (nextHome: NavTabId) => {
+    if (nextHome === "admin") return;
     setHomeTab(nextHome);
     try {
       window.localStorage.setItem(homeTabStorageKey, nextHome);
@@ -3192,27 +3190,26 @@ export function ErpAppShell() {
           })}
         </nav>
 
-        {/* 權限管理固定置於左側最下方（僅管理者可見） */}
+        {/* 權限管理固定置於左側最下方（僅管理者可見，不可設為首頁） */}
         {isAdminAccount && (() => {
           const adminNav = NAV_ITEMS.find((i) => i.id === "admin");
           if (!adminNav) return null;
           const Icon = adminNav.icon;
           const isActive = activeTab === "admin";
-          const isHome = homeTab === "admin";
           return (
             <div className="border-t border-[var(--border)] p-2.5">
               <button
                 type="button"
+                disabled={editingDesktopHome}
                 onClick={() => {
-                  if (editingDesktopHome) {
-                    saveHomeTab("admin");
-                    return;
-                  }
+                  if (editingDesktopHome) return;
                   setActiveTab("admin");
                   setMobileSheetOpen(false);
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                  !editingDesktopHome && isActive
+                  editingDesktopHome
+                    ? "opacity-45 cursor-not-allowed text-[var(--muted-foreground)]"
+                    : isActive
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
@@ -3221,18 +3218,7 @@ export function ErpAppShell() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{adminNav.label}</span>
                 </span>
-                {editingDesktopHome ? (
-                  isHome ? (
-                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
-                      <Home className="h-2.5 w-2.5" />
-                      首頁
-                    </span>
-                  ) : (
-                    <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
-                      設為首頁
-                    </span>
-                  )
-                ) : adminNav.stageTag ? (
+                {!editingDesktopHome && adminNav.stageTag ? (
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
                       isActive
@@ -3817,7 +3803,6 @@ export function ErpAppShell() {
               if (!adminNav) return null;
               const Icon = adminNav.icon;
               const isActive = activeTab === "admin";
-              const isHome = homeTab === "admin";
               const pinIndex = mobileBarItems.findIndex((b) => b.id === adminNav.id);
               return (
                 <div className="border-t border-[var(--border)] p-2.5">
@@ -3841,31 +3826,6 @@ export function ErpAppShell() {
                     <span className="flex items-center gap-2 min-w-0">
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{adminNav.label}</span>
-                      {editingQuickBar && (
-                        <span
-                          role="button"
-                          tabIndex={0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            saveHomeTab("admin");
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              saveHomeTab("admin");
-                            }
-                          }}
-                          className={`shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
-                            isHome
-                              ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                              : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                          }`}
-                        >
-                          <Home className="h-2.5 w-2.5" />
-                          {isHome ? "首頁" : "設為首頁"}
-                        </span>
-                      )}
                     </span>
                     {editingQuickBar && (
                       pinIndex >= 0 ? (
