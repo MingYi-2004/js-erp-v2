@@ -1420,7 +1420,10 @@ export function InventoryPanel({
                               寬×高 \ 型式
                             </th>
                             {MATRIX_FORMS.map((f) => (
-                              <th key={f} className="min-w-[66px] md:min-w-[78px] px-1.5 md:px-2 py-2 font-semibold">
+                              <th
+                                key={f}
+                                className="min-w-[66px] md:min-w-[78px] px-1.5 md:px-2 py-2 font-semibold border-r border-[var(--border)]/65 last:border-r-0"
+                              >
                                 {f}
                               </th>
                             ))}
@@ -1438,7 +1441,7 @@ export function InventoryPanel({
                                   return (
                                     <td
                                       key={f}
-                                      className="px-1.5 py-1.5 text-[var(--muted-foreground)]/35"
+                                      className="px-1.5 py-1.5 text-[var(--muted-foreground)]/35 border-r border-[var(--border)]/65 last:border-r-0"
                                     >
                                       -
                                     </td>
@@ -1450,7 +1453,10 @@ export function InventoryPanel({
                                     parseFloat(b.body_thickness || "99")
                                 );
                                 return (
-                                  <td key={f} className="p-1 align-top">
+                                  <td
+                                    key={f}
+                                    className="p-1 align-top border-r border-[var(--border)]/65 last:border-r-0"
+                                  >
                                     <div className="space-y-1">
                                       {sortedByThick.map((it) => {
                                         const qtyVal = getSiteQty(it, matrixSite);

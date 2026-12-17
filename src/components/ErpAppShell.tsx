@@ -32,6 +32,7 @@ import {
   Pin,
   Check,
   RefreshCw,
+  Home,
 } from "lucide-react";
 import {
   DEFAULT_SITES,
@@ -215,7 +216,7 @@ function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
 }
 
 export function ErpAppShell() {
-  const [activeTab, setActiveTab] = useState<NavTabId>("catalog");
+  const [activeTab, setActiveTab] = useState<NavTabId>("calendar");
   const [rightPanelOpen, setRightPanelOpen] = useState(true);
   const [isOnline, setIsOnline] = useState(true);
   const [todayText, setTodayText] = useState("");
@@ -340,6 +341,11 @@ export function ErpAppShell() {
   const [editingQuickBar, setEditingQuickBar] = useState(false);
   const [quickBarTip, setQuickBarTip] = useState("");
 
+  // 個人預設開啟首頁（全站預設為整合月曆 calendar，手機與電腦端各自可調整）
+  const [homeTab, setHomeTab] = useState<NavTabId>("calendar");
+  const [editingDesktopHome, setEditingDesktopHome] = useState(false);
+  const appliedHomeUserRef = useRef<string | null>(null);
+
   // 手機端：置中詳情浮窗左右滑動關閉手勢
   const [detailSwipeX, setDetailSwipeX] = useState(0);
   const detailTouchRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
@@ -432,6 +438,50 @@ export function ErpAppShell() {
   }, []);
 
   const mobileBarStorageKey = `js_erp_v2_mobile_bar_${sessionUser?.id || sessionUser?.display_name || "default"}`;
+  const homeTabStorageKey = `js_erp_v2_home_tab_${sessionUser?.id || sessionUser?.display_name || "default"}`;
+
+  useEffect(() => {
+    if (!sessionUser || sessionUser.kind !== "staff") {
+      appliedHomeUserRef.current = null;
+      return;
+    }
+    const userSig = sessionUser.id || sessionUser.display_name;
+    let resolvedHome: NavTabId = "calendar";
+    try {
+      const raw = window.localStorage.getItem(homeTabStorageKey);
+      if (raw && NAV_ITEMS.some((n) => n.id === raw)) {
+        resolvedHome = raw as NavTabId;
+      }
+    } catch {
+      // ignore
+    }
+    setHomeTab(resolvedHome);
+
+    // 每次重新開啟 APP 或切換帳號登入時，自動導向該員工設定的首頁（預設整合月曆）
+    if (appliedHomeUserRef.current !== userSig) {
+      appliedHomeUserRef.current = userSig;
+      const canEnter =
+        resolvedHome === "admin"
+          ? isAdminAccount
+          : visibleNavItems.some((v) => v.id === resolvedHome);
+      if (canEnter) {
+        setActiveTab(resolvedHome);
+      } else if (visibleNavItems.some((v) => v.id === "calendar")) {
+        setActiveTab("calendar");
+      } else if (visibleNavItems[0]) {
+        setActiveTab(visibleNavItems[0].id);
+      }
+    }
+  }, [sessionUser, homeTabStorageKey, isAdminAccount, visibleNavItems]);
+
+  const saveHomeTab = (nextHome: NavTabId) => {
+    setHomeTab(nextHome);
+    try {
+      window.localStorage.setItem(homeTabStorageKey, nextHome);
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     try {
@@ -665,7 +715,9 @@ export function ErpAppShell() {
     setSuppliers([]);
     setPendingComms(0);
     setPendingMemos(0);
-    setActiveTab("catalog");
+    setEditingDesktopHome(false);
+    appliedHomeUserRef.current = null;
+    setActiveTab("calendar");
     void refreshAuthSession();
   };
 
@@ -2807,8 +2859,31 @@ export function ErpAppShell() {
               <span>{isOnline ? "已連線" : "離線"}</span>
             </span>
           </div>
-          <div className="text-[11px] font-mono text-[var(--muted-foreground)]">
-            {todayText || "—"}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-mono text-[var(--muted-foreground)]">
+              {todayText || "—"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditingDesktopHome((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                editingDesktopHome
+                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              }`}
+            >
+              {editingDesktopHome ? (
+                <>
+                  <Check className="h-3 w-3" />
+                  完成設定
+                </>
+              ) : (
+                <>
+                  <Home className="h-3 w-3" />
+                  設定首頁
+                </>
+              )}
+            </button>
           </div>
           <div className="grid grid-cols-2 gap-1.5 pt-0.5">
             <button
@@ -2846,16 +2921,21 @@ export function ErpAppShell() {
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
+            const isHome = homeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => {
+                  if (editingDesktopHome) {
+                    saveHomeTab(item.id);
+                    return;
+                  }
                   setActiveTab(item.id);
                   setMobileSheetOpen(false);
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                  isActive
+                  !editingDesktopHome && isActive
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
@@ -2864,7 +2944,18 @@ export function ErpAppShell() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{item.label}</span>
                 </span>
-                {item.stageTag && (
+                {editingDesktopHome ? (
+                  isHome ? (
+                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                      <Home className="h-2.5 w-2.5" />
+                      首頁
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                      設為首頁
+                    </span>
+                  )
+                ) : item.stageTag ? (
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
                       isActive
@@ -2874,7 +2965,7 @@ export function ErpAppShell() {
                   >
                     {item.stageTag}
                   </span>
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -2886,16 +2977,21 @@ export function ErpAppShell() {
           if (!adminNav) return null;
           const Icon = adminNav.icon;
           const isActive = activeTab === "admin";
+          const isHome = homeTab === "admin";
           return (
             <div className="border-t border-[var(--border)] p-2.5">
               <button
                 type="button"
                 onClick={() => {
+                  if (editingDesktopHome) {
+                    saveHomeTab("admin");
+                    return;
+                  }
                   setActiveTab("admin");
                   setMobileSheetOpen(false);
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
-                  isActive
+                  !editingDesktopHome && isActive
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 }`}
@@ -2904,7 +3000,18 @@ export function ErpAppShell() {
                   <Icon className="h-4 w-4 shrink-0" />
                   <span className="truncate">{adminNav.label}</span>
                 </span>
-                {adminNav.stageTag && (
+                {editingDesktopHome ? (
+                  isHome ? (
+                    <span className="shrink-0 inline-flex items-center gap-0.5 rounded-md bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                      <Home className="h-2.5 w-2.5" />
+                      首頁
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                      設為首頁
+                    </span>
+                  )
+                ) : adminNav.stageTag ? (
                   <span
                     className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] ${
                       isActive
@@ -2914,7 +3021,7 @@ export function ErpAppShell() {
                   >
                     {adminNav.stageTag}
                   </span>
-                )}
+                ) : null}
               </button>
             </div>
           );
@@ -3383,6 +3490,7 @@ export function ErpAppShell() {
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
+                const isHome = homeTab === item.id;
                 const pinIndex = mobileBarItems.findIndex((b) => b.id === item.id);
                 return (
                   <button
@@ -3403,9 +3511,34 @@ export function ErpAppShell() {
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center gap-2 min-w-0">
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
+                      {editingQuickBar && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            saveHomeTab(item.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              saveHomeTab(item.id);
+                            }
+                          }}
+                          className={`shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                            isHome
+                              ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          }`}
+                        >
+                          <Home className="h-2.5 w-2.5" />
+                          {isHome ? "首頁" : "設為首頁"}
+                        </span>
+                      )}
                     </span>
                     {editingQuickBar && (
                       pinIndex >= 0 ? (
@@ -3428,6 +3561,7 @@ export function ErpAppShell() {
               if (!adminNav) return null;
               const Icon = adminNav.icon;
               const isActive = activeTab === "admin";
+              const isHome = homeTab === "admin";
               const pinIndex = mobileBarItems.findIndex((b) => b.id === adminNav.id);
               return (
                 <div className="border-t border-[var(--border)] p-2.5">
@@ -3448,9 +3582,34 @@ export function ErpAppShell() {
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center gap-2 min-w-0">
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{adminNav.label}</span>
+                      {editingQuickBar && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            saveHomeTab("admin");
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              saveHomeTab("admin");
+                            }
+                          }}
+                          className={`shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                            isHome
+                              ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                          }`}
+                        >
+                          <Home className="h-2.5 w-2.5" />
+                          {isHome ? "首頁" : "設為首頁"}
+                        </span>
+                      )}
                     </span>
                     {editingQuickBar && (
                       pinIndex >= 0 ? (
