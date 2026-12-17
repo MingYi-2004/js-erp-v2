@@ -34,17 +34,43 @@ import {
 } from "@/lib/scheduleStatus";
 import {
   DEFAULT_SITES,
+  getSiteBadgeClass,
   getSiteLabel,
   SITE_LABELS,
+  siteSupportsLine,
   type CatalogItem,
   type DeliveryMethod,
   type DispatchAssignmentItem,
   type DispatchLineType,
+  type ProductionLineType,
   type ProductionScheduleItem,
   type ScheduleStatus,
   type SiteCode,
   type SiteItem,
 } from "@/types/erp";
+
+function inferProductLineType(
+  nature?: string | null,
+  attribute?: string | null,
+  specText?: string | null
+): ProductionLineType {
+  if (attribute === "配件") return "配件";
+  const hay = `${nature || ""} ${specText || ""}`;
+  if (nature === "線架" || hay.includes("線架")) return "線架";
+  if (nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
+  return "線槽";
+}
+
+function resolveDefaultFactoryForLine(
+  lineType: ProductionLineType,
+  currentFactory: SiteCode,
+  factories: SiteItem[]
+): SiteCode {
+  const curSite = factories.find((f) => f.code === currentFactory);
+  if (curSite && siteSupportsLine(curSite, lineType)) return currentFactory;
+  const matched = factories.find((f) => siteSupportsLine(f, lineType));
+  return matched ? matched.code : currentFactory;
+}
 
 const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
@@ -56,6 +82,7 @@ interface ScheduleProductLine {
   category: LineCategoryFilter;
   sku: string;
   specSummary: string;
+  nature: string;
   attribute: string;
   unit: string;
   qty: number;
@@ -71,6 +98,7 @@ function createEmptyLine(defaultFactory: SiteCode = "JS1"): ScheduleProductLine 
     category: "全部",
     sku: "",
     specSummary: "",
+    nature: "",
     attribute: "",
     unit: "",
     qty: 1,
@@ -456,7 +484,7 @@ export function SchedulesPanel({
   const [customerName, setCustomerName] = useState("");
   const [projectName, setProjectName] = useState("");
   const [shipDate, setShipDate] = useState(formatIso(new Date()));
-  const [factoryCode, setFactoryCode] = useState<"JS1" | "JSH">("JS1");
+  const [factoryCode, setFactoryCode] = useState<SiteCode>("JS1");
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("公司送貨");
   const [moSuffix, setMoSuffix] = useState("");
   const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
@@ -502,13 +530,14 @@ export function SchedulesPanel({
   }, [createOpen, fullMoNo]);
 
   const openCreateModal = () => {
+    const firstFactory = factoryCodes[0] || "JS1";
     setCustomerName("");
     setProjectName("");
     setShipDate(formatIso(new Date()));
-    setFactoryCode("JS1");
+    setFactoryCode(firstFactory);
     setDeliveryMethod("公司送貨");
     setMoSuffix("");
-    setLines([createEmptyLine()]);
+    setLines([createEmptyLine(firstFactory)]);
     setSpecNote("");
     setMoConflict({ exists: false, schedules: [], reservations: [] });
     setMoConfirmOpen(false);
@@ -523,7 +552,7 @@ export function SchedulesPanel({
 
   const addLine = () =>
     setLines((prev) => {
-      const lastFac = prev[prev.length - 1]?.factoryCode ?? "JS1";
+      const lastFac = prev[prev.length - 1]?.factoryCode ?? factoryCodes[0] ?? "JS1";
       return [...prev, createEmptyLine(lastFac)];
     });
   const removeLine = (key: string) =>
@@ -1249,7 +1278,19 @@ export function SchedulesPanel({
                 return lineKind === "線架" ? isRack : !isRack;
               });
 
-              const factories: string[] = factoryFilter ? [factoryFilter] : factoryCodes;
+              const baseFactories: string[] = factoryFilter ? [factoryFilter] : factoryCodes;
+              const factories: string[] = factoryFilter
+                ? baseFactories
+                : baseFactories.filter((code) => {
+                    const siteObj = activeFactories.find((s) => s.code === code);
+                    const hasExisting = kindRows.some((r) => !r.is_voided && r.factory_code === code);
+                    if (hasExisting) return true;
+                    if (lineKind === "線架") return siteSupportsLine(siteObj, "線架");
+                    return (
+                      siteSupportsLine(siteObj, "線槽") || siteSupportsLine(siteObj, "燈槽")
+                    );
+                  });
+              const displayFactories = factories.length > 0 ? factories : baseFactories;
 
               const calcCell = (rows: ProductionScheduleItem[]) => {
                 let main = 0;
@@ -1306,19 +1347,18 @@ export function SchedulesPanel({
                               <th className="w-[88px] px-2.5 py-2 font-semibold border-r border-[var(--border)]">
                                 日期
                               </th>
-                              {factories.map((fac) => (
+                              {displayFactories.map((fac) => (
                                 <th
                                   key={fac}
                                   className="px-1.5 py-2 text-center font-semibold border-r last:border-r-0 border-[var(--border)]"
                                 >
                                   <span
-                                    className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                      fac === "JS1"
-                                        ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                        : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                    }`}
+                                    className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                                      fac,
+                                      activeFactories
+                                    )}`}
                                   >
-                                    {fac}
+                                    {getSiteLabel(fac, activeFactories)}
                                   </span>
                                   <span className="ml-1 text-[10px] font-normal text-[var(--muted-foreground)]">
                                     主/彎
@@ -1368,7 +1408,7 @@ export function SchedulesPanel({
                                       {day.label}
                                     </button>
                                   </td>
-                                  {factories.map((fac) => {
+                                  {displayFactories.map((fac) => {
                                     const cellRows = kindRows.filter(
                                       (r) => r.factory_code === fac && r.ship_date === day.iso
                                     );
@@ -1429,7 +1469,7 @@ export function SchedulesPanel({
                               <td className="px-2.5 py-2 font-sans text-[var(--foreground)] border-r border-[var(--border)]">
                                 本週合計
                               </td>
-                              {factories.map((fac) => {
+                              {displayFactories.map((fac) => {
                                 const facTotal = calcCell(
                                   kindRows.filter((r) => r.factory_code === fac)
                                 );
@@ -1479,20 +1519,19 @@ export function SchedulesPanel({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[var(--border)]">
-                            {factories.map((fac) => {
+                            {displayFactories.map((fac) => {
                               const facAll = kindRows.filter((r) => r.factory_code === fac);
                               const facTotal = calcCell(facAll);
                               return (
                                 <tr key={fac}>
                                   <td className="px-2 py-2 font-bold border-r border-[var(--border)] bg-[var(--background)]/60">
                                     <span
-                                      className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] ${
-                                        fac === "JS1"
-                                          ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                          : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                      }`}
+                                      className={`inline-block rounded border px-1.5 py-0.5 font-mono text-[10px] ${getSiteBadgeClass(
+                                        fac,
+                                        activeFactories
+                                      )}`}
                                     >
-                                      {fac}
+                                      {getSiteLabel(fac, activeFactories)}
                                     </span>
                                   </td>
 
@@ -1841,31 +1880,52 @@ export function SchedulesPanel({
 
                   <div
                     className={`grid grid-cols-1 ${
-                      factoriesToShow.length >= 2
+                      factoriesToShow.length >= 3
+                        ? "lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
+                        : factoriesToShow.length === 2
                         ? "lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
                         : ""
                     }`}
                   >
-                    {factoriesToShow.map((fac) => (
+                    {factoriesToShow.map((fac) => {
+                      const facSite = activeFactories.find((s) => s.code === fac.code);
+                      const showRackStat =
+                        siteSupportsLine(facSite, "線架") ||
+                        fac.summary.rackMain > 0 ||
+                        fac.summary.rackElbow > 0;
+                      const showTrayStat =
+                        siteSupportsLine(facSite, "線槽") ||
+                        siteSupportsLine(facSite, "燈槽") ||
+                        fac.summary.trayMain > 0 ||
+                        fac.summary.trayElbow > 0;
+                      return (
                       <div key={fac.code} className="p-2.5 space-y-1.5">
                         <div className="flex items-center justify-between px-1 text-[11px]">
                           <span
-                            className={`rounded border px-2 py-0.5 font-bold ${
-                              fac.code === "JS1"
-                                ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                            }`}
+                            className={`rounded border px-2 py-0.5 font-bold ${getSiteBadgeClass(
+                              fac.code,
+                              activeFactories
+                            )}`}
                           >
-                            {fac.code}
+                            {getSiteLabel(fac.code, activeFactories)}
                           </span>
                           <span
                             className="font-mono text-[11px] text-[var(--muted-foreground)]"
                             title={`線架主體 ${fac.summary.rackMain} / 線架彎頭 ${fac.summary.rackElbow} / 線槽主體 ${fac.summary.trayMain} / 線槽彎頭 ${fac.summary.trayElbow}`}
                           >
-                            線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
-                            <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong> ｜ 線槽 主
-                            <strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
-                            <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                            {showRackStat && (
+                              <>
+                                線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
+                                <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong>
+                              </>
+                            )}
+                            {showRackStat && showTrayStat && " ｜ "}
+                            {showTrayStat && (
+                              <>
+                                線槽 主<strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
+                                <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                              </>
+                            )}
                           </span>
                         </div>
 
@@ -2006,7 +2066,8 @@ export function SchedulesPanel({
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               );
@@ -2317,31 +2378,52 @@ export function SchedulesPanel({
 
                 <div
                   className={`grid grid-cols-1 ${
-                    factoriesToShow.length >= 2
+                    factoriesToShow.length >= 3
+                      ? "lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
+                      : factoriesToShow.length === 2
                       ? "lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
                       : ""
                   }`}
                 >
-                  {factoriesToShow.map((fac) => (
+                  {factoriesToShow.map((fac) => {
+                    const facSite = activeFactories.find((s) => s.code === fac.code);
+                    const showRackStat =
+                      siteSupportsLine(facSite, "線架") ||
+                      fac.summary.rackMain > 0 ||
+                      fac.summary.rackElbow > 0;
+                    const showTrayStat =
+                      siteSupportsLine(facSite, "線槽") ||
+                      siteSupportsLine(facSite, "燈槽") ||
+                      fac.summary.trayMain > 0 ||
+                      fac.summary.trayElbow > 0;
+                    return (
                     <div key={fac.code} className="p-2.5 space-y-1.5">
                       <div className="flex items-center justify-between px-1 text-[11px]">
                         <span
-                          className={`rounded border px-2 py-0.5 font-bold ${
-                            fac.code === "JS1"
-                              ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                              : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                          }`}
+                          className={`rounded border px-2 py-0.5 font-bold ${getSiteBadgeClass(
+                            fac.code,
+                            activeFactories
+                          )}`}
                         >
-                          {fac.code}
+                          {getSiteLabel(fac.code, activeFactories)}
                         </span>
                         <span
                           className="font-mono text-[11px] text-[var(--muted-foreground)]"
                           title={`線架主體 ${fac.summary.rackMain} / 線架彎頭 ${fac.summary.rackElbow} / 線槽主體 ${fac.summary.trayMain} / 線槽彎頭 ${fac.summary.trayElbow}`}
                         >
-                          線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
-                          <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong> ｜ 線槽 主
-                          <strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
-                          <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                          {showRackStat && (
+                            <>
+                              線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
+                              <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong>
+                            </>
+                          )}
+                          {showRackStat && showTrayStat && " ｜ "}
+                          {showTrayStat && (
+                            <>
+                              線槽 主<strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
+                              <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                            </>
+                          )}
                         </span>
                       </div>
 
@@ -2519,7 +2601,8 @@ export function SchedulesPanel({
                         </div>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             );
@@ -2675,7 +2758,19 @@ export function SchedulesPanel({
             </div>
 
             <div className="space-y-2.5">
-              {lines.map((line, idx) => (
+              {lines.map((line, idx) => {
+                const detectedLineType: ProductionLineType | null = line.sku
+                  ? inferProductLineType(line.nature, line.attribute, line.specSummary)
+                  : line.category !== "全部"
+                  ? line.category
+                  : null;
+                const chosenSiteObj = activeFactories.find((f) => f.code === line.factoryCode);
+                const isCrossFactorySupport = Boolean(
+                  detectedLineType &&
+                    chosenSiteObj &&
+                    !siteSupportsLine(chosenSiteObj, detectedLineType)
+                );
+                return (
                 <div
                   key={line.key}
                   className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-2"
@@ -2685,7 +2780,7 @@ export function SchedulesPanel({
                       <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
                         品項 #{idx + 1}
                       </span>
-                      {/* 每個品項獨立選擇生產廠區 JS1 / JSH（支援同張單直式 JS1 + 彎頭 JSH） */}
+                      {/* 每個品項獨立選擇生產廠區（依製作內容自動帶入，並支援臨時跨廠改選） */}
                       <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
                         {factoryCodes.map((f) => (
                           <button
@@ -2716,10 +2811,19 @@ export function SchedulesPanel({
                               key={cat}
                               type="button"
                               onClick={() => {
+                                const autoFac =
+                                  cat !== "全部"
+                                    ? resolveDefaultFactoryForLine(
+                                        cat,
+                                        line.factoryCode,
+                                        activeFactories
+                                      )
+                                    : line.factoryCode;
                                 if (line.query.trim()) {
+                                  updateLine(line.key, { factoryCode: autoFac });
                                   searchLineSku(line.key, line.query, cat);
                                 } else {
-                                  updateLine(line.key, { category: cat });
+                                  updateLine(line.key, { category: cat, factoryCode: autoFac });
                                 }
                               }}
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
@@ -2746,6 +2850,15 @@ export function SchedulesPanel({
                     </div>
                   </div>
 
+                  {isCrossFactorySupport && detectedLineType && (
+                    <div className="flex items-center gap-1 rounded-md border border-[var(--warning)]/60 bg-amber-50/80 px-2 py-1 text-[10.5px] font-medium text-[var(--warning)]">
+                      <AlertCircle className="h-3 w-3 shrink-0" />
+                      <span>
+                        提醒：{getSiteLabel(line.factoryCode, activeFactories)} 目前未勾選「{detectedLineType}」產線（跨廠支援仍可建單）
+                      </span>
+                    </div>
+                  )}
+
                   {line.sku ? (
                     <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--primary)] bg-[var(--card)] px-2.5 py-1.5">
                       <div className="min-w-0">
@@ -2762,6 +2875,7 @@ export function SchedulesPanel({
                           updateLine(line.key, {
                             sku: "",
                             specSummary: "",
+                            nature: "",
                             attribute: "",
                             unit: "",
                             query: "",
@@ -2794,15 +2908,27 @@ export function SchedulesPanel({
                             <button
                               key={item.id}
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const prodLine = inferProductLineType(
+                                  item.nature,
+                                  item.attribute,
+                                  item.spec_summary
+                                );
+                                const nextFac = resolveDefaultFactoryForLine(
+                                  prodLine,
+                                  line.factoryCode,
+                                  activeFactories
+                                );
                                 updateLine(line.key, {
                                   sku: item.sku,
                                   specSummary: item.spec_summary,
+                                  nature: item.nature || "",
                                   attribute: item.attribute,
                                   unit: item.unit || "支",
+                                  factoryCode: nextFac,
                                   results: [],
-                                })
-                              }
+                                });
+                              }}
                               className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--secondary)]"
                             >
                               <div className="font-mono font-bold">{item.sku}</div>
@@ -2825,7 +2951,8 @@ export function SchedulesPanel({
                     onChange={(nextQty) => updateLine(line.key, { qty: nextQty })}
                   />
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 

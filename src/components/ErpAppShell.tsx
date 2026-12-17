@@ -47,6 +47,7 @@ import {
   getSiteBadgeClass,
   getSiteLabel,
   SITE_LABELS,
+  siteSupportsLine,
   type ActiveInventoryItem,
   type BomComponentInfo,
   type CatalogItem,
@@ -56,6 +57,7 @@ import {
   type DispatchLineType,
   type InventoryBalanceRow,
   type NavTabId,
+  type ProductionLineType,
   type ProductionScheduleItem,
   type PurchaseOrderItem,
   type ReservationItem,
@@ -638,6 +640,7 @@ export function ErpAppShell() {
   const [editSchedMoSuffix, setEditSchedMoSuffix] = useState("");
   const [editSchedSku, setEditSchedSku] = useState("");
   const [editSchedSpec, setEditSchedSpec] = useState("");
+  const [editSchedNature, setEditSchedNature] = useState("");
   const [editSchedAttr, setEditSchedAttr] = useState("");
   const [editSchedUnit, setEditSchedUnit] = useState("支");
   const [editSchedQty, setEditSchedQty] = useState(1);
@@ -979,6 +982,7 @@ export function ErpAppShell() {
     setEditSchedMoSuffix((s.shanghua_mo_no || "").replace(/^OO/i, ""));
     setEditSchedSku(s.sku || "");
     setEditSchedSpec(s.spec_summary || parsed.cleanSpec || s.sku || "");
+    setEditSchedNature(s.nature || "");
     setEditSchedAttr(s.attribute || "");
     setEditSchedUnit(s.unit || "支");
     setEditSchedQty(Math.max(1, s.main_qty + s.part_qty));
@@ -4172,18 +4176,18 @@ export function ErpAppShell() {
             <div className="space-y-1.5">
               <span className="block font-semibold text-[var(--foreground)]">出貨廠區</span>
               <div className="grid grid-cols-3 gap-2">
-                {(["JS1", "JSH", "W3"] as SiteCode[]).map((s) => (
+                {activeSites.map((s) => (
                   <button
-                    key={s}
+                    key={s.code}
                     type="button"
-                    onClick={() => setEditResSite(s)}
+                    onClick={() => setEditResSite(s.code)}
                     className={`rounded-lg border-2 py-2 text-xs font-bold transition-all ${
-                      editResSite === s
+                      editResSite === s.code
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    {SITE_LABELS[s]}
+                    {s.name}
                   </button>
                 ))}
               </div>
@@ -4331,22 +4335,56 @@ export function ErpAppShell() {
             </div>
             <div>
               <span className="mb-1 block font-semibold">生產廠區</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(["JS1", "JSH"] as const).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setEditSchedFactory(f)}
-                    className={`rounded-lg border-2 py-2 text-xs font-bold ${
-                      editSchedFactory === f
-                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "border-[var(--border)] bg-[var(--background)]"
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
+              {(() => {
+                const editFactories = activeSites.filter((st) => st.site_type === "factory");
+                const list =
+                  editFactories.length > 0
+                    ? editFactories
+                    : DEFAULT_SITES.filter((st) => st.site_type === "factory");
+                const curLineType: ProductionLineType | null =
+                  editSchedSku || editSchedSpec
+                    ? editSchedAttr === "配件"
+                      ? "配件"
+                      : editSchedNature === "線架" || editSchedSpec.includes("線架")
+                      ? "線架"
+                      : editSchedNature === "燈槽" || editSchedSpec.includes("燈槽")
+                      ? "燈槽"
+                      : "線槽"
+                    : null;
+                const chosenSite = list.find((st) => st.code === editSchedFactory);
+                const crossSupportWarn = Boolean(
+                  curLineType && chosenSite && !siteSupportsLine(chosenSite, curLineType)
+                );
+                return (
+                  <div className="space-y-1">
+                    <div
+                      className={`grid gap-1.5 ${
+                        list.length >= 3 ? "grid-cols-3" : "grid-cols-2"
+                      }`}
+                    >
+                      {list.map((f) => (
+                        <button
+                          key={f.code}
+                          type="button"
+                          onClick={() => setEditSchedFactory(f.code)}
+                          className={`rounded-lg border-2 py-2 text-xs font-bold ${
+                            editSchedFactory === f.code
+                              ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              : "border-[var(--border)] bg-[var(--background)]"
+                          }`}
+                        >
+                          {f.name}
+                        </button>
+                      ))}
+                    </div>
+                    {crossSupportWarn && curLineType && (
+                      <div className="text-[10.5px] font-medium text-[var(--warning)]">
+                        ※ {getSiteLabel(editSchedFactory, activeSites)} 目前未勾選「{curLineType}」產線（跨廠支援仍可儲存）
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -4412,9 +4450,24 @@ export function ErpAppShell() {
                         onClick={() => {
                           setEditSchedSku(c.sku);
                           setEditSchedSpec(c.spec_summary);
+                          setEditSchedNature(c.nature || "");
                           setEditSchedAttr(c.attribute);
                           setEditSchedUnit(c.unit || "支");
                           setEditSchedSkuResults([]);
+                          const editFactories = activeSites.filter((st) => st.site_type === "factory");
+                          const prodLine: ProductionLineType =
+                            c.attribute === "配件"
+                              ? "配件"
+                              : c.nature === "線架" || (c.spec_summary || "").includes("線架")
+                              ? "線架"
+                              : c.nature === "燈槽" || (c.spec_summary || "").includes("燈槽")
+                              ? "燈槽"
+                              : "線槽";
+                          const curObj = editFactories.find((st) => st.code === editSchedFactory);
+                          if (!curObj || !siteSupportsLine(curObj, prodLine)) {
+                            const matched = editFactories.find((st) => siteSupportsLine(st, prodLine));
+                            if (matched) setEditSchedFactory(matched.code);
+                          }
                         }}
                         className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--secondary)]"
                       >

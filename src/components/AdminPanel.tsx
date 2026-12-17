@@ -22,12 +22,15 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import {
+  ALL_PRODUCTION_LINES,
   DEFAULT_SITES,
+  getSiteProductionLines,
   SITE_THEME_CLASSES,
   type CatalogItem,
   type DepartmentItem,
   type DispatchAssignmentItem,
   type DispatchLineType,
+  type ProductionLineType,
   type SiteColorTheme,
   type SiteItem,
   type SiteType,
@@ -122,6 +125,9 @@ export function AdminPanel({
   const [siteNameInput, setSiteNameInput] = useState("");
   const [siteTypeInput, setSiteTypeInput] = useState<SiteType>("warehouse");
   const [siteColorInput, setSiteColorInput] = useState<SiteColorTheme>("amber");
+  const [siteLinesInput, setSiteLinesInput] = useState<ProductionLineType[]>([
+    ...ALL_PRODUCTION_LINES,
+  ]);
   const [siteSaving, setSiteSaving] = useState(false);
   const [siteError, setSiteError] = useState("");
   const [siteAlertMsg, setSiteAlertMsg] = useState("");
@@ -240,10 +246,22 @@ export function AdminPanel({
     setEditingSite(s ?? null);
     setSiteCodeInput(s?.code || "");
     setSiteNameInput(s?.name || "");
-    setSiteTypeInput(s?.site_type || "warehouse");
-    setSiteColorInput(s?.color_theme || "amber");
+    const nextType: SiteType = s?.site_type || "factory";
+    setSiteTypeInput(nextType);
+    setSiteColorInput(s?.color_theme || "teal");
+    setSiteLinesInput(
+      s && s.site_type === "factory"
+        ? getSiteProductionLines(s)
+        : [...ALL_PRODUCTION_LINES]
+    );
     setSiteError("");
     setSiteModalOpen(true);
+  };
+
+  const toggleSiteLine = (line: ProductionLineType) => {
+    setSiteLinesInput((prev) =>
+      prev.includes(line) ? prev.filter((x) => x !== line) : [...prev, line]
+    );
   };
 
   const handleSaveSite = async () => {
@@ -256,6 +274,10 @@ export function AdminPanel({
       setSiteError("請填寫顯示名稱");
       return;
     }
+    if (siteTypeInput === "factory" && siteLinesInput.length === 0) {
+      setSiteError("生產廠區請至少勾選一項製作內容");
+      return;
+    }
     setSiteSaving(true);
     try {
       const res = await fetch("/api/admin/sites", {
@@ -266,6 +288,7 @@ export function AdminPanel({
           name: siteNameInput.trim(),
           site_type: siteTypeInput,
           color_theme: siteColorInput,
+          production_lines: siteTypeInput === "factory" ? siteLinesInput : [],
           ...(editingSite ? {} : { sort_order: (sites.length + 1) * 10 }),
         }),
       });
@@ -922,12 +945,12 @@ export function AdminPanel({
                 <table className="w-full table-fixed text-left text-xs">
                   <colgroup>
                     <col className="w-[74px]" />
-                    <col className="w-[100px]" />
-                    <col className="w-[140px]" />
+                    <col className="w-[88px]" />
                     <col className="w-[120px]" />
-                    <col className="w-[110px]" />
+                    <col className="w-[96px]" />
+                    <col className="w-[92px]" />
                     <col />
-                    <col className="w-[130px]" />
+                    <col className="w-[124px]" />
                   </colgroup>
                   <thead>
                     <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
@@ -936,7 +959,7 @@ export function AdminPanel({
                       <th className="px-3 py-2 font-semibold">顯示名稱</th>
                       <th className="px-3 py-2 font-semibold">場地類型</th>
                       <th className="px-3 py-2 text-right font-semibold">在庫料號數</th>
-                      <th className="px-3 py-2 font-semibold">連動範圍</th>
+                      <th className="px-3 py-2 font-semibold">製作內容</th>
                       <th className="px-2 py-2 text-center font-semibold">操作</th>
                     </tr>
                   </thead>
@@ -983,10 +1006,21 @@ export function AdminPanel({
                         <td className="px-3 py-2.5 text-right font-mono font-semibold">
                           {siteStockCounts[s.code] ?? 0}
                         </td>
-                        <td className="px-3 py-2.5 text-[11px] text-[var(--muted-foreground)] truncate">
-                          {s.site_type === "factory"
-                            ? "庫存、調撥、預扣取貨、生產排程、接單指派"
-                            : "庫存、調撥、預扣取貨"}
+                        <td className="px-3 py-2.5 text-[11px]">
+                          {s.site_type === "factory" ? (
+                            <div className="flex flex-wrap gap-1">
+                              {getSiteProductionLines(s).map((ln) => (
+                                <span
+                                  key={ln}
+                                  className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--foreground)]"
+                                >
+                                  {ln}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[var(--muted-foreground)]">純倉庫（僅庫存/調撥/預扣）</span>
+                          )}
                         </td>
                         <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
                           <button
@@ -1060,9 +1094,22 @@ export function AdminPanel({
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                      <span>{s.site_type === "factory" ? "庫存・排程・指派" : "庫存・調撥・預扣"}</span>
-                      <span className="font-mono">在庫 {siteStockCounts[s.code] ?? 0}</span>
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        {s.site_type === "factory" ? (
+                          getSiteProductionLines(s).map((ln) => (
+                            <span
+                              key={ln}
+                              className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--foreground)]"
+                            >
+                              {ln}
+                            </span>
+                          ))
+                        ) : (
+                          <span>純倉庫・庫存/調撥/預扣</span>
+                        )}
+                      </div>
+                      <span className="shrink-0 font-mono">在庫 {siteStockCounts[s.code] ?? 0}</span>
                     </div>
                   </div>
                 ))}
@@ -1187,6 +1234,8 @@ export function AdminPanel({
                   .filter((s) => s.is_active && s.site_type === "factory")
                   .map((factorySite) => {
                     const factory = factorySite.code;
+                    const facLines = getSiteProductionLines(factorySite);
+                    const linesToRender = facLines.length > 0 ? facLines : DISPATCH_LINES;
                     return (
                       <div key={factory} className="pt-2.5 first:pt-0 space-y-1.5">
                         <div className="flex items-center gap-2">
@@ -1197,9 +1246,12 @@ export function AdminPanel({
                           >
                             {factorySite.name}
                           </span>
+                          <span className="text-[10px] text-[var(--muted-foreground)]">
+                            製作：{linesToRender.join("・")}
+                          </span>
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                          {DISPATCH_LINES.map((line) => {
+                          {linesToRender.map((line) => {
                             const assigned = getDispatchAssignees(factory, line);
                             const candidates = staff.filter(
                               (s) => s.is_active && !assigned.includes(s.display_name)
@@ -2391,7 +2443,12 @@ export function AdminPanel({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setSiteTypeInput("factory")}
+                onClick={() => {
+                  setSiteTypeInput("factory");
+                  if (siteLinesInput.length === 0) {
+                    setSiteLinesInput([...ALL_PRODUCTION_LINES]);
+                  }
+                }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
                   siteTypeInput === "factory"
                     ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
@@ -2415,6 +2472,36 @@ export function AdminPanel({
               </button>
             </div>
           </div>
+
+          {siteTypeInput === "factory" && (
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="font-semibold">廠區製作內容（可複選）</label>
+                <span className="text-[10px] text-[var(--muted-foreground)]">
+                  自動連動排程帶廠、週排統計、矩陣與接單指派
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {ALL_PRODUCTION_LINES.map((ln) => {
+                  const checked = siteLinesInput.includes(ln);
+                  return (
+                    <button
+                      key={ln}
+                      type="button"
+                      onClick={() => toggleSiteLine(ln)}
+                      className={`rounded-lg border px-2 py-2 text-xs font-bold transition-colors ${
+                        checked
+                          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
+                      }`}
+                    >
+                      {ln}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block font-semibold">識別色系</label>

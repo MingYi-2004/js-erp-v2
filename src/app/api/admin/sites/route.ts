@@ -1,9 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireAdmin, requireStaff } from "@/lib/serverAuth";
-import { DEFAULT_SITES, type SiteColorTheme, type SiteItem, type SiteType } from "@/types/erp";
+import {
+  ALL_PRODUCTION_LINES,
+  DEFAULT_SITES,
+  type ProductionLineType,
+  type SiteColorTheme,
+  type SiteItem,
+  type SiteType,
+} from "@/types/erp";
 
 const VALID_COLORS: SiteColorTheme[] = ["blue", "green", "stone", "amber", "purple", "teal"];
+
+function sanitizeProductionLines(
+  raw: unknown,
+  siteType: SiteType
+): ProductionLineType[] {
+  if (siteType !== "factory") return [];
+  if (!Array.isArray(raw)) return [...ALL_PRODUCTION_LINES];
+  const validSet = new Set<string>(ALL_PRODUCTION_LINES);
+  const cleaned = Array.from(
+    new Set(raw.map((x) => String(x || "").trim()).filter((x) => validSet.has(x)))
+  ) as ProductionLineType[];
+  return cleaned;
+}
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -45,14 +65,23 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const sites: SiteItem[] = (sitesRes.data ?? []).map((s) => ({
-      code: String(s.code),
-      name: String(s.name),
-      site_type: s.site_type === "factory" ? "factory" : "warehouse",
-      color_theme: VALID_COLORS.includes(s.color_theme) ? s.color_theme : "stone",
-      sort_order: typeof s.sort_order === "number" ? s.sort_order : 10,
-      is_active: Boolean(s.is_active),
-    }));
+    const sites: SiteItem[] = (sitesRes.data ?? []).map((s) => {
+      const siteType: SiteType = s.site_type === "factory" ? "factory" : "warehouse";
+      const hasLinesCol = Array.isArray(s.production_lines);
+      return {
+        code: String(s.code),
+        name: String(s.name),
+        site_type: siteType,
+        color_theme: VALID_COLORS.includes(s.color_theme) ? s.color_theme : "stone",
+        sort_order: typeof s.sort_order === "number" ? s.sort_order : 10,
+        is_active: Boolean(s.is_active),
+        production_lines: hasLinesCol
+          ? sanitizeProductionLines(s.production_lines, siteType)
+          : siteType === "factory"
+          ? [...ALL_PRODUCTION_LINES]
+          : [],
+      };
+    });
 
     return NextResponse.json({
       sites: sites.length > 0 ? sites : DEFAULT_SITES,
@@ -83,11 +112,13 @@ export async function POST(req: NextRequest) {
       site_type?: SiteType;
       color_theme?: SiteColorTheme;
       sort_order?: number;
+      production_lines?: ProductionLineType[];
     };
 
     const code = (body.code || "").trim().toUpperCase();
     const name = (body.name || "").trim();
     const siteType: SiteType = body.site_type === "factory" ? "factory" : "warehouse";
+    const productionLines = sanitizeProductionLines(body.production_lines, siteType);
     const colorTheme: SiteColorTheme = VALID_COLORS.includes(body.color_theme as SiteColorTheme)
       ? (body.color_theme as SiteColorTheme)
       : siteType === "factory"
@@ -103,6 +134,9 @@ export async function POST(req: NextRequest) {
     if (!name) {
       return NextResponse.json({ error: "請填寫廠房顯示名稱" }, { status: 400 });
     }
+    if (siteType === "factory" && productionLines.length === 0) {
+      return NextResponse.json({ error: "生產廠區請至少勾選一項製作內容" }, { status: 400 });
+    }
 
     const supabase = getSupabaseServerClient();
     const { data, error } = await supabase
@@ -114,6 +148,7 @@ export async function POST(req: NextRequest) {
         color_theme: colorTheme,
         sort_order: Number.isFinite(body.sort_order) ? Number(body.sort_order) : 40,
         is_active: true,
+        production_lines: productionLines,
       })
       .select()
       .single();
@@ -121,6 +156,12 @@ export async function POST(req: NextRequest) {
     if (error) {
       if (error.code === "23505") {
         return NextResponse.json({ error: `廠房代號「${code}」已存在` }, { status: 409 });
+      }
+      if (error.message.includes("production_lines")) {
+        return NextResponse.json(
+          { error: "請先於 Supabase SQL Editor 執行 010_site_production_lines.sql 後再儲存製作內容" },
+          { status: 400 }
+        );
       }
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
@@ -150,6 +191,7 @@ export async function PATCH(req: NextRequest) {
       color_theme?: SiteColorTheme;
       sort_order?: number;
       is_active?: boolean;
+      production_lines?: ProductionLineType[];
     };
 
     const code = (body.code || "").trim().toUpperCase();
@@ -181,6 +223,22 @@ export async function PATCH(req: NextRequest) {
     if (body.name !== undefined) patch.name = body.name.trim();
     if (body.site_type !== undefined) {
       patch.site_type = body.site_type === "factory" ? "factory" : "warehouse";
+      if (patch.site_type === "warehouse") {
+        patch.production_lines = [];
+      }
+    }
+    if (body.production_lines !== undefined) {
+      const effectiveType: SiteType =
+        body.site_type !== undefined
+          ? body.site_type === "factory"
+            ? "factory"
+            : "warehouse"
+          : "factory";
+      const cleanedLines = sanitizeProductionLines(body.production_lines, effectiveType);
+      if (effectiveType === "factory" && cleanedLines.length === 0) {
+        return NextResponse.json({ error: "生產廠區請至少勾選一項製作內容" }, { status: 400 });
+      }
+      patch.production_lines = cleanedLines;
     }
     if (body.color_theme !== undefined && VALID_COLORS.includes(body.color_theme)) {
       patch.color_theme = body.color_theme;
@@ -195,7 +253,15 @@ export async function PATCH(req: NextRequest) {
       .select()
       .single();
 
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) {
+      if (error.message.includes("production_lines")) {
+        return NextResponse.json(
+          { error: "請先於 Supabase SQL Editor 執行 010_site_production_lines.sql 後再儲存製作內容" },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ error: error.message }, { status: 500 });
+    }
     return NextResponse.json({ ok: true, site: data });
   } catch (err) {
     return NextResponse.json(

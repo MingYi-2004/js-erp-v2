@@ -2,6 +2,9 @@ export type SiteCode = string;
 export type SiteType = "factory" | "warehouse";
 export type SiteColorTheme = "blue" | "green" | "stone" | "amber" | "purple" | "teal";
 
+export const ALL_PRODUCTION_LINES = ["線架", "線槽", "燈槽", "配件"] as const;
+export type ProductionLineType = (typeof ALL_PRODUCTION_LINES)[number];
+
 export interface SiteItem {
   code: SiteCode;
   name: string;
@@ -9,13 +12,54 @@ export interface SiteItem {
   color_theme: SiteColorTheme;
   sort_order: number;
   is_active: boolean;
+  production_lines?: ProductionLineType[];
 }
 
 export const DEFAULT_SITES: SiteItem[] = [
-  { code: "JS1", name: "JS1", site_type: "factory", color_theme: "blue", sort_order: 10, is_active: true },
-  { code: "JSH", name: "JSH", site_type: "factory", color_theme: "green", sort_order: 20, is_active: true },
-  { code: "W3", name: "倉庫", site_type: "warehouse", color_theme: "stone", sort_order: 30, is_active: true },
+  {
+    code: "JS1",
+    name: "JS1",
+    site_type: "factory",
+    color_theme: "blue",
+    sort_order: 10,
+    is_active: true,
+    production_lines: ["線架", "線槽", "燈槽", "配件"],
+  },
+  {
+    code: "JSH",
+    name: "JSH",
+    site_type: "factory",
+    color_theme: "green",
+    sort_order: 20,
+    is_active: true,
+    production_lines: ["線架", "線槽", "燈槽", "配件"],
+  },
+  {
+    code: "W3",
+    name: "倉庫",
+    site_type: "warehouse",
+    color_theme: "stone",
+    sort_order: 30,
+    is_active: true,
+    production_lines: [],
+  },
 ];
+
+export function getSiteProductionLines(site?: SiteItem | null): ProductionLineType[] {
+  if (!site || site.site_type !== "factory") return [];
+  if (Array.isArray(site.production_lines)) {
+    return site.production_lines.filter((l): l is ProductionLineType =>
+      (ALL_PRODUCTION_LINES as readonly string[]).includes(l)
+    );
+  }
+  return [...ALL_PRODUCTION_LINES];
+}
+
+export function siteSupportsLine(site: SiteItem | undefined | null, line: ProductionLineType): boolean {
+  if (!site || site.site_type !== "factory") return false;
+  const lines = getSiteProductionLines(site);
+  return lines.length === 0 ? true : lines.includes(line);
+}
 
 export const SITE_LABELS: Record<string, string> = {
   JS1: "JS1",
