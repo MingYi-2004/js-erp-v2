@@ -380,7 +380,7 @@ export function AdminPanel({
         return;
       }
       setForceLogoutConfirmOpen(false);
-      setResetPwdNotice("已將所有同事強制踢回登入畫面（不含您本人），對方所有裝置須重新登入。");
+      setResetPwdNotice("已將所有同事與協力廠強制踢回登入畫面（不含您本人），對方所有裝置須重新登入。");
     } catch {
       setForceLogoutConfirmOpen(false);
       setResetPwdNotice("連線失敗，請稍後重試");
@@ -1294,7 +1294,7 @@ export function AdminPanel({
                   type="button"
                   disabled={forceLogoutBusy}
                   onClick={() => setForceLogoutConfirmOpen(true)}
-                  title="立即作廢所有同事的登入狀態，踢回登入畫面"
+                  title="立即作廢所有同事與協力廠的登入狀態，踢回登入畫面"
                   className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)]/55 bg-[var(--card)] px-2 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
                 >
                   <LogOut className="h-3 w-3" />
@@ -2458,7 +2458,7 @@ export function AdminPanel({
         open={forceLogoutConfirmOpen}
         mode="confirm"
         title="貼心提醒"
-        message="確定要將所有同事（不含您本人）強制踢回登入畫面嗎？執行後所有同事目前手機與電腦裝置的登入狀態將立即失效，必須重新輸入帳號密碼登入。"
+        message="確定要將所有同事與協力廠（不含您本人）強制踢回登入畫面嗎？執行後對方目前手機與電腦裝置的登入狀態將立即失效，必須重新輸入帳號密碼登入。"
         confirmText={forceLogoutBusy ? "處理中..." : "確認全員登出"}
         cancelText="取消"
         danger

@@ -3,7 +3,7 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { requireAdmin, setStaffForceLogoutAt } from "@/lib/serverAuth";
 
 /**
- * 最高管理者一鍵將所有同事強制踢回登入畫面（不含管理者本人）
+ * 最高管理者一鍵將所有同事與協力廠強制踢回登入畫面（不含管理者本人）
  */
 export async function POST(req: NextRequest) {
   const auth = await requireAdmin(req);

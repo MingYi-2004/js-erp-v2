@@ -86,6 +86,12 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
 
       if (!sup || !sup.is_active) return null;
 
+      // 若管理者執行過「全員強制登出」，一併踢除所有協力廠既有登入狀態
+      const revokedAt = await getStaffForceLogoutAt(supabase);
+      if (revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
+        return null;
+      }
+
       return {
         ...cookieSession,
         kind: "supplier",

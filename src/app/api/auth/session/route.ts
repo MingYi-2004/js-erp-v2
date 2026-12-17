@@ -52,6 +52,19 @@ export async function GET(req: NextRequest) {
         return res;
       }
 
+      const revokedAt = await getStaffForceLogoutAt(supabase);
+      if (revokedAt > 0 && (session.iat ?? 0) < revokedAt) {
+        const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
+        res.cookies.set(SESSION_COOKIE_NAME, "", {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+          maxAge: 0,
+        });
+        return res;
+      }
+
       return NextResponse.json({
         authenticated: true,
         user: { ...session, display_name: sup.name, supplier_name: sup.name },

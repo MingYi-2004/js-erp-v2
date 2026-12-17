@@ -107,6 +107,10 @@ export function SupplierPortalShell({
         )}`,
         { cache: "no-store" }
       );
+      if (res.status === 401) {
+        onLogout?.();
+        return;
+      }
       if (!res.ok) return;
       const json = (await res.json()) as { items?: PurchaseOrderItem[] };
       const list = json.items ?? [];
@@ -115,7 +119,7 @@ export function SupplierPortalShell({
     } finally {
       setLoading(false);
     }
-  }, [supplierName]);
+  }, [supplierName, onLogout]);
 
   useEffect(() => {
     void loadSupplierOrders();
@@ -130,6 +134,10 @@ export function SupplierPortalShell({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "confirm" }),
       });
+      if (res.status === 401) {
+        onLogout?.();
+        return;
+      }
       if (res.ok) {
         onOrderConfirmed();
         void loadSupplierOrders();
