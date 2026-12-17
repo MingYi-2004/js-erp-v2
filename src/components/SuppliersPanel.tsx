@@ -574,7 +574,7 @@ export function SuppliersPanel({
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜尋單號、協力廠或編號"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
 
@@ -582,7 +582,7 @@ export function SuppliersPanel({
             <button
               type="button"
               onClick={openCreatePo}
-              className="shrink-0 md:ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="shrink-0 h-8 md:ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="md:hidden">下訂</span>
@@ -592,11 +592,11 @@ export function SuppliersPanel({
         </div>
 
         <div className="flex items-center justify-between gap-1.5 md:contents">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
             <button
               type="button"
               onClick={() => setSubTab("active")}
-              className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap inline-flex items-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
                 subTab === "active"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -608,7 +608,7 @@ export function SuppliersPanel({
             <button
               type="button"
               onClick={() => setSubTab("history")}
-              className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap inline-flex items-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
                 subTab === "history"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -623,7 +623,7 @@ export function SuppliersPanel({
             <select
               value={supplierFilter}
               onChange={(e) => setSupplierFilter(e.target.value)}
-              className="max-w-[104px] md:max-w-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs md:order-3"
+              className="h-8 max-w-[104px] md:max-w-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs md:order-3"
             >
               <option value="">全部協力廠</option>
               {suppliers.map((s) => (
@@ -639,7 +639,7 @@ export function SuppliersPanel({
                 onClick={() => setShowVoided((v) => !v)}
                 aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
                 title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 py-1.5 text-xs font-medium transition-colors md:order-4 ${
+                className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 text-xs font-medium transition-colors md:order-4 ${
                   showVoided
                     ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
                     : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"

@@ -48,7 +48,7 @@ export function YearMonthPopover({
         type="button"
         onClick={toggleOpen}
         title="點選快速切換年份與月份"
-        className="min-w-[112px] rounded-lg border border-transparent px-2.5 py-1 text-center font-mono text-xs font-bold text-[var(--foreground)] hover:border-[var(--border)] hover:bg-[var(--secondary)] transition-colors"
+        className="h-8 min-w-[112px] inline-flex items-center justify-center rounded-lg border border-transparent px-2.5 text-center font-mono text-xs font-bold text-[var(--foreground)] hover:border-[var(--border)] hover:bg-[var(--secondary)] transition-colors"
       >
         {year} 年 {String(monthIndex + 1).padStart(2, "0")} 月
       </button>

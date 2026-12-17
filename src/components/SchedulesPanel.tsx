@@ -27,6 +27,12 @@ import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
+  getNextScheduleStep,
+  getScheduleStatusLabel,
+  getScheduleStatusTextClass,
+  isScheduleCompleted,
+} from "@/lib/scheduleStatus";
+import {
   DEFAULT_SITES,
   getSiteLabel,
   SITE_LABELS,
@@ -137,14 +143,6 @@ function formatMmDd(iso?: string | null): string {
 const ELBOW_PATTERN =
   /水平90|垂直90|45°|45L|45U|45D|L型|T型|U型|D型|X型|垂直上T|垂直下T|右側彎通|左側彎通|平行上T|平行下T|彎頭|三通|十字/;
 
-function detectProcessSteps(item: ProductionScheduleItem) {
-  const hay = `${item.spec_summary || ""} ${item.spec_note || ""}`.toUpperCase();
-  const needsPunching = /沖孔|沖底/.test(hay);
-  const isElbow = item.attribute === "彎頭" || ELBOW_PATTERN.test(hay);
-  const isStraight = !isElbow;
-  return { needsPunching, isElbow, isStraight };
-}
-
 function summarizeFourBuckets(rows: ProductionScheduleItem[]) {
   let rackMain = 0;
   let rackElbow = 0;
@@ -208,23 +206,6 @@ function parseProjectAndSpec(specNote: string, specSummary?: string | null): {
   }
   const cleanSpec = (specSummary || "").trim() || specParts[0] || "";
   return { projectName, cleanSpec };
-}
-
-function getStatusTextClass(status: ScheduleStatus): string {
-  switch (status) {
-    case "已完成":
-      return "text-[var(--success)]";
-    case "已確認接單":
-    case "交期確定":
-      return "text-[var(--primary)]";
-    case "日期有更動":
-      return "text-[var(--error)]";
-    case "裁板完成待沖孔":
-    case "部分完成":
-      return "text-[var(--warning)]";
-    default:
-      return "text-[var(--muted-foreground)]";
-  }
 }
 
 interface MatchedMoPreview {
@@ -325,8 +306,94 @@ export function SchedulesPanel({
 
   const [weekItems, setWeekItems] = useState<ProductionScheduleItem[]>([]);
   const [pendingMoItems, setPendingMoItems] = useState<ProductionScheduleItem[]>([]);
+  const [issueAlertItems, setIssueAlertItems] = useState<ProductionScheduleItem[]>([]);
+  const [dismissedAlertKeys, setDismissedAlertKeys] = useState<string[]>([]);
+  const [alertSwipeX, setAlertSwipeX] = useState<Record<string, number>>({});
+  const alertTouchRef = useRef<{ key: string; x: number; y: number; active: boolean } | null>(null);
+  const [advancingId, setAdvancingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+
+  const dismissedStorageKey = `js_erp_v2_dismissed_issue_alerts_${operatorName || "planner"}`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(dismissedStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          setDismissedAlertKeys(parsed.filter((x): x is string => typeof x === "string"));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [dismissedStorageKey]);
+
+  const dismissIssueAlert = useCallback(
+    (alertKey: string) => {
+      setDismissedAlertKeys((prev) => {
+        if (prev.includes(alertKey)) return prev;
+        const next = [...prev.slice(-199), alertKey];
+        try {
+          window.localStorage.setItem(dismissedStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setAlertSwipeX((prev) => {
+        const next = { ...prev };
+        delete next[alertKey];
+        return next;
+      });
+    },
+    [dismissedStorageKey]
+  );
+
+  // 生管異常提醒：跨週抓取未完工異常單，啟動／手動重整時載入，之後每 2 小時自動檢查一次（不常態重複打擾）
+  const fetchIssueAlerts = useCallback(async () => {
+    if (!isAdmin && !canSchedule) {
+      setIssueAlertItems([]);
+      return;
+    }
+    try {
+      const res = await fetch("/api/schedules?issuesOnly=true", { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as { items?: ProductionScheduleItem[] };
+      setIssueAlertItems(json.items ?? []);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin, canSchedule]);
+
+  useEffect(() => {
+    void fetchIssueAlerts();
+    if (!isAdmin && !canSchedule) return;
+    const timer = window.setInterval(() => {
+      void fetchIssueAlerts();
+    }, 2 * 60 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchIssueAlerts, refreshSignal, isAdmin, canSchedule]);
+
+  const visibleIssueAlerts = useMemo(() => {
+    const groups = groupSchedulesByOrder(issueAlertItems);
+    const dismissedSet = new Set(dismissedAlertKeys);
+    return groups
+      .map((grp) => {
+        const latestUpdated = grp.items
+          .map((it) => it.updated_at || it.created_at || "")
+          .sort()
+          .pop() || "";
+        const alertKey = `${grp.groupKey}::${latestUpdated}`;
+        const project =
+          grp.items
+            .map((it) => parseProjectAndSpec(it.spec_note, it.spec_summary).projectName)
+            .find(Boolean) || "";
+        return { grp, alertKey, project };
+      })
+      .filter((entry) => !dismissedSet.has(entry.alertKey));
+  }, [issueAlertItems, dismissedAlertKeys]);
 
   // 完整每週 7 天（週一～週日），徹底杜絕週末幽靈單
   const weekDays = useMemo(() => {
@@ -693,49 +760,37 @@ export function SchedulesPanel({
     }
   };
 
-  // === 組長看板 ===
-  const [issueTarget, setIssueTarget] = useState<ProductionScheduleItem | null>(null);
-
-  const handleLeaderConfirm = async (item: ProductionScheduleItem) => {
-    await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "confirm", operator_name: operatorName }),
-    });
-    onChanged();
-    void fetchSchedules();
-  };
-
-  const handleLeaderStatus = async (item: ProductionScheduleItem, status: ScheduleStatus) => {
-    await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "report",
-        status,
-        ...(status === "已完成"
-          ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
-          : {}),
-      }),
-    });
-    onChanged();
-    void fetchSchedules();
-  };
-
-  const handleReportIssue = async (reason?: string) => {
-    if (!issueTarget || !reason?.trim()) return;
-    await fetch(`/api/schedules/${encodeURIComponent(issueTarget.id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "report",
-        has_issue: true,
-        issue_note: reason.trim(),
-      }),
-    });
-    setIssueTarget(null);
-    onChanged();
-    void fetchSchedules();
+  // === 組長看板（統一三階段推進：接單確認 → 安排製作 → 製作完成）===
+  const handleLeaderAdvance = async (item: ProductionScheduleItem) => {
+    const step = getNextScheduleStep(item.status, item.confirmed_by);
+    if (!step || advancingId === item.id) return;
+    setAdvancingId(item.id);
+    try {
+      if (step.action === "confirm") {
+        await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "confirm", operator_name: operatorName }),
+        });
+      } else {
+        await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "report",
+            status: step.dbStatus,
+            ...(step.dbStatus === "已完成"
+              ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
+              : {}),
+          }),
+        });
+      }
+      onChanged();
+      void fetchSchedules();
+      void fetchIssueAlerts();
+    } finally {
+      setAdvancingId(null);
+    }
   };
 
   const isCreateDirty = Boolean(
@@ -751,23 +806,23 @@ export function SchedulesPanel({
       {/* 頂部切換列（手機緊貼頂部固定＋實底遮罩、取消手機待補單號） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
-        {/* 手機版：兩排滿寬對齊，不留空白（手機不顯示待補單號） */}
+        {/* 手機版：兩排統一高度 h-8，週排與組長同高零跳動（手機不顯示待補單號） */}
         <div className="md:hidden space-y-2">
-          {/* 第 1 排：拉大週切換 + 週排/組長 + 重整 + 排程（滿寬） */}
+          {/* 第 1 排：週切換 + 週排/組長 + 排程 */}
           <div className="flex items-center gap-1.5 w-full">
-            <div className="flex flex-1 min-w-0 items-center">
+            <div className="flex flex-1 min-w-0 h-8 items-stretch">
               <button
                 type="button"
                 onClick={() => setWeekOffset((w) => w - 1)}
                 aria-label="上一週"
-                className="shrink-0 rounded-l-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+                className="shrink-0 inline-flex items-center justify-center rounded-l-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
               >
-                <ChevronLeft className="h-3 w-3" />
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
                 onClick={() => setWeekOffset(0)}
-                className="flex-1 min-w-0 border-y border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-center font-mono text-[11px] font-semibold hover:bg-[var(--secondary)] whitespace-nowrap truncate"
+                className="flex-1 min-w-0 inline-flex items-center justify-center border-y border-[var(--border)] bg-[var(--background)] px-1.5 font-mono text-xs font-semibold hover:bg-[var(--secondary)] whitespace-nowrap truncate"
               >
                 {weekStartIso.slice(5)} ~ {weekEndIso.slice(5)}
               </button>
@@ -775,17 +830,17 @@ export function SchedulesPanel({
                 type="button"
                 onClick={() => setWeekOffset((w) => w + 1)}
                 aria-label="下一週"
-                className="shrink-0 rounded-r-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+                className="shrink-0 inline-flex items-center justify-center rounded-r-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
               >
-                <ChevronRight className="h-3 w-3" />
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0">
+            <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setSubTab("weekly")}
-                className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
                   subTab !== "leader"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)]"
@@ -796,7 +851,7 @@ export function SchedulesPanel({
               <button
                 type="button"
                 onClick={() => setSubTab("leader")}
-                className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
                   subTab === "leader"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)]"
@@ -810,24 +865,30 @@ export function SchedulesPanel({
               <button
                 type="button"
                 onClick={openCreateModal}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded-lg bg-[var(--primary)] px-2 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-xs font-semibold text-[var(--primary-foreground)]"
               >
-                <Plus className="h-3 w-3" />
+                <Plus className="h-3.5 w-3.5" />
                 排程
               </button>
             )}
           </div>
 
-          {/* 第 2 排：廠區 + 清單/矩陣（文字） + 顯示作廢(ICON，僅清單模式顯示) */}
+          {/* 第 2 排：週排＝廠區+清單矩陣+作廢ICON；組長＝左縮廠區+右側產線下拉（統一 2 排、h-8） */}
           {subTab !== "pending_mo" && (
             <div className="flex items-center gap-1.5 w-full">
-              <div className="flex-1 flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 overflow-x-auto">
+              <div
+                className={`inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 overflow-x-auto ${
+                  subTab === "weekly" ? "flex-1" : "shrink-0"
+                }`}
+              >
                 {["", ...factoryCodes].map((f) => (
                   <button
                     key={f || "ALL"}
                     type="button"
                     onClick={() => setFactoryFilter(f)}
-                    className={`flex-1 whitespace-nowrap rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`${
+                      subTab === "weekly" ? "flex-1 px-1.5" : "px-2.5"
+                    } whitespace-nowrap inline-flex items-center justify-center rounded-md text-xs font-medium transition-colors ${
                       factoryFilter === f
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--muted-foreground)]"
@@ -838,13 +899,13 @@ export function SchedulesPanel({
                 ))}
               </div>
 
-              {subTab === "weekly" && (
+              {subTab === "weekly" ? (
                 <>
-                  <div className="flex-1 grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                  <div className="flex-1 grid grid-cols-2 h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
                     <button
                       type="button"
                       onClick={() => setWeeklyViewMode("list")}
-                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium ${
+                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
                         weeklyViewMode === "list"
                           ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                           : "text-[var(--muted-foreground)]"
@@ -856,7 +917,7 @@ export function SchedulesPanel({
                     <button
                       type="button"
                       onClick={() => setWeeklyViewMode("matrix")}
-                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium ${
+                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
                         weeklyViewMode === "matrix"
                           ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                           : "text-[var(--muted-foreground)]"
@@ -874,7 +935,7 @@ export function SchedulesPanel({
                     onClick={() => setShowVoided((v) => !v)}
                     aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
                     title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                    className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors ${
+                    className={`shrink-0 h-8 inline-flex items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${
                       weeklyViewMode !== "list"
                         ? "invisible pointer-events-none"
                         : showVoided
@@ -886,49 +947,45 @@ export function SchedulesPanel({
                     <Folder className="h-3.5 w-3.5" />
                   </button>
                 </>
-              )}
-            </div>
-          )}
-
-          {subTab === "leader" && (
-            <div className="grid grid-cols-5 rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5 gap-0.5">
-              {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
-                <button
-                  key={ln}
-                  type="button"
-                  onClick={() => setLineFilter(ln)}
-                  className={`whitespace-nowrap rounded py-1 text-[10px] font-medium transition-colors ${
-                    lineFilter === ln
-                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                      : "text-[var(--muted-foreground)]"
-                  }`}
+              ) : (
+                <select
+                  aria-label="切換產線"
+                  value={lineFilter}
+                  onChange={(e) =>
+                    setLineFilter(e.target.value as "全部產線" | "線槽" | "線架" | "燈槽" | "配件")
+                  }
+                  className="flex-1 min-w-0 h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 >
-                  {ln === "全部產線" ? "全產線" : ln}
-                </button>
-              ))}
+                  {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
+                    <option key={ln} value={ln}>
+                      {ln === "全部產線" ? "產線：全部" : `產線：${ln}`}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
         </div>
 
-        {/* 平板端（md~xl 雙排：第 1 排週切換+週排程+重整+新增排程；第 2 排廠區+清單矩陣+作廢ICON）與 PC 端（xl+ 單排） */}
-        <div className="hidden md:block space-y-2">
+        {/* 平板端（md~xl 雙排）與 PC 端（xl+ 單排）：全控制項統一高度 h-8 */}
+        <div className="hidden md:block">
           <div className="flex flex-col xl:flex-row xl:items-center gap-2 xl:gap-1.5 text-xs">
-            {/* 第 1 排（平板） / 單排元素 1,2,5,6（PC） */}
+            {/* 第 1 排（平板） / 單排元素 1,2,5（PC） */}
             <div className="flex items-center gap-1.5 xl:contents">
               {subTab !== "pending_mo" && (
-                <div className="inline-flex items-center shrink-0 xl:order-1">
+                <div className="inline-flex h-8 items-stretch shrink-0 xl:order-1">
                   <button
                     type="button"
                     onClick={() => setWeekOffset((w) => w - 1)}
                     aria-label="上一週"
-                    className="rounded-l-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+                    className="inline-flex items-center justify-center rounded-l-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setWeekOffset(0)}
-                    className="border-y border-[var(--border)] bg-[var(--background)] px-2 py-1 font-mono text-[11px] font-semibold hover:bg-[var(--secondary)] whitespace-nowrap"
+                    className="inline-flex items-center border-y border-[var(--border)] bg-[var(--background)] px-2.5 font-mono text-xs font-semibold hover:bg-[var(--secondary)] whitespace-nowrap"
                   >
                     {weekStartIso.slice(5)}~{weekEndIso.slice(5)}
                   </button>
@@ -936,18 +993,18 @@ export function SchedulesPanel({
                     type="button"
                     onClick={() => setWeekOffset((w) => w + 1)}
                     aria-label="下一週"
-                    className="rounded-r-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-1.5 hover:bg-[var(--secondary)]"
+                    className="inline-flex items-center justify-center rounded-r-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
                   >
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
 
-              <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-2">
+              <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-2">
                 <button
                   type="button"
                   onClick={() => setSubTab("weekly")}
-                  className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                     subTab === "weekly"
                       ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -958,7 +1015,7 @@ export function SchedulesPanel({
                 <button
                   type="button"
                   onClick={() => setSubTab("pending_mo")}
-                  className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                     subTab === "pending_mo"
                       ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -969,7 +1026,7 @@ export function SchedulesPanel({
                 <button
                   type="button"
                   onClick={() => setSubTab("leader")}
-                  className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                     subTab === "leader"
                       ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -984,7 +1041,7 @@ export function SchedulesPanel({
                   <button
                     type="button"
                     onClick={openCreateModal}
-                    className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     新增排程
@@ -993,16 +1050,16 @@ export function SchedulesPanel({
               </div>
             </div>
 
-            {/* 第 2 排（平板：廠區在最左 + 清單矩陣 + 作廢ICON僅清單模式顯示） / 單排元素 3,4,6（PC） */}
+            {/* 第 2 排（平板） / 單排元素 3,4,6（PC）：週排＝廠區+清單矩陣+作廢ICON；組長＝廠區+產線下拉 */}
             {subTab !== "pending_mo" && (
               <div className="flex items-center gap-1.5 xl:contents">
-                <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
+                <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
                   {["", ...factoryCodes].map((f) => (
                     <button
                       key={f || "ALL"}
                       type="button"
                       onClick={() => setFactoryFilter(f)}
-                      className={`whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-medium transition-colors ${
                         factoryFilter === f
                           ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                           : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1013,13 +1070,13 @@ export function SchedulesPanel({
                   ))}
                 </div>
 
-                {subTab === "weekly" && (
+                {subTab === "weekly" ? (
                   <>
-                    <div className="grid w-[98px] grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
+                    <div className="grid w-[108px] h-8 items-stretch grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
                       <button
                         type="button"
                         onClick={() => setWeeklyViewMode("list")}
-                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md py-1 text-[11px] font-medium ${
+                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
                           weeklyViewMode === "list"
                             ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                             : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1031,7 +1088,7 @@ export function SchedulesPanel({
                       <button
                         type="button"
                         onClick={() => setWeeklyViewMode("matrix")}
-                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md py-1 text-[11px] font-medium ${
+                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
                           weeklyViewMode === "matrix"
                             ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                             : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1049,7 +1106,7 @@ export function SchedulesPanel({
                       onClick={() => setShowVoided((v) => !v)}
                       aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
                       title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                      className={`ml-auto xl:ml-0 shrink-0 inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors xl:order-6 ${
+                      className={`ml-auto xl:ml-0 shrink-0 h-8 inline-flex items-center gap-1 rounded-lg border px-2 text-xs transition-colors xl:order-6 ${
                         weeklyViewMode !== "list"
                           ? "invisible pointer-events-none"
                           : showVoided
@@ -1061,32 +1118,114 @@ export function SchedulesPanel({
                       <Folder className="h-3.5 w-3.5" />
                     </button>
                   </>
+                ) : (
+                  <select
+                    aria-label="切換產線"
+                    value={lineFilter}
+                    onChange={(e) =>
+                      setLineFilter(e.target.value as "全部產線" | "線槽" | "線架" | "燈槽" | "配件")
+                    }
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none shrink-0 xl:order-4"
+                  >
+                    {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
+                      <option key={ln} value={ln}>
+                        {ln === "全部產線" ? "產線：全部" : `產線：${ln}`}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </div>
             )}
           </div>
-
-          {subTab === "leader" && (
-            <div className="inline-flex flex-wrap rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5 gap-0.5">
-              {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
-                <button
-                  key={ln}
-                  type="button"
-                  onClick={() => setLineFilter(ln)}
-                  className={`whitespace-nowrap rounded px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-                    lineFilter === ln
-                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                  }`}
-                >
-                  {ln}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
       </div>
       </div>
+
+      {/* 生管端週排頂部異常回報簡易浮窗提醒（PC 按 X 關閉、手機可左右滑掉或按 X；滑掉後不再顯示） */}
+      {subTab === "weekly" && (isAdmin || canSchedule) && visibleIssueAlerts.length > 0 && (
+        <div className="space-y-1.5">
+          {visibleIssueAlerts.map(({ grp, alertKey, project }) => {
+            const dx = alertSwipeX[alertKey] ?? 0;
+            const summaryParts = [
+              grp.customer_name,
+              project || "",
+              grp.shanghua_mo_no || "待補單號",
+              "異常回報",
+            ].filter(Boolean);
+            return (
+              <div
+                key={alertKey}
+                onTouchStart={(e) => {
+                  const t = e.touches[0];
+                  if (!t) return;
+                  alertTouchRef.current = { key: alertKey, x: t.clientX, y: t.clientY, active: false };
+                }}
+                onTouchMove={(e) => {
+                  const st = alertTouchRef.current;
+                  const t = e.touches[0];
+                  if (!st || st.key !== alertKey || !t) return;
+                  const deltaX = t.clientX - st.x;
+                  const deltaY = t.clientY - st.y;
+                  if (!st.active) {
+                    if (Math.abs(deltaX) > 14 && Math.abs(deltaX) > Math.abs(deltaY) * 1.3) {
+                      st.active = true;
+                    } else {
+                      return;
+                    }
+                  }
+                  setAlertSwipeX((prev) => ({ ...prev, [alertKey]: deltaX }));
+                }}
+                onTouchEnd={() => {
+                  const st = alertTouchRef.current;
+                  alertTouchRef.current = null;
+                  if (st?.key === alertKey && st.active && Math.abs(dx) > 64) {
+                    dismissIssueAlert(alertKey);
+                    return;
+                  }
+                  setAlertSwipeX((prev) => {
+                    if (!(alertKey in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[alertKey];
+                    return next;
+                  });
+                }}
+                style={{
+                  transform: dx ? `translateX(${dx}px)` : undefined,
+                  opacity: dx ? Math.max(0.25, 1 - Math.abs(dx) / 200) : 1,
+                  transition: dx ? "none" : "transform 160ms ease, opacity 160ms ease",
+                }}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--error)]/70 bg-red-50/95 px-3 py-2 text-xs shadow-sm"
+              >
+                <button
+                  type="button"
+                  data-keep-selection="true"
+                  onClick={() => {
+                    const primary = grp.items[0];
+                    if (!primary) return;
+                    const siblings = weekItems.filter((w) => getScheduleGroupKey(w) === grp.groupKey);
+                    onSelectSchedule(primary, siblings.length > 0 ? siblings : grp.items);
+                  }}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--error)]" />
+                  <span className="truncate font-semibold text-[var(--error)]">
+                    {summaryParts.join(" / ")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="關閉此異常提醒"
+                  title="關閉（不再顯示）"
+                  onClick={() => dismissIssueAlert(alertKey)}
+                  className="shrink-0 rounded-md p-1 text-[var(--error)]/80 hover:bg-red-100 hover:text-[var(--error)]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {errorMsg && (
         <div className="rounded-xl border border-[var(--error)] bg-red-50 px-4 py-2.5 text-xs text-[var(--error)]">
@@ -1640,10 +1779,10 @@ export function SchedulesPanel({
                                           className={`text-[10px] font-bold ${
                                             r.is_voided
                                               ? "text-[var(--muted-foreground)]"
-                                              : getStatusTextClass(r.status)
+                                              : getScheduleStatusTextClass(r.status, r.confirmed_by)
                                           }`}
                                         >
-                                          {r.is_voided ? "已作廢" : r.status}
+                                          {r.is_voided ? "已作廢" : getScheduleStatusLabel(r.status, r.confirmed_by)}
                                         </span>
                                       </div>
                                     </div>
@@ -1851,10 +1990,10 @@ export function SchedulesPanel({
                                               className={`text-[10px] font-bold ${
                                                 r.is_voided
                                                   ? "text-[var(--muted-foreground)]"
-                                                  : getStatusTextClass(r.status)
+                                                  : getScheduleStatusTextClass(r.status, r.confirmed_by)
                                               }`}
                                             >
-                                              {r.is_voided ? "已作廢" : r.status}
+                                              {r.is_voided ? "已作廢" : getScheduleStatusLabel(r.status, r.confirmed_by)}
                                             </span>
                                           </div>
                                         </div>
@@ -2096,8 +2235,14 @@ export function SchedulesPanel({
         </div>
       )}
 
-      {/* === 視圖 3：現場組長看板（同張訂單整合為 1 張完整卡片＋未點「接單確認」鎖定工序按鈕）=== */}
+      {/* === 視圖 3：現場組長看板（排版比照週排按廠區分塊＋產品最右側三階段推進鈕：接單確認 → 安排製作 → 製作完成）=== */}
       {subTab === "leader" && (
+        loading ? (
+          <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入中...
+          </div>
+        ) : (
         <div className="space-y-2.5">
           {weekDays.map((day) => {
             const allDayNonVoided = weekItems.filter(
@@ -2126,17 +2271,26 @@ export function SchedulesPanel({
             const userHasExplicitDispatch =
               !isAdmin && dispatchAssignments.some((d) => d.staff_names.includes(operatorName));
 
-            // 先按同張訂單整合，再過濾出「至少有一項符合當前產線篩選（與個人指派範圍）」的完整訂單
-            const dayGroups = groupSchedulesByOrder(allDayNonVoided).filter((grp) => {
-              if (userHasExplicitDispatch && !grp.items.some((i) => canConfirmItemByDispatch(i))) {
-                return false;
-              }
+            const matchesLineFilter = (item: ProductionScheduleItem): boolean => {
               if (lineFilter === "全部產線") return true;
-              return grp.items.some((i) =>
-                lineFilter === "配件"
-                  ? i.attribute === "配件" || i.part_qty > 0
-                  : i.nature === lineFilter || (i.spec_note || "").includes(lineFilter)
-              );
+              return lineFilter === "配件"
+                ? item.attribute === "配件" || item.part_qty > 0
+                : item.nature === lineFilter || (item.spec_note || "").includes(lineFilter);
+            };
+
+            const factoriesToShow = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
+              const facRows = allDayNonVoided.filter((r) => r.factory_code === code);
+              const groups = groupSchedulesByOrder(facRows).filter((grp) => {
+                if (userHasExplicitDispatch && !grp.items.some((i) => canConfirmItemByDispatch(i))) {
+                  return false;
+                }
+                return grp.items.some(matchesLineFilter);
+              });
+              return {
+                code,
+                groups,
+                summary: summarizeFourBuckets(facRows),
+              };
             });
 
             return (
@@ -2159,219 +2313,221 @@ export function SchedulesPanel({
                       </span>
                     )}
                   </div>
-                  {dayGroups.length > 0 && (
-                    <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                      {dayGroups.length} 單
-                    </span>
-                  )}
                 </div>
 
-                {dayGroups.length === 0 ? (
-                  <div className="py-3 text-center text-[11px] text-[var(--muted-foreground)]/60">
-                    當日無排程
-                  </div>
-                ) : (
-                  <div className="p-2.5 space-y-2.5">
-                    {dayGroups.map((grp) => {
-                      const allDone = grp.items.every((it) => it.status === "已完成");
-                      const anyIssue = grp.items.some((it) => it.has_issue);
-                      const latestDoneDate = grp.items
-                        .map((i) => i.updated_at || i.created_at)
-                        .sort()
-                        .pop();
-                      const grpProjectName =
-                        grp.items
-                          .map((i) => parseProjectAndSpec(i.spec_note, i.spec_summary).projectName)
-                          .find(Boolean) || "";
-                      return (
-                        <div
-                          key={grp.groupKey}
-                          className="rounded-xl border-2 border-[var(--border)] bg-[var(--background)] overflow-hidden"
+                <div
+                  className={`grid grid-cols-1 ${
+                    factoriesToShow.length >= 2
+                      ? "lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border)]"
+                      : ""
+                  }`}
+                >
+                  {factoriesToShow.map((fac) => (
+                    <div key={fac.code} className="p-2.5 space-y-1.5">
+                      <div className="flex items-center justify-between px-1 text-[11px]">
+                        <span
+                          className={`rounded border px-2 py-0.5 font-bold ${
+                            fac.code === "JS1"
+                              ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                              : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                          }`}
                         >
-                          {/* 訂單主標頭 */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3 py-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-bold text-[var(--foreground)]">
-                                {grp.customer_name}
-                              </span>
-                              {grpProjectName && (
-                                <span className="text-xs font-medium text-[var(--secondary-foreground)]">
-                                  工程名稱：{grpProjectName}
-                                </span>
-                              )}
-                              <span className="font-mono text-xs font-semibold text-[var(--muted-foreground)]">
-                                單號：{grp.shanghua_mo_no || "待補單號"}
-                              </span>
-                              {grp.delivery_method === "客戶自取" && (
-                                <span className="rounded border border-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary)]">
-                                  客戶自取
-                                </span>
-                              )}
-                              {anyIssue && (
-                                <span className="text-[10px] font-bold text-[var(--error)]">
-                                  有異常
-                                </span>
-                              )}
-                              <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                                建單 {formatMmDd(grp.created_at)}
-                              </span>
-                            </div>
+                          {fac.code}
+                        </span>
+                        <span
+                          className="font-mono text-[11px] text-[var(--muted-foreground)]"
+                          title={`線架主體 ${fac.summary.rackMain} / 線架彎頭 ${fac.summary.rackElbow} / 線槽主體 ${fac.summary.trayMain} / 線槽彎頭 ${fac.summary.trayElbow}`}
+                        >
+                          線架 主<strong className="text-[var(--foreground)]">{fac.summary.rackMain}</strong>/彎
+                          <strong className="text-[var(--foreground)]">{fac.summary.rackElbow}</strong> ｜ 線槽 主
+                          <strong className="text-[var(--foreground)]">{fac.summary.trayMain}</strong>/彎
+                          <strong className="text-[var(--foreground)]">{fac.summary.trayElbow}</strong>
+                        </span>
+                      </div>
 
-                            {allDone && (
-                              <span className="inline-flex items-center gap-1 text-xs font-bold text-[var(--success)]">
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                該單完成 · {formatShortDate(latestDoneDate)}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* 訂單內各品項（各廠組長獨立點選自家品項之「接單確認」與工序完成） */}
-                          <div className="divide-y divide-[var(--border)]">
-                            {grp.items.map((item) => {
-                              const steps = detectProcessSteps(item);
-                              const isPending = item.status === "待排";
-                              const isDone = item.status === "已完成";
-                              const isSelected = selectedScheduleId === item.id;
-                              return (
-                                <div
-                                  key={item.id}
-                                  data-keep-selection="true"
-                                  onClick={() => onSelectSchedule(item)}
-                                  className={`p-3 space-y-2 transition-colors ${
-                                    isSelected ? "bg-[var(--site-js1-bg)]/60" : ""
-                                  }`}
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                      <span
-                                        className={`rounded border px-1.5 py-0.5 font-mono text-[11px] font-bold ${
-                                          item.factory_code === "JS1"
-                                            ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                            : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                        }`}
-                                      >
-                                        {item.factory_code}
+                      {fac.groups.length === 0 ? (
+                        <div className="py-2 text-center text-[11px] text-[var(--muted-foreground)]/60">
+                          尚無排程
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {fac.groups.map((grp) => {
+                            const primary = grp.items[0];
+                            const fullSiblings = weekItems.filter(
+                              (w) => getScheduleGroupKey(w) === grp.groupKey
+                            );
+                            const selected = grp.items.some((it) => it.id === selectedScheduleId);
+                            const allDone = grp.items.every((it) => isScheduleCompleted(it.status));
+                            const grpProject =
+                              grp.items
+                                .map((it) => parseProjectAndSpec(it.spec_note, it.spec_summary).projectName)
+                                .find(Boolean) || "";
+                            return (
+                              <div
+                                key={grp.groupKey}
+                                role="button"
+                                tabIndex={0}
+                                data-keep-selection="true"
+                                onClick={() =>
+                                  onSelectSchedule(
+                                    primary,
+                                    fullSiblings.length > 0 ? fullSiblings : grp.items
+                                  )
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    onSelectSchedule(
+                                      primary,
+                                      fullSiblings.length > 0 ? fullSiblings : grp.items
+                                    );
+                                  }
+                                }}
+                                className={`w-full cursor-pointer rounded-xl border-2 p-2.5 text-left transition-all space-y-1.5 ${
+                                  selected
+                                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
+                                    : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                                }`}
+                              >
+                                {/* 第一排：比照週排（電腦單排、手機精簡兩行） */}
+                                <div className="border-b border-[var(--border)]/60 pb-1.5">
+                                  <div className="hidden sm:flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                                        {grp.customer_name}
                                       </span>
-                                      {item.nature && (
-                                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
-                                          {item.nature}
+                                      {grpProject && (
+                                        <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
+                                          工程名稱：{grpProject}
                                         </span>
                                       )}
-                                      <span className="font-semibold text-[var(--foreground)]">
-                                        {item.spec_summary || item.spec_note || item.sku}
+                                      <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                        {grp.shanghua_mo_no || "待補單號"}
                                       </span>
-                                      {steps.needsPunching && !isDone && (
-                                        <span className="rounded border border-[var(--warning)] bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-[var(--warning)]">
-                                          需協力廠沖孔
-                                        </span>
+                                      <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                        交 {formatMmDd(grp.ship_date)}
+                                      </span>
+                                      {allDone && (
+                                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
                                       )}
                                     </div>
-                                    <div className="flex items-center gap-2 shrink-0">
-                                      <span className="font-mono font-bold">
-                                        {item.main_qty + item.part_qty} {item.unit || "支"}
+                                    <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
+                                      {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                    </span>
+                                  </div>
+
+                                  <div className="sm:hidden space-y-0.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                                          {grp.customer_name}
+                                        </span>
+                                        {grpProject && (
+                                          <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
+                                            工程：{grpProject}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
+                                        {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
                                       </span>
-                                      <span
-                                        className={`text-[11px] font-bold ${getStatusTextClass(
-                                          item.status
-                                        )}`}
-                                      >
-                                        {item.status}
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                      <span className="truncate">
+                                        單號：{grp.shanghua_mo_no || "待補單號"}
+                                      </span>
+                                      <span className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap">
+                                        {allDone && (
+                                          <CheckCircle2 className="h-3 w-3 text-[var(--success)]" />
+                                        )}
+                                        交期 {formatMmDd(grp.ship_date)}
                                       </span>
                                     </div>
                                   </div>
-
-                                  {item.has_issue && item.issue_note && (
-                                    <div className="flex items-center gap-1.5 rounded-lg border border-[var(--error)] bg-red-50 px-2.5 py-1 text-xs font-semibold text-[var(--error)]">
-                                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                      異常：{item.issue_note}
-                                    </div>
-                                  )}
-
-                                  {canConfirmItemByDispatch(item) && (
-                                    <div
-                                      className="flex flex-wrap items-center gap-1.5"
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
-                                      {isPending && (
-                                        <button
-                                          type="button"
-                                          onClick={() => void handleLeaderConfirm(item)}
-                                          className="whitespace-nowrap rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-                                        >
-                                          接單確認
-                                        </button>
-                                      )}
-
-                                      {steps.needsPunching && !isDone && (
-                                        <button
-                                          type="button"
-                                          disabled={isPending}
-                                          onClick={() =>
-                                            void handleLeaderStatus(item, "裁板完成待沖孔")
-                                          }
-                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                            item.status === "裁板完成待沖孔"
-                                              ? "border-[var(--warning)] bg-amber-50 text-[var(--warning)]"
-                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                          }`}
-                                        >
-                                          裁板完成待沖孔
-                                        </button>
-                                      )}
-
-                                      {steps.isStraight && (
-                                        <button
-                                          type="button"
-                                          disabled={isPending}
-                                          onClick={() => void handleLeaderStatus(item, "已完成")}
-                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                            isDone
-                                              ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                          }`}
-                                        >
-                                          直式完成
-                                        </button>
-                                      )}
-
-                                      {steps.isElbow && (
-                                        <button
-                                          type="button"
-                                          disabled={isPending}
-                                          onClick={() => void handleLeaderStatus(item, "已完成")}
-                                          className={`whitespace-nowrap rounded-md border px-2.5 py-1 text-[11px] font-medium disabled:opacity-35 disabled:cursor-not-allowed ${
-                                            isDone
-                                              ? "border-[var(--success)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                              : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]"
-                                          }`}
-                                        >
-                                          彎頭完成
-                                        </button>
-                                      )}
-
-                                      <button
-                                        type="button"
-                                        onClick={() => setIssueTarget(item)}
-                                        className="ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--error)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
-                                      >
-                                        <AlertTriangle className="h-3 w-3" />
-                                        異常回報
-                                      </button>
-                                    </div>
-                                  )}
                                 </div>
-                              );
-                            })}
-                          </div>
+
+                                {/* 第二排起：產品規格（最多兩行不截斷重點）＋數量 ｜ 最右側固定寬推進按鈕 */}
+                                <div className="space-y-1.5">
+                                  {grp.items.map((item) => {
+                                    const { cleanSpec } = parseProjectAndSpec(
+                                      item.spec_note,
+                                      item.spec_summary
+                                    );
+                                    const canOperate = canConfirmItemByDispatch(item);
+                                    const nextStep = getNextScheduleStep(
+                                      item.status,
+                                      item.confirmed_by
+                                    );
+                                    const isBusy = advancingId === item.id;
+                                    return (
+                                      <div
+                                        key={item.id}
+                                        className="flex items-center justify-between gap-2 text-[11px]"
+                                      >
+                                        <div className="min-w-0 flex-1 leading-snug">
+                                          <span className="font-semibold text-[var(--foreground)] break-words line-clamp-2">
+                                            {item.original_ship_date
+                                              ? `[原${item.original_ship_date.slice(5)}] `
+                                              : ""}
+                                            {cleanSpec || "-"}
+                                          </span>
+                                          <div className="mt-0.5 flex items-center gap-1.5">
+                                            <span className="font-mono font-bold text-[var(--foreground)]">
+                                              {item.main_qty + item.part_qty} {item.unit || "支"}
+                                            </span>
+                                            {item.has_issue && !isScheduleCompleted(item.status) && (
+                                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[var(--error)]">
+                                                <AlertTriangle className="h-2.5 w-2.5" />
+                                                異常
+                                              </span>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        <div
+                                          className="shrink-0"
+                                          onClick={(e) => e.stopPropagation()}
+                                        >
+                                          {canOperate && nextStep ? (
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => void handleLeaderAdvance(item)}
+                                              className={`h-7 w-[68px] whitespace-nowrap inline-flex items-center justify-center rounded-md text-[11px] font-bold transition-colors disabled:opacity-40 ${nextStep.buttonClass}`}
+                                            >
+                                              {isBusy ? "..." : nextStep.label}
+                                            </button>
+                                          ) : (
+                                            <span
+                                              className={`inline-block w-[68px] text-right text-[11px] font-bold ${getScheduleStatusTextClass(
+                                                item.status,
+                                                item.confirmed_by
+                                              )}`}
+                                            >
+                                              {getScheduleStatusLabel(
+                                                item.status,
+                                                item.confirmed_by
+                                              )}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             );
           })}
         </div>
+        )
       )}
 
       {/* === 新增排程彈窗（標題右方切換配送方式 + 底部正中央顯示休息日提醒）=== */}
@@ -2709,25 +2865,6 @@ export function SchedulesPanel({
           void executeCreate();
         }}
         onCancel={() => setMoConfirmOpen(false)}
-      />
-
-      {/* 組長異常回報 */}
-      <NoticeDialog
-        open={Boolean(issueTarget)}
-        mode="prompt"
-        title="貼心提醒 · 現場異常回報"
-        message={
-          issueTarget
-            ? `回報「${issueTarget.customer_name} · ${issueTarget.shanghua_mo_no || "待補單號"}」生產異常：`
-            : ""
-        }
-        placeholder="輸入異常原因（必填）"
-        requiredInput
-        confirmText="送出異常"
-        cancelText="取消"
-        danger
-        onConfirm={(val) => void handleReportIssue(val)}
-        onCancel={() => setIssueTarget(null)}
       />
     </div>
   );

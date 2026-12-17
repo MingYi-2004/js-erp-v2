@@ -11,6 +11,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
+import { getScheduleStatusLabel, getScheduleStatusTextClass } from "@/lib/scheduleStatus";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
 import {
   SITE_LABELS,
@@ -188,7 +189,7 @@ export function CalendarPanel({
               type="button"
               onClick={prevMonth}
               aria-label="上個月"
-              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -204,14 +205,14 @@ export function CalendarPanel({
               type="button"
               onClick={nextMonth}
               aria-label="下個月"
-              className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 hover:bg-[var(--secondary)]"
+              className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           <button
             type="button"
             onClick={goToday}
-            className="ml-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs font-medium hover:bg-[var(--secondary)]"
+            className="ml-1 h-8 whitespace-nowrap inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium hover:bg-[var(--secondary)]"
           >
             本月
           </button>
@@ -219,7 +220,7 @@ export function CalendarPanel({
         </div>
 
         <div className="flex items-center gap-1.5 md:order-2 md:ml-auto">
-          <div className="flex flex-1 md:flex-none rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+          <div className="flex flex-1 md:flex-none h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
             {(
               [
                 { id: "all", label: "全部", allowed: true },
@@ -234,7 +235,7 @@ export function CalendarPanel({
                 key={item.id}
                 type="button"
                 onClick={() => setFilter(item.id)}
-                className={`flex-1 md:flex-none whitespace-nowrap rounded-md px-2 md:px-2.5 py-1 text-[11px] md:text-xs font-semibold transition-colors ${
+                className={`flex-1 md:flex-none whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-2.5 text-[11px] md:text-xs font-semibold transition-colors ${
                   filter === item.id
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -456,13 +457,12 @@ export function CalendarPanel({
                     {s.main_qty + s.part_qty} {s.unit || "支"}
                   </span>
                   <span
-                    className={`text-[11px] font-bold ${
-                      s.status === "已完成"
-                        ? "text-[var(--success)]"
-                        : "text-[var(--primary)]"
-                    }`}
+                    className={`text-[11px] font-bold ${getScheduleStatusTextClass(
+                      s.status,
+                      s.confirmed_by
+                    )}`}
                   >
-                    {s.status}
+                    {getScheduleStatusLabel(s.status, s.confirmed_by)}
                   </span>
                   <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                 </div>

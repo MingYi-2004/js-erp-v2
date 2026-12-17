@@ -728,19 +728,19 @@ export function KioskShippingPanel({
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="搜尋客戶、單號或品名"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
         </div>
 
-        <div className="grid grid-cols-3 w-full md:w-auto md:inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+        <div className="grid grid-cols-3 h-8 items-stretch w-full md:w-auto md:inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
           <button
             type="button"
             onClick={() => {
               setMode("reservation");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "reservation"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -754,7 +754,7 @@ export function KioskShippingPanel({
               setMode("pickup");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "pickup"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -768,7 +768,7 @@ export function KioskShippingPanel({
               setMode("history");
               setSearchText("");
             }}
-            className={`whitespace-nowrap rounded-md px-2 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "history"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"

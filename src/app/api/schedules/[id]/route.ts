@@ -83,17 +83,64 @@ export async function PATCH(
       return NextResponse.json({ ok: true, item: data });
     }
 
-    // 3. 現場組長進度／完工／異常回報
+    // 3. 現場組長進度／完工／退回／異常回報
     if (body.action === "report") {
       if (!session.is_admin && !session.can_confirm_mo && !session.can_schedule) {
         return NextResponse.json({ error: "您的帳號無排程進度回報權限" }, { status: 403 });
       }
+      const { data: existing } = await supabase
+        .from("production_schedules")
+        .select("status, main_qty, part_qty, confirmed_by, confirmed_at")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (!existing) {
+        return NextResponse.json({ error: "找不到此筆排程" }, { status: 404 });
+      }
+
+      const nextStatus = body.status || (existing.status as ScheduleStatus);
+      // 製作完成後禁止再進行異常回報（須先退回上一步驟）
+      if (body.has_issue === true && nextStatus === "已完成") {
+        return NextResponse.json(
+          { error: "製作完成後無法異常回報，請先點進詳情退回上一步驟" },
+          { status: 400 }
+        );
+      }
+
       const patch: Record<string, unknown> = {};
-      if (body.status) patch.status = body.status;
-      if (typeof body.produced_main_qty === "number") {
+      if (body.status) {
+        patch.status = body.status;
+        if (body.status === "待排") {
+          patch.confirmed_by = null;
+          patch.confirmed_at = null;
+          patch.produced_main_qty = 0;
+          patch.produced_part_qty = 0;
+        } else if (body.status === "已確認接單" || body.status === "部分完成") {
+          if (!existing.confirmed_by) {
+            patch.confirmed_by = session.display_name;
+            patch.confirmed_at = new Date().toISOString();
+          }
+          patch.produced_main_qty = 0;
+          patch.produced_part_qty = 0;
+        } else if (body.status === "已完成") {
+          if (!existing.confirmed_by) {
+            patch.confirmed_by = session.display_name;
+            patch.confirmed_at = new Date().toISOString();
+          }
+          patch.produced_main_qty =
+            typeof body.produced_main_qty === "number"
+              ? Math.max(0, Math.floor(body.produced_main_qty))
+              : existing.main_qty ?? 0;
+          patch.produced_part_qty =
+            typeof body.produced_part_qty === "number"
+              ? Math.max(0, Math.floor(body.produced_part_qty))
+              : existing.part_qty ?? 0;
+        }
+      }
+      if (typeof body.produced_main_qty === "number" && !body.status) {
         patch.produced_main_qty = Math.max(0, Math.floor(body.produced_main_qty));
       }
-      if (typeof body.produced_part_qty === "number") {
+      if (typeof body.produced_part_qty === "number" && !body.status) {
         patch.produced_part_qty = Math.max(0, Math.floor(body.produced_part_qty));
       }
       if (typeof body.has_issue === "boolean") {
@@ -171,16 +218,13 @@ export async function PATCH(
       patch.sku = body.sku.trim();
     }
 
-    // 改期自動記錄原日期並標示「日期有更動」
+    // 改期自動記錄原日期，保留既有製作階段不被覆蓋
     if (typeof body.ship_date === "string" && body.ship_date.trim()) {
       const nextDate = body.ship_date.trim();
       patch.ship_date = nextDate;
       if (current && current.ship_date && current.ship_date !== nextDate) {
         if (!current.original_ship_date) {
           patch.original_ship_date = current.ship_date;
-        }
-        if (!body.status) {
-          patch.status = "日期有更動";
         }
       }
     }

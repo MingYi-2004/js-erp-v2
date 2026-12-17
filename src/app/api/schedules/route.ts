@@ -17,24 +17,34 @@ export async function GET(req: NextRequest) {
   const factory = (searchParams.get("factory") || "").trim();
   const includeVoided = searchParams.get("includeVoided") !== "false";
   const pendingMoOnly = searchParams.get("pendingMoOnly") === "true";
+  const issuesOnly = searchParams.get("issuesOnly") === "true";
 
   try {
     const supabase = getSupabaseServerClient();
     let query = supabase
       .from("production_schedules")
-      .select("*")
-      .order("ship_date", { ascending: true })
-      .order("created_at", { ascending: true });
+      .select("*");
 
-    if (!includeVoided) query = query.eq("is_voided", false);
-    if (factory && factory !== "ALL") query = query.eq("factory_code", factory);
-    if (pendingMoOnly) {
-      query = query.eq("is_voided", false).eq("shanghua_mo_no", "");
-    } else if (weekStart && weekEnd) {
-      query = query.gte("ship_date", weekStart).lte("ship_date", weekEnd);
+    if (issuesOnly) {
+      query = query
+        .eq("is_voided", false)
+        .eq("has_issue", true)
+        .neq("status", "已完成")
+        .order("updated_at", { ascending: false });
+    } else {
+      query = query
+        .order("ship_date", { ascending: true })
+        .order("created_at", { ascending: true });
+      if (!includeVoided) query = query.eq("is_voided", false);
+      if (factory && factory !== "ALL") query = query.eq("factory_code", factory);
+      if (pendingMoOnly) {
+        query = query.eq("is_voided", false).eq("shanghua_mo_no", "");
+      } else if (weekStart && weekEnd) {
+        query = query.gte("ship_date", weekStart).lte("ship_date", weekEnd);
+      }
     }
 
-    const { data, error } = await query.limit(500);
+    const { data, error } = await query.limit(issuesOnly ? 80 : 500);
     if (error) throw error;
 
     const rawRows = data ?? [];

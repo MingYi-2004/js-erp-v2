@@ -330,19 +330,19 @@ export function CatalogLookupPanel({
         {/* 第一排：搜尋框 + 手機篩選展開鈕 + 清除 */}
         <div className="flex items-center gap-1.5 md:gap-2">
           <div className="relative flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-2.5 md:left-3 top-1/2 h-3.5 w-3.5 md:h-4 md:w-4 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜尋編號或規格"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 md:py-2 pl-8 md:pl-9 pr-2.5 text-xs md:text-sm text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
           <button
             type="button"
             onClick={() => setMobileFiltersOpen((v) => !v)}
-            className={`md:hidden inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+            className={`md:hidden h-8 inline-flex items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
               mobileFiltersOpen || activeFilterChips.length > 0
                 ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
                 : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
@@ -355,7 +355,7 @@ export function CatalogLookupPanel({
           <button
             type="button"
             onClick={clearFilters}
-            className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 md:px-3 py-1.5 md:py-2 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--sidebar)] whitespace-nowrap"
+            className="h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-2.5 md:px-3 text-xs font-medium text-[var(--foreground)] hover:bg-[var(--sidebar)] whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">清除</span>

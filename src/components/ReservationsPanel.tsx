@@ -511,7 +511,7 @@ export function ReservationsPanel({
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="搜尋客戶、單號或編號"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
             />
           </div>
 
@@ -519,7 +519,7 @@ export function ReservationsPanel({
             <button
               type="button"
               onClick={openCreateModal}
-              className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
               <span className="md:hidden">預扣</span>
@@ -529,11 +529,11 @@ export function ReservationsPanel({
         </div>
 
         <div className="flex items-center justify-between gap-1.5 md:contents">
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
+          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
             <button
               type="button"
               onClick={() => setResTab("active")}
-              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
                 resTab === "active"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -545,7 +545,7 @@ export function ReservationsPanel({
             <button
               type="button"
               onClick={() => setResTab("history")}
-              className={`whitespace-nowrap rounded-md px-2.5 md:px-3 py-1 md:py-1.5 text-xs font-bold transition-colors ${
+              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
                 resTab === "history"
                   ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -562,7 +562,7 @@ export function ReservationsPanel({
               onClick={() => setShowVoided((v) => !v)}
               aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
               title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-              className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 py-1.5 text-xs font-medium transition-colors md:order-3 ${
+              className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 text-xs font-medium transition-colors md:order-3 ${
                 showVoided
                   ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
                   : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"

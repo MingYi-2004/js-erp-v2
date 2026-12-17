@@ -805,7 +805,7 @@ export function InventoryPanel({
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 placeholder="搜尋編號或規格"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
               />
             </div>
 
@@ -813,7 +813,7 @@ export function InventoryPanel({
               <button
                 type="button"
                 onClick={() => onOpenStockAction()}
-                className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] md:order-3"
+                className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-3"
               >
                 <Plus className="h-3.5 w-3.5" />
                 入出庫
@@ -823,11 +823,11 @@ export function InventoryPanel({
 
           {/* 手機第 2 排：清單/矩陣/配件 + 右側直接放廠房與材質下拉（無第 3 排）；電腦維持原順序 */}
           <div className="flex items-center justify-between gap-1.5 md:contents">
-            <div className="inline-flex shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
+            <div className="inline-flex h-8 items-stretch shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
               <button
                 type="button"
                 onClick={() => setViewMode("list")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
                   viewMode === "list"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -839,7 +839,7 @@ export function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setViewMode("matrix")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
                   viewMode === "matrix"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -851,7 +851,7 @@ export function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setViewMode("accessories")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
                   viewMode === "accessories"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -864,7 +864,7 @@ export function InventoryPanel({
                 <button
                   type="button"
                   onClick={() => setViewMode("audits")}
-                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 py-1 text-[11px] md:text-xs font-medium ${
+                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
                     viewMode === "audits"
                       ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -893,7 +893,7 @@ export function InventoryPanel({
                 value={auditFilter}
                 onChange={(e) => setAuditFilter(e.target.value as "待審核" | "ALL")}
                 aria-label="盤點審核狀態篩選"
-                className="md:hidden min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                className="md:hidden h-8 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-[11px] font-medium text-[var(--foreground)]"
               >
                 <option value="待審核">待審核</option>
                 <option value="ALL">全部紀錄</option>
@@ -912,7 +912,7 @@ export function InventoryPanel({
                   }
                 }}
                 aria-label="篩選廠區或低庫存"
-                className="md:hidden min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                className="md:hidden h-8 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-[11px] font-medium text-[var(--foreground)]"
               >
                 <option value="">全部</option>
                 {activeSites.map((s) => (
@@ -928,7 +928,7 @@ export function InventoryPanel({
                   value={matrixSite}
                   onChange={(e) => setMatrixSite(e.target.value as SiteCode | "")}
                   aria-label="矩陣廠區切換"
-                  className="min-w-0 max-w-[92px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                  className="h-8 min-w-0 max-w-[92px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 text-[11px] font-medium text-[var(--foreground)]"
                 >
                   <option value="">全廠可用</option>
                   {activeSites.map((s) => (
@@ -941,7 +941,7 @@ export function InventoryPanel({
                   value={matrixMaterial}
                   onChange={(e) => setMatrixMaterial(e.target.value)}
                   aria-label="矩陣材質切換"
-                  className="min-w-0 max-w-[78px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 py-1 text-[11px] font-medium text-[var(--foreground)]"
+                  className="h-8 min-w-0 max-w-[78px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 text-[11px] font-medium text-[var(--foreground)]"
                 >
                   {MATERIAL_OPTIONS.map((m) => (
                     <option key={m} value={m}>

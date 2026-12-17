@@ -33,12 +33,19 @@ import {
   Check,
   RefreshCw,
   Home,
+  AlertTriangle,
 } from "lucide-react";
+import {
+  getNextScheduleStep,
+  getPrevScheduleStep,
+  getScheduleStatusLabel,
+  getScheduleStatusTextClass,
+  isScheduleCompleted,
+} from "@/lib/scheduleStatus";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
-  SCHEDULE_STATUSES,
   SITE_LABELS,
   type ActiveInventoryItem,
   type BomComponentInfo,
@@ -46,12 +53,12 @@ import {
   type DeliveryMethod,
   type DepartmentItem,
   type DispatchAssignmentItem,
+  type DispatchLineType,
   type InventoryBalanceRow,
   type NavTabId,
   type ProductionScheduleItem,
   type PurchaseOrderItem,
   type ReservationItem,
-  type ScheduleStatus,
   type SiteCode,
   type SiteItem,
   type StaffMemberItem,
@@ -1074,6 +1081,51 @@ export function ErpAppShell() {
     }
   };
 
+  const canOperateScheduleItem = (item: ProductionScheduleItem): boolean => {
+    if (isAdminAccount || canSchedule) return true;
+    if (!canConfirmMo) return false;
+    const hay = `${item.nature || ""} ${item.spec_summary || ""} ${item.spec_note || ""}`;
+    const lineType: DispatchLineType =
+      item.attribute === "配件"
+        ? "配件"
+        : item.nature === "線架" || hay.includes("線架")
+        ? "線架"
+        : item.nature === "燈槽" || hay.includes("燈槽")
+        ? "燈槽"
+        : "線槽";
+    const rule = dispatchAssignments.find(
+      (d) => d.factory_code === item.factory_code && d.line_type === lineType
+    );
+    if (rule && rule.staff_names.length > 0) {
+      return rule.staff_names.includes(currentUserName);
+    }
+    return true;
+  };
+
+  const handleReportScheduleIssue = (item: ProductionScheduleItem) => {
+    if (isScheduleCompleted(item.status) || item.is_voided) return;
+    setNoticeState({
+      open: true,
+      mode: "prompt",
+      message: `回報「${item.customer_name} · ${item.shanghua_mo_no || "待補單號"}」生產異常：`,
+      placeholder: "輸入異常原因（必填）",
+      requiredInput: true,
+      confirmText: "送出異常",
+      cancelText: "取消",
+      danger: true,
+      onConfirm: async (reason) => {
+        const trimmed = (reason || "").trim();
+        if (!trimmed) return;
+        closeNotice();
+        await handleQuickSchedulePatch(item, {
+          action: "report",
+          has_issue: true,
+          issue_note: trimmed,
+        });
+      },
+    });
+  };
+
   const handleVoidSchedule = (s: ProductionScheduleItem, groupItems?: ProductionScheduleItem[]) => {
     const targets = (groupItems && groupItems.length > 0 ? groupItems : [s]).filter((x) => !x.is_voided);
     setNoticeState({
@@ -1688,7 +1740,7 @@ export function ErpAppShell() {
                     className="flex items-center justify-between gap-2 text-[11px] text-[var(--foreground)]"
                   >
                     <span className="truncate">
-                      {sc.factory_code} {sc.ship_date} · {sc.status}
+                      {sc.factory_code} {sc.ship_date} · {getScheduleStatusLabel(sc.status, sc.confirmed_by)}
                     </span>
                     <span className="font-mono font-bold shrink-0">
                       {sc.main_qty + sc.part_qty}
@@ -2323,15 +2375,19 @@ export function ErpAppShell() {
             </div>
           </div>
 
-          {/* 第三層：規格備註（1. 2. 3. 完整顯示、隱藏產編）｜ 中間細分隔線 ｜ 右側數量與進度 */}
+          {/* 第三層：規格備註（1. 2. 3. 完整顯示、隱藏產編）｜ 中間細分隔線 ｜ 右側數量與三階段操作（含退回上一步＆完工前異常回報） */}
           <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--muted-foreground)]">
               <span>規格備註</span>
-              <span className="w-[104px] text-right">數量 / 進度</span>
+              <span className="w-[122px] text-right">數量 / 進度</span>
             </div>
             <div className="divide-y divide-[var(--border)]/60 rounded-lg border border-[var(--border)] bg-[var(--background)]">
               {items.map((it, idx) => {
                 const { cleanSpec } = parseScheduleSpecMeta(it.spec_note, it.spec_summary);
+                const canOperate = !it.is_voided && canOperateScheduleItem(it);
+                const nextStep = getNextScheduleStep(it.status, it.confirmed_by);
+                const prevStep = getPrevScheduleStep(it.status, it.confirmed_by);
+                const done = isScheduleCompleted(it.status);
                 return (
                   <div
                     key={it.id}
@@ -2348,40 +2404,74 @@ export function ErpAppShell() {
                       )}
                       <span className="font-medium break-words">{cleanSpec || "-"}</span>
                     </div>
-                    <div className="w-[104px] shrink-0 border-l border-[var(--border)] pl-2 flex flex-col items-end justify-center gap-1">
-                      <div className="font-mono text-xs font-bold text-[var(--foreground)] whitespace-nowrap">
-                        {it.main_qty + it.part_qty} {it.unit || "支"}
-                      </div>
-                      {it.is_voided ? (
-                        <span className="text-[10px] font-semibold text-[var(--muted-foreground)]">
-                          已作廢
+                    <div className="w-[122px] shrink-0 border-l border-[var(--border)] pl-2 flex flex-col items-end justify-center gap-1.5">
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                        <span className="font-mono text-xs font-bold text-[var(--foreground)]">
+                          {it.main_qty + it.part_qty} {it.unit || "支"}
                         </span>
-                      ) : (
-                        <select
-                          value={it.status}
-                          aria-label={`調整第 ${idx + 1} 項進度`}
-                          onChange={(e) =>
-                            void handleQuickSchedulePatch(it, {
-                              action: "report",
-                              status: e.target.value as ScheduleStatus,
-                            })
-                          }
-                          className={`w-full rounded border border-[var(--border)] bg-[var(--card)] px-1 py-0.5 text-[10px] font-bold ${
-                            it.status === "已完成"
-                              ? "text-[var(--success)]"
-                              : it.status === "日期有更動"
-                              ? "text-[var(--error)]"
-                              : it.status === "已確認接單" || it.status === "交期確定"
-                              ? "text-[var(--primary)]"
-                              : "text-[var(--foreground)]"
+                        <span
+                          className={`text-[10px] font-bold ${
+                            it.is_voided
+                              ? "text-[var(--muted-foreground)]"
+                              : getScheduleStatusTextClass(it.status, it.confirmed_by)
                           }`}
                         >
-                          {SCHEDULE_STATUSES.map((st) => (
-                            <option key={st} value={st} className="text-[var(--foreground)]">
-                              {st}
-                            </option>
-                          ))}
-                        </select>
+                          {it.is_voided ? "已作廢" : getScheduleStatusLabel(it.status, it.confirmed_by)}
+                        </span>
+                      </div>
+                      {canOperate && (
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          {nextStep && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (nextStep.action === "confirm") {
+                                  void handleQuickSchedulePatch(it, {
+                                    action: "confirm",
+                                    operator_name: currentUserName,
+                                  });
+                                } else {
+                                  void handleQuickSchedulePatch(it, {
+                                    action: "report",
+                                    status: nextStep.dbStatus,
+                                    ...(nextStep.dbStatus === "已完成"
+                                      ? { produced_main_qty: it.main_qty, produced_part_qty: it.part_qty }
+                                      : {}),
+                                  });
+                                }
+                              }}
+                              className={`whitespace-nowrap rounded px-2 py-0.5 text-[10px] font-bold transition-colors ${nextStep.buttonClass}`}
+                            >
+                              {nextStep.label}
+                            </button>
+                          )}
+                          {prevStep && (
+                            <button
+                              type="button"
+                              title={`退回上一步：${prevStep.label}`}
+                              onClick={() =>
+                                void handleQuickSchedulePatch(it, {
+                                  action: "report",
+                                  status: prevStep.dbStatus,
+                                })
+                              }
+                              className="whitespace-nowrap inline-flex items-center gap-0.5 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              退回
+                            </button>
+                          )}
+                          {!done && (
+                            <button
+                              type="button"
+                              onClick={() => handleReportScheduleIssue(it)}
+                              className="whitespace-nowrap inline-flex items-center gap-0.5 rounded border border-[var(--error)]/70 bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--error)] hover:bg-red-50"
+                            >
+                              <AlertTriangle className="h-2.5 w-2.5" />
+                              異常回報
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -2404,6 +2494,7 @@ export function ErpAppShell() {
                   <button
                     key={m}
                     type="button"
+                    disabled={!isAdminAccount && !canSchedule}
                     onClick={() =>
                       void handleQuickSchedulePatch(
                         s,
@@ -2411,7 +2502,7 @@ export function ErpAppShell() {
                         items
                       )
                     }
-                    className={`rounded-lg border py-1.5 text-xs font-bold transition-colors ${
+                    className={`rounded-lg border py-1.5 text-xs font-bold transition-colors disabled:opacity-70 ${
                       s.delivery_method === m
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
@@ -2436,23 +2527,25 @@ export function ErpAppShell() {
                 </div>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                void handleQuickSchedulePatch(
-                  issueItems[0],
-                  {
-                    action: "report",
-                    has_issue: false,
-                    issue_note: "",
-                  },
-                  issueItems
-                )
-              }
-              className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
-            >
-              解除異常標記
-            </button>
+            {(isAdminAccount || canSchedule || canConfirmMo) && (
+              <button
+                type="button"
+                onClick={() =>
+                  void handleQuickSchedulePatch(
+                    issueItems[0],
+                    {
+                      action: "report",
+                      has_issue: false,
+                      issue_note: "",
+                    },
+                    issueItems
+                  )
+                }
+                className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
+              >
+                解除異常標記
+              </button>
+            )}
           </div>
         )}
 

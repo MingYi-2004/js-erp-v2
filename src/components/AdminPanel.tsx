@@ -843,12 +843,12 @@ export function AdminPanel({
 
       {/* 頂部書籤列（全 4 頁籤統一乾淨單排，各頁新增按鈕皆整合進卡片標題列） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2 md:p-2.5 flex items-center justify-between gap-2 shadow-sm md:shadow-none">
-        <div className="inline-flex flex-nowrap overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 scrollbar-thin">
+      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center justify-between gap-2 shadow-sm md:shadow-none">
+        <div className="inline-flex h-8 items-stretch flex-nowrap overflow-x-auto max-w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 scrollbar-thin">
           <button
             type="button"
             onClick={() => setSubTab("staff")}
-            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
               subTab === "staff"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -859,7 +859,7 @@ export function AdminPanel({
           <button
             type="button"
             onClick={() => setSubTab("org")}
-            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
               subTab === "org"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -870,7 +870,7 @@ export function AdminPanel({
           <button
             type="button"
             onClick={() => setSubTab("suppliers")}
-            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
               subTab === "suppliers"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -881,7 +881,7 @@ export function AdminPanel({
           <button
             type="button"
             onClick={() => setSubTab("sku")}
-            className={`whitespace-nowrap shrink-0 rounded-md px-2.5 md:px-3 py-1.5 text-xs font-bold transition-colors ${
+            className={`whitespace-nowrap shrink-0 inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
               subTab === "sku"
                 ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
