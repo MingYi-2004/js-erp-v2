@@ -203,6 +203,8 @@ function isElbowScheduleItem(item: ProductionScheduleItem): boolean {
   return item.attribute === "彎頭" || SCHEDULE_ELBOW_RE.test(hay);
 }
 
+const AUTO_SPEC_PREFIX_RE = /^(鋁製|黑鐵製|鍍鋅製|不鏽鋼製|線架|線槽|燈槽|配件)[\s/]/;
+
 function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
   const parts = (specNote || "")
     .split("｜")
@@ -217,8 +219,15 @@ function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
       rest.push(p);
     }
   }
-  const cleanSpec = (specSummary || "").trim() || rest[0] || "";
-  const extraNote = rest.filter((p) => p !== cleanSpec).join("｜");
+  const trimmedSummary = (specSummary || "").trim();
+  const cleanSpec = trimmedSummary || rest[0] || "";
+  const noteParts = rest.filter((p, idx) => {
+    if (p === cleanSpec) return false;
+    // 建立排程時會自動將當時產品規格快照存入第一段，不視為使用者手填備註
+    if (idx === 0 && trimmedSummary && AUTO_SPEC_PREFIX_RE.test(p)) return false;
+    return true;
+  });
+  const extraNote = noteParts.join("｜");
   return { projectName, cleanSpec, extraNote };
 }
 
@@ -622,6 +631,7 @@ export function ErpAppShell() {
   // 修改生管排程彈窗狀態（完整對齊新增生管排程介面）
   const [editSchedOpen, setEditSchedOpen] = useState(false);
   const [editSchedCustomer, setEditSchedCustomer] = useState("");
+  const [editSchedProject, setEditSchedProject] = useState("");
   const [editSchedDate, setEditSchedDate] = useState("");
   const [editSchedFactory, setEditSchedFactory] = useState<SiteCode>("JS1");
   const [editSchedDelivery, setEditSchedDelivery] = useState<DeliveryMethod>("公司送貨");
@@ -960,19 +970,21 @@ export function ErpAppShell() {
   }, [editSchedOpen, editSchedSku, editSchedSkuQuery]);
 
   const openEditScheduleModal = (s: ProductionScheduleItem) => {
+    const parsed = parseScheduleSpecMeta(s.spec_note, s.spec_summary);
     setEditSchedCustomer(s.customer_name);
+    setEditSchedProject(parsed.projectName);
     setEditSchedDate(s.ship_date);
     setEditSchedFactory(s.factory_code);
     setEditSchedDelivery(s.delivery_method || "公司送貨");
     setEditSchedMoSuffix((s.shanghua_mo_no || "").replace(/^OO/i, ""));
     setEditSchedSku(s.sku || "");
-    setEditSchedSpec(s.spec_summary || s.sku || "");
+    setEditSchedSpec(s.spec_summary || parsed.cleanSpec || s.sku || "");
     setEditSchedAttr(s.attribute || "");
     setEditSchedUnit(s.unit || "支");
     setEditSchedQty(Math.max(1, s.main_qty + s.part_qty));
     setEditSchedSkuQuery("");
     setEditSchedSkuResults([]);
-    setEditSchedNote(s.spec_note || "");
+    setEditSchedNote(parsed.extraNote);
     setEditSchedError("");
     setEditSchedOpen(true);
   };
@@ -985,12 +997,28 @@ export function ErpAppShell() {
         ? selectedScheduleGroup
         : [selectedSchedule];
     const nextMo = editSchedMoSuffix.trim() ? `OO${editSchedMoSuffix.trim()}` : "";
+    const projectToken = editSchedProject.trim() ? `工程:${editSchedProject.trim()}` : "";
+    const composedPrimarySpecNote = [
+      editSchedSpec.trim(),
+      projectToken,
+      editSchedNote.trim(),
+    ]
+      .filter(Boolean)
+      .join("｜");
     setEditSchedError("");
     setEditSchedSaving(true);
     try {
       const updatedItems: ProductionScheduleItem[] = [];
       for (const target of activeGroup) {
         const isPrimary = target.id === selectedSchedule.id;
+        const siblingMeta = parseScheduleSpecMeta(target.spec_note, target.spec_summary);
+        const composedSiblingSpecNote = [
+          (target.spec_summary || siblingMeta.cleanSpec).trim(),
+          projectToken,
+          siblingMeta.extraNote.trim(),
+        ]
+          .filter(Boolean)
+          .join("｜");
         const payload = isPrimary
           ? {
               action: "update",
@@ -1002,7 +1030,7 @@ export function ErpAppShell() {
               sku: editSchedSku,
               attribute: editSchedAttr,
               qty: editSchedQty,
-              spec_note: editSchedNote.trim(),
+              spec_note: composedPrimarySpecNote,
             }
           : {
               action: "update",
@@ -1010,6 +1038,7 @@ export function ErpAppShell() {
               ship_date: editSchedDate,
               delivery_method: editSchedDelivery,
               shanghua_mo_no: nextMo,
+              spec_note: composedSiblingSpecNote,
             };
         const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
           method: "PATCH",
@@ -2142,7 +2171,7 @@ export function ErpAppShell() {
                 className="w-full flex items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--card)]/70 px-2.5 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--card)] transition-colors"
               >
                 <span className="truncate">
-                  {sc.factory_code} {sc.ship_date} · {sc.customer_name} · {sc.status}
+                  {sc.factory_code} {sc.ship_date} · {sc.customer_name} · {getScheduleStatusLabel(sc.status, sc.confirmed_by)}
                 </span>
                 <span className="inline-flex items-center gap-0.5 font-mono font-bold shrink-0">
                   {sc.main_qty + sc.part_qty}
@@ -4220,13 +4249,22 @@ export function ErpAppShell() {
         }
         isDirty={Boolean(
           selectedSchedule &&
-            (editSchedCustomer !== selectedSchedule.customer_name ||
-              editSchedDate !== selectedSchedule.ship_date ||
-              editSchedFactory !== selectedSchedule.factory_code ||
-              editSchedDelivery !== selectedSchedule.delivery_method ||
-              editSchedSku !== (selectedSchedule.sku || "") ||
-              editSchedQty !== selectedSchedule.main_qty + selectedSchedule.part_qty ||
-              editSchedNote !== (selectedSchedule.spec_note || ""))
+            (() => {
+              const initMeta = parseScheduleSpecMeta(
+                selectedSchedule.spec_note,
+                selectedSchedule.spec_summary
+              );
+              return (
+                editSchedCustomer !== selectedSchedule.customer_name ||
+                editSchedProject !== initMeta.projectName ||
+                editSchedDate !== selectedSchedule.ship_date ||
+                editSchedFactory !== selectedSchedule.factory_code ||
+                editSchedDelivery !== selectedSchedule.delivery_method ||
+                editSchedSku !== (selectedSchedule.sku || "") ||
+                editSchedQty !== selectedSchedule.main_qty + selectedSchedule.part_qty ||
+                editSchedNote !== initMeta.extraNote
+              );
+            })()
         )}
         onClose={() => setEditSchedOpen(false)}
         footer={
@@ -4275,12 +4313,22 @@ export function ErpAppShell() {
               />
             </div>
             <div>
-              <label className="mb-1 block font-semibold">預定出貨日</label>
-              <DatePickerInput value={editSchedDate} onChange={setEditSchedDate} />
+              <label className="mb-1 block font-semibold">工程名稱（選填）</label>
+              <input
+                type="text"
+                value={editSchedProject}
+                onChange={(e) => setEditSchedProject(e.target.value)}
+                placeholder="輸入工程名稱"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">預定出貨日</label>
+              <DatePickerInput value={editSchedDate} onChange={setEditSchedDate} />
+            </div>
             <div>
               <span className="mb-1 block font-semibold">生產廠區</span>
               <div className="grid grid-cols-2 gap-1.5">
@@ -4296,25 +4344,6 @@ export function ErpAppShell() {
                     }`}
                   >
                     {f}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <span className="mb-1 block font-semibold">配送方式</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setEditSchedDelivery(m)}
-                    className={`rounded-lg border-2 py-2 text-xs font-bold ${
-                      editSchedDelivery === m
-                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "border-[var(--border)] bg-[var(--background)]"
-                    }`}
-                  >
-                    {m}
                   </button>
                 ))}
               </div>

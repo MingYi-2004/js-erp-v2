@@ -2464,28 +2464,26 @@ export function SchedulesPanel({
                                         key={item.id}
                                         className="flex items-center justify-between gap-2 text-[11px]"
                                       >
-                                        <div className="min-w-0 flex-1 leading-snug">
-                                          <span className="font-semibold text-[var(--foreground)] break-words line-clamp-2">
+                                        <div className="min-w-0 flex-1 leading-snug break-words">
+                                          <span className="font-semibold text-[var(--foreground)]">
                                             {item.original_ship_date
                                               ? `[原${item.original_ship_date.slice(5)}] `
                                               : ""}
                                             {cleanSpec || "-"}
                                           </span>
-                                          <div className="mt-0.5 flex items-center gap-1.5">
-                                            <span className="font-mono font-bold text-[var(--foreground)]">
-                                              {item.main_qty + item.part_qty} {item.unit || "支"}
+                                          <span className="ml-2 inline-block whitespace-nowrap font-mono font-bold text-[var(--foreground)]">
+                                            {item.main_qty + item.part_qty} {item.unit || "支"}
+                                          </span>
+                                          {item.has_issue && !isScheduleCompleted(item.status) && (
+                                            <span className="ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap align-middle text-[10px] font-bold text-[var(--error)]">
+                                              <AlertTriangle className="h-2.5 w-2.5" />
+                                              異常
                                             </span>
-                                            {item.has_issue && !isScheduleCompleted(item.status) && (
-                                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[var(--error)]">
-                                                <AlertTriangle className="h-2.5 w-2.5" />
-                                                異常
-                                              </span>
-                                            )}
-                                          </div>
+                                          )}
                                         </div>
 
                                         <div
-                                          className="shrink-0"
+                                          className="shrink-0 flex items-center justify-end"
                                           onClick={(e) => e.stopPropagation()}
                                         >
                                           {canOperate && nextStep ? (
@@ -2493,13 +2491,13 @@ export function SchedulesPanel({
                                               type="button"
                                               disabled={isBusy}
                                               onClick={() => void handleLeaderAdvance(item)}
-                                              className={`h-7 w-[68px] whitespace-nowrap inline-flex items-center justify-center rounded-md text-[11px] font-bold transition-colors disabled:opacity-40 ${nextStep.buttonClass}`}
+                                              className={`h-7 w-[68px] whitespace-nowrap inline-flex items-center justify-center rounded-md text-[11px] font-bold leading-none transition-colors disabled:opacity-40 ${nextStep.buttonClass}`}
                                             >
                                               {isBusy ? "..." : nextStep.label}
                                             </button>
                                           ) : (
                                             <span
-                                              className={`inline-block w-[68px] text-right text-[11px] font-bold ${getScheduleStatusTextClass(
+                                              className={`inline-flex h-7 w-[68px] items-center justify-end text-[11px] font-bold leading-none ${getScheduleStatusTextClass(
                                                 item.status,
                                                 item.confirmed_by
                                               )}`}
