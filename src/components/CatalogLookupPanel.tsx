@@ -36,15 +36,25 @@ interface FacetsState {
   w1List: string[];
   hList: string[];
   thickList: string[];
+  formTypes?: string[];
+  bodyStructures?: string[];
+  coverOptions?: string[];
+  surfaces?: string[];
+  rungSpacings?: string[];
 }
 
 const INITIAL_FACETS: FacetsState = {
   dynamic: false,
-  attributes: ["主體", "另件", "配件", "其他"],
+  attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
   materials: ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
   w1List: [],
   hList: [],
   thickList: [],
+  formTypes: [],
+  bodyStructures: [],
+  coverOptions: [],
+  surfaces: [],
+  rungSpacings: [],
 };
 
 interface CatalogLookupPanelProps {
@@ -66,6 +76,11 @@ export function CatalogLookupPanel({
   const [w1, setW1] = useState("");
   const [h, setH] = useState("");
   const [bodyThickness, setBodyThickness] = useState("");
+  const [formType, setFormType] = useState("");
+  const [bodyStructure, setBodyStructure] = useState("");
+  const [coverOption, setCoverOption] = useState("");
+  const [surface, setSurface] = useState("");
+  const [rungSpacing, setRungSpacing] = useState("");
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [stockableOnly, setStockableOnly] = useState(true);
   const [page, setPage] = useState(1);
@@ -148,6 +163,11 @@ export function CatalogLookupPanel({
     if (w1) params.set("w1", w1);
     if (h) params.set("h", h);
     if (bodyThickness) params.set("bodyThickness", bodyThickness);
+    if (formType) params.set("formType", formType);
+    if (bodyStructure) params.set("bodyStructure", bodyStructure);
+    if (coverOption) params.set("coverOption", coverOption);
+    if (surface) params.set("surface", surface);
+    if (rungSpacing) params.set("rungSpacing", rungSpacing);
 
     let cancelled = false;
     fetch(`/api/catalog/facets?${params.toString()}`, { cache: "no-store" })
@@ -161,13 +181,32 @@ export function CatalogLookupPanel({
         if (w1 && !data.w1List.includes(w1)) setW1("");
         if (h && !data.hList.includes(h)) setH("");
         if (bodyThickness && !data.thickList.includes(bodyThickness)) setBodyThickness("");
+        if (formType && !(data.formTypes ?? []).includes(formType)) setFormType("");
+        if (bodyStructure && !(data.bodyStructures ?? []).includes(bodyStructure)) setBodyStructure("");
+        if (coverOption && !(data.coverOptions ?? []).includes(coverOption)) setCoverOption("");
+        if (surface && !(data.surfaces ?? []).includes(surface)) setSurface("");
+        if (rungSpacing && !(data.rungSpacings ?? []).includes(rungSpacing)) setRungSpacing("");
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
     };
-  }, [nature, naturePrefs.hidden, attribute, material, w1, h, bodyThickness, stockableOnly]);
+  }, [
+    nature,
+    naturePrefs.hidden,
+    attribute,
+    material,
+    w1,
+    h,
+    bodyThickness,
+    formType,
+    bodyStructure,
+    coverOption,
+    surface,
+    rungSpacing,
+    stockableOnly,
+  ]);
 
   const fetchCatalog = useCallback(async () => {
     setLoading(true);
@@ -188,6 +227,11 @@ export function CatalogLookupPanel({
       if (w1) params.set("w1", w1);
       if (h) params.set("h", h);
       if (bodyThickness) params.set("bodyThickness", bodyThickness);
+      if (formType) params.set("formType", formType);
+      if (bodyStructure) params.set("bodyStructure", bodyStructure);
+      if (coverOption) params.set("coverOption", coverOption);
+      if (surface) params.set("surface", surface);
+      if (rungSpacing) params.set("rungSpacing", rungSpacing);
 
       const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
       const json = (await res.json()) as CatalogSearchResponse;
@@ -217,6 +261,11 @@ export function CatalogLookupPanel({
     w1,
     h,
     bodyThickness,
+    formType,
+    bodyStructure,
+    coverOption,
+    surface,
+    rungSpacing,
     refreshSignal,
   ]);
 
@@ -233,6 +282,11 @@ export function CatalogLookupPanel({
     setW1("");
     setH("");
     setBodyThickness("");
+    setFormType("");
+    setBodyStructure("");
+    setCoverOption("");
+    setSurface("");
+    setRungSpacing("");
     setPage(1);
   };
 
@@ -262,6 +316,11 @@ export function CatalogLookupPanel({
   if (w1) activeFilterChips.push({ key: "w1", label: w1, onRemove: () => { setW1(""); setPage(1); } });
   if (h) activeFilterChips.push({ key: "h", label: h, onRemove: () => { setH(""); setPage(1); } });
   if (bodyThickness) activeFilterChips.push({ key: "thick", label: bodyThickness, onRemove: () => { setBodyThickness(""); setPage(1); } });
+  if (formType) activeFilterChips.push({ key: "formType", label: formType, onRemove: () => { setFormType(""); setPage(1); } });
+  if (bodyStructure) activeFilterChips.push({ key: "bodyStruct", label: bodyStructure, onRemove: () => { setBodyStructure(""); setPage(1); } });
+  if (coverOption) activeFilterChips.push({ key: "coverOpt", label: coverOption, onRemove: () => { setCoverOption(""); setPage(1); } });
+  if (surface) activeFilterChips.push({ key: "surface", label: surface === "-" ? "無表面處理" : surface, onRemove: () => { setSurface(""); setPage(1); } });
+  if (rungSpacing) activeFilterChips.push({ key: "spacing", label: `間距${rungSpacing}`, onRemove: () => { setRungSpacing(""); setPage(1); } });
   if (!stockableOnly) activeFilterChips.push({ key: "allSku", label: "含非庫存料號", onRemove: () => { setStockableOnly(true); setPage(1); } });
 
   return (
@@ -507,6 +566,88 @@ export function CatalogLookupPanel({
               </option>
             ))}
           </select>
+
+          <select
+            value={formType}
+            onChange={(e) => {
+              setFormType(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+          >
+            <option value="">主體型式</option>
+            {(facets.formTypes ?? []).map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={bodyStructure}
+            onChange={(e) => {
+              setBodyStructure(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+          >
+            <option value="">槽體 / 底板</option>
+            {(facets.bodyStructures ?? []).map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={coverOption}
+            onChange={(e) => {
+              setCoverOption(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+          >
+            <option value="">蓋板配置</option>
+            {(facets.coverOptions ?? []).map((v) => (
+              <option key={v} value={v}>
+                {v}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={surface}
+            onChange={(e) => {
+              setSurface(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+          >
+            <option value="">表面處理</option>
+            {(facets.surfaces ?? []).map((v) => (
+              <option key={v} value={v}>
+                {v === "-" ? "無／本色" : v}
+              </option>
+            ))}
+          </select>
+
+          {(facets.rungSpacings ?? []).length > 0 && (
+            <select
+              value={rungSpacing}
+              onChange={(e) => {
+                setRungSpacing(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-xs text-[var(--foreground)]"
+            >
+              <option value="">橫桿間距</option>
+              {(facets.rungSpacings ?? []).map((v) => (
+                <option key={v} value={v}>
+                  間距 {v}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* 狀態列 */}

@@ -16,6 +16,7 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  type BomComponentInfo,
   type CatalogItem,
   type InventoryBalanceRow,
   type SiteCode,
@@ -107,6 +108,8 @@ export function StockActionModal({
     W3: 0,
   });
   const [balances, setBalances] = useState<InventoryBalanceRow[]>([]);
+  const [bomComponents, setBomComponents] = useState<BomComponentInfo[]>([]);
+  const [selectedBomChildSkus, setSelectedBomChildSkus] = useState<string[]>([]);
   const [activeReservations, setActiveReservations] = useState<ActiveResBrief[]>([]);
   const [pendingPos, setPendingPos] = useState<PendingPoBrief[]>([]);
 
@@ -148,6 +151,8 @@ export function StockActionModal({
     if (!open || !sku) {
       setSiteTotals({ JS1: 0, JSH: 0, W3: 0 });
       setBalances([]);
+      setBomComponents([]);
+      setSelectedBomChildSkus([]);
       setActiveReservations([]);
       return;
     }
@@ -161,6 +166,7 @@ export function StockActionModal({
           w3_qty?: number;
           site_quantities?: Record<string, number>;
           balances?: InventoryBalanceRow[];
+          bom_components?: BomComponentInfo[];
           reservations?: ActiveResBrief[];
         }) => {
           if (cancelled) return;
@@ -171,6 +177,9 @@ export function StockActionModal({
             ...(j.site_quantities ?? {}),
           });
           setBalances(j.balances ?? []);
+          const boms = j.bom_components ?? [];
+          setBomComponents(boms);
+          setSelectedBomChildSkus(boms.map((b) => b.child_sku));
           setActiveReservations(j.reservations ?? []);
         }
       )
@@ -246,6 +255,15 @@ export function StockActionModal({
       return;
     }
 
+    if (bomComponents.length > 0 && action === "盤點") {
+      setErrorMsg("組合套件不直接記庫存，請針對槽體或蓋板單體分別進行盤點");
+      return;
+    }
+    if (bomComponents.length > 0 && selectedBomChildSkus.length === 0) {
+      setErrorMsg("請至少勾選一項單體（槽體或蓋板）");
+      return;
+    }
+
     setSubmitting(true);
     try {
       const autoNote =
@@ -270,6 +288,7 @@ export function StockActionModal({
           operator_name: operatorName,
           note: autoNote,
           idempotency_key: idempotencyKey,
+          ...(bomComponents.length > 0 ? { bom_child_skus: selectedBomChildSkus } : {}),
         }),
       });
       const json = (await res.json()) as {
@@ -559,7 +578,52 @@ export function StockActionModal({
 
         {/* 5. 數量（點擊全選，單位顯示於右側） */}
         <div className="space-y-1.5">
-          {action === "盤點" && !canApproveAudit && (
+          {bomComponents.length > 0 && (
+            <div className="rounded-lg border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] p-2.5 space-y-1.5 text-[11px]">
+              <div className="font-bold text-[var(--site-js1-text)]">
+                線槽組合套件自動展開（不直接記帳於 {sku}，將落地至以下單體）
+              </div>
+              {bomComponents.map((comp) => {
+                const checked = selectedBomChildSkus.includes(comp.child_sku);
+                return (
+                  <label
+                    key={comp.child_sku}
+                    className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setSelectedBomChildSkus((prev) =>
+                            prev.includes(comp.child_sku)
+                              ? prev.filter((x) => x !== comp.child_sku)
+                              : [...prev, comp.child_sku]
+                          )
+                        }
+                        className="rounded border-[var(--border)] accent-[var(--primary)]"
+                      />
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-[var(--foreground)]">
+                          {comp.child_sku}
+                        </span>
+                        <span className="ml-1.5 text-[10px] text-[var(--primary)] font-semibold">
+                          {comp.component_role === "cover" ? "蓋板" : "槽體"}
+                        </span>
+                        <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                          {comp.spec_summary}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                      可用 {comp.available_qty ?? 0}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {action === "盤點" && !canApproveAudit && bomComponents.length === 0 && (
             <div className="rounded-lg border border-[var(--warning)]/60 bg-amber-50/70 px-3 py-2 text-[11px] text-[var(--warning)]">
               此盤點修正將送入「盤點審核」清單，待具盤點核准權限的主管核准後才會更新庫存帳面。
             </div>

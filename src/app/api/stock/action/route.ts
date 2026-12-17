@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
+import { getBomComponents } from "@/lib/bom";
 import type { SiteCode, StockCondition } from "@/types/erp";
 
 export async function POST(req: NextRequest) {
@@ -27,6 +28,7 @@ export async function POST(req: NextRequest) {
       operator_name?: string;
       note?: string;
       idempotency_key?: string;
+      bom_child_skus?: string[];
     };
 
     const sku = (body.sku || "").trim();
@@ -66,6 +68,185 @@ export async function POST(req: NextRequest) {
     }
     if (!Number.isInteger(qty) || (action !== "盤點" && qty <= 0) || (action === "盤點" && qty < 0)) {
       return NextResponse.json({ error: "請輸入有效數量" }, { status: 400 });
+    }
+
+    // 嚴格規則：線槽組合套件（A/A-）絕不直接記帳於套件本身，自動展開落地至單體（槽體 B/B- ＋ 蓋板 C）
+    const bomComponents = await getBomComponents(supabase, sku);
+    if (bomComponents.length > 0) {
+      if (action === "盤點") {
+        return NextResponse.json(
+          { error: `「${sku}」為組合套件（不直接記庫存），請改針對槽體與蓋板單體分別進行盤點` },
+          { status: 400 }
+        );
+      }
+
+      const selectedSet =
+        Array.isArray(body.bom_child_skus) && body.bom_child_skus.length > 0
+          ? new Set(body.bom_child_skus.map((s) => String(s).trim()))
+          : null;
+      const targetChildren = selectedSet
+        ? bomComponents.filter((c) => selectedSet.has(c.child_sku))
+        : bomComponents;
+
+      if (targetChildren.length === 0) {
+        return NextResponse.json({ error: "請至少勾選一項單體（槽體或蓋板）" }, { status: 400 });
+      }
+
+      const expandedNote = `由套件 ${sku} 展開${note ? `｜${note}` : ""}`;
+
+      if (action === "調撥") {
+        const targetSite = (body.target_site_code || "").trim().toUpperCase();
+        if (!targetSite || !validSites.has(targetSite) || targetSite === site) {
+          return NextResponse.json({ error: "請選擇不同的啟用目標廠區" }, { status: 400 });
+        }
+        const results = [];
+        for (let idx = 0; idx < targetChildren.length; idx++) {
+          const child = targetChildren[idx];
+          const childQty = qty * child.qty_per_unit;
+          const childKey = idempotencyKey ? `${idempotencyKey}_bom_${idx}` : null;
+          const outRes = await supabase.rpc("exec_stock_movement", {
+            p_sku: child.child_sku,
+            p_site_code: site,
+            p_action: "調撥",
+            p_delta_qty: -childQty,
+            p_operator_name: operator,
+            p_stock_condition: cond,
+            p_color_code: color,
+            p_ref_type: "MANUAL",
+            p_ref_id: null,
+            p_note: `調撥至 ${targetSite}｜${expandedNote}`,
+            p_idempotency_key: childKey ? `${childKey}_out` : null,
+          });
+          if (outRes.error) {
+            return NextResponse.json({ error: outRes.error.message }, { status: 500 });
+          }
+          const inRes = await supabase.rpc("exec_stock_movement", {
+            p_sku: child.child_sku,
+            p_site_code: targetSite,
+            p_action: "調撥",
+            p_delta_qty: childQty,
+            p_operator_name: operator,
+            p_stock_condition: cond,
+            p_color_code: color,
+            p_ref_type: "MANUAL",
+            p_ref_id: null,
+            p_note: `由 ${site} 調入｜${expandedNote}`,
+            p_idempotency_key: childKey ? `${childKey}_in` : null,
+          });
+          if (inRes.error) {
+            await supabase.rpc("exec_stock_movement", {
+              p_sku: child.child_sku,
+              p_site_code: site,
+              p_action: "沖銷",
+              p_delta_qty: childQty,
+              p_operator_name: operator,
+              p_stock_condition: cond,
+              p_color_code: color,
+              p_ref_type: "MANUAL",
+              p_ref_id: null,
+              p_note: `調撥至 ${targetSite} 失敗自動回滾｜${expandedNote}`,
+              p_idempotency_key: childKey ? `${childKey}_rollback` : null,
+            });
+            return NextResponse.json(
+              { error: `調撥單體 ${child.child_sku} 失敗（已自動回滾）：${inRes.error.message}` },
+              { status: 500 }
+            );
+          }
+          results.push({ sku: child.child_sku, qty: childQty });
+        }
+        return NextResponse.json({
+          ok: true,
+          action: "調撥",
+          bomExpanded: true,
+          parentSku: sku,
+          expanded: results,
+        });
+      }
+
+      // 入庫 / 出貨：逐一落地至選取的槽體／蓋板單體
+      const deltaSign = action === "入庫" ? 1 : -1;
+      const purchaseOrderId = action === "入庫" && body.purchase_order_id ? body.purchase_order_id : null;
+      let alreadyExecuted = false;
+      if (idempotencyKey) {
+        const { data: dupTx } = await supabase
+          .from("transactions")
+          .select("id")
+          .eq("idempotency_key", `${idempotencyKey}_bom_0`)
+          .maybeSingle();
+        if (dupTx) alreadyExecuted = true;
+      }
+
+      const results = [];
+      for (let idx = 0; idx < targetChildren.length; idx++) {
+        const child = targetChildren[idx];
+        const childQty = qty * child.qty_per_unit;
+        const rpcRes = await supabase.rpc("exec_stock_movement", {
+          p_sku: child.child_sku,
+          p_site_code: site,
+          p_action: action,
+          p_delta_qty: deltaSign * childQty,
+          p_operator_name: operator,
+          p_stock_condition: cond,
+          p_color_code: color,
+          p_ref_type: purchaseOrderId ? "PO" : "MANUAL",
+          p_ref_id: purchaseOrderId,
+          p_note: expandedNote,
+          p_idempotency_key: idempotencyKey ? `${idempotencyKey}_bom_${idx}` : null,
+        });
+        if (rpcRes.error) {
+          return NextResponse.json({ error: rpcRes.error.message }, { status: 500 });
+        }
+        if (body.storage_location && body.storage_location.trim()) {
+          await supabase
+            .from("inventory_balances")
+            .update({ storage_location: body.storage_location.trim() })
+            .eq("sku", child.child_sku)
+            .eq("site_code", site)
+            .eq("stock_condition", cond)
+            .eq("color_code", color);
+        }
+        results.push({ sku: child.child_sku, qty: childQty, result: rpcRes.data?.[0] ?? null });
+      }
+
+      // 若綁定協力廠 PO 且非重送，累計該 PO 到貨量
+      let updatedPo = null;
+      if (purchaseOrderId && !alreadyExecuted) {
+        const { data: poRow } = await supabase
+          .from("purchase_orders")
+          .select("id, ordered_qty, received_qty")
+          .eq("id", purchaseOrderId)
+          .eq("is_voided", false)
+          .maybeSingle();
+        if (poRow) {
+          const nextReceived = (poRow.received_qty ?? 0) + qty;
+          const isClosed = nextReceived >= poRow.ordered_qty;
+          const { data: updPo } = await supabase
+            .from("purchase_orders")
+            .update({
+              received_qty: nextReceived,
+              is_closed: isClosed,
+              last_received_info: {
+                qty,
+                site_code: site,
+                operator_name: operator,
+                received_at: new Date().toISOString(),
+              },
+            })
+            .eq("id", purchaseOrderId)
+            .select()
+            .single();
+          updatedPo = updPo;
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        action,
+        bomExpanded: true,
+        parentSku: sku,
+        expanded: results,
+        purchaseOrder: updatedPo,
+      });
     }
 
     // 調撥：一步直轉（來源廠扣帳 + 目標廠入帳；若目標廠失敗立即自動回滾來源廠）

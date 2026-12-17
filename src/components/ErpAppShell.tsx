@@ -40,6 +40,7 @@ import {
   SCHEDULE_STATUSES,
   SITE_LABELS,
   type ActiveInventoryItem,
+  type BomComponentInfo,
   type CatalogItem,
   type DeliveryMethod,
   type DepartmentItem,
@@ -106,6 +107,8 @@ interface PendingPoInfo {
 }
 
 interface LiveSkuStock {
+  is_bom_kit?: boolean;
+  bom_components?: BomComponentInfo[];
   js1_qty: number;
   jsh_qty: number;
   w3_qty: number;
@@ -1727,6 +1730,33 @@ export function ErpAppShell() {
                 </dd>
               </div>
               <div>
+                <dt className="text-[var(--muted-foreground)]">主體型式</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.form_type || "-"}
+                  {catalogObj.rung_spacing ? `（間距 ${catalogObj.rung_spacing}）` : ""}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">槽體／底板</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.body_structure || "-"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">蓋板配置</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.cover_option || "-"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[var(--muted-foreground)]">表面處理</dt>
+                <dd className="font-medium text-[var(--foreground)]">
+                  {catalogObj.surface_treatment && catalogObj.surface_treatment !== "-"
+                    ? catalogObj.surface_treatment
+                    : "無／本色"}
+                </dd>
+              </div>
+              <div>
                 <dt className="text-[var(--muted-foreground)]">寬度 / 高度</dt>
                 <dd className="font-medium text-[var(--foreground)]">
                   {[catalogObj.w1_label, catalogObj.w2_label, catalogObj.w3_label]
@@ -1736,9 +1766,9 @@ export function ErpAppShell() {
                 </dd>
               </div>
               <div>
-                <dt className="text-[var(--muted-foreground)]">厚度 / 表面</dt>
+                <dt className="text-[var(--muted-foreground)]">厚度</dt>
                 <dd className="font-medium text-[var(--foreground)]">
-                  {catalogObj.body_thickness || "-"} / {catalogObj.surface_treatment}
+                  {catalogObj.body_thickness || "-"}
                 </dd>
               </div>
 
@@ -1778,10 +1808,12 @@ export function ErpAppShell() {
           )}
         </div>
 
-        {/* 廠房庫存卡片（即時連動 Supabase） */}
+        {/* 廠房庫存卡片（即時連動 Supabase；若為線槽組合套件 A/A-，顯示單體組成與可配成套數） */}
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-[var(--foreground)]">廠房庫存</span>
+            <span className="font-semibold text-[var(--foreground)]">
+              {liveStock?.is_bom_kit ? "組合套件可配成套數" : "廠房庫存"}
+            </span>
             {liveStock && (
               <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
                 預扣 {liveStock.reserved_qty} · 可用{" "}
@@ -1797,6 +1829,46 @@ export function ErpAppShell() {
               </span>
             )}
           </div>
+
+          {liveStock?.is_bom_kit && (liveStock.bom_components?.length ?? 0) > 0 && (
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-1.5 text-[11px]">
+              <div className="font-semibold text-[var(--primary)]">
+                單體庫存拆解（入出庫自動落地至以下單體，不直接記於本料號）
+              </div>
+              {liveStock.bom_components!.map((c) => (
+                <div
+                  key={c.child_sku}
+                  className="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1.5"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-bold text-[var(--foreground)]">
+                      {c.child_sku}
+                    </span>
+                    <span className="ml-1.5 text-[10px] text-[var(--muted-foreground)]">
+                      {c.component_role === "cover" ? "蓋板" : "槽體"} ×{c.qty_per_unit}
+                    </span>
+                    <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                      {c.spec_summary}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right font-mono">
+                    <div className="text-[var(--muted-foreground)]">
+                      在庫 <strong>{c.total_on_hand ?? 0}</strong>
+                    </div>
+                    <div
+                      className={
+                        (c.available_qty ?? 0) < 0
+                          ? "font-bold text-[var(--error)]"
+                          : "font-bold text-[var(--success)]"
+                      }
+                    >
+                      可用 {c.available_qty ?? 0}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="grid grid-cols-3 gap-2 text-center">
             {activeSites.map((site) => {
               const val = liveStock
@@ -2963,6 +3035,7 @@ export function ErpAppShell() {
                 selectedSku={selectedInvItem?.sku ?? null}
                 canStockTx={canStockTx}
                 canApproveAudit={canApproveAudit}
+                userKey={sessionUser?.id || sessionUser?.display_name || "default"}
                 sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}

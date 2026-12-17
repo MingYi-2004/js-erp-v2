@@ -6,7 +6,8 @@ import {
   requireStaff,
   requireStaffPerm,
 } from "@/lib/serverAuth";
-import type { ActiveInventoryItem, InventoryBalanceRow, SiteCode } from "@/types/erp";
+import { getBomComponents } from "@/lib/bom";
+import type { ActiveInventoryItem, BomComponentInfo, InventoryBalanceRow, SiteCode } from "@/types/erp";
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
@@ -32,8 +33,97 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabaseServerClient();
 
-    // 單筆 SKU 即時查詢（供型錄查料右側詳情卡使用）
+    // 單筆 SKU 即時查詢（供型錄查料右側詳情卡使用；若為線槽組合套件 A/A-，自動帶出槽體與蓋板即時庫存）
     if (singleSku) {
+      const bomList = await getBomComponents(supabase, singleSku);
+      const isBomKit = bomList.length > 0;
+
+      if (isBomKit) {
+        const childSkus = bomList.map((b) => b.child_sku);
+        const [childBalRes, childResRes, poRes] = await Promise.all([
+          supabase.from("inventory_balances").select("*").in("sku", childSkus),
+          supabase
+            .from("reservations")
+            .select("*")
+            .in("sku", childSkus)
+            .eq("is_voided", false)
+            .gt("remaining_qty", 0)
+            .order("due_date", { ascending: true }),
+          supabase
+            .from("purchase_orders")
+            .select("id, po_no, supplier_name, ordered_qty, received_qty, due_date, is_confirmed")
+            .in("sku", [singleSku, ...childSkus])
+            .eq("is_voided", false)
+            .eq("is_closed", false)
+            .order("due_date", { ascending: true }),
+        ]);
+
+        const allChildBals = (childBalRes.data ?? []) as InventoryBalanceRow[];
+        const allChildRes = childResRes.data ?? [];
+        const pendingPos = (poRes.data ?? []).filter(
+          (p) => (p.received_qty ?? 0) < (p.ordered_qty ?? 0)
+        );
+
+        const allSiteKeys = new Set<string>(["JS1", "JSH", "W3"]);
+        for (const b of allChildBals) allSiteKeys.add(b.site_code);
+
+        const enrichedBom: BomComponentInfo[] = bomList.map((comp) => {
+          const bals = allChildBals.filter((b) => b.sku === comp.child_sku);
+          const ress = allChildRes.filter((r) => r.sku === comp.child_sku);
+          const siteQ: Record<string, number> = {};
+          let totalOh = 0;
+          for (const b of bals) {
+            siteQ[b.site_code] = (siteQ[b.site_code] ?? 0) + b.on_hand_qty;
+            totalOh += b.on_hand_qty;
+          }
+          const resQ = ress.reduce((s, r) => s + (r.remaining_qty || 0), 0);
+          return {
+            ...comp,
+            site_quantities: siteQ,
+            total_on_hand: totalOh,
+            reserved_qty: resQ,
+            available_qty: totalOh - resQ,
+          };
+        });
+
+        // 成套可配數 = min(各子件可用數 / qty_per_unit)
+        const siteQuantities: Record<string, number> = {};
+        for (const sc of allSiteKeys) {
+          siteQuantities[sc] = Math.min(
+            ...enrichedBom.map((c) => Math.floor((c.site_quantities?.[sc] ?? 0) / c.qty_per_unit))
+          );
+        }
+        const totalOnHand = Math.min(
+          ...enrichedBom.map((c) => Math.floor((c.total_on_hand ?? 0) / c.qty_per_unit))
+        );
+        const availableQty = Math.min(
+          ...enrichedBom.map((c) => Math.floor((c.available_qty ?? 0) / c.qty_per_unit))
+        );
+        const reservedQty = Math.max(...enrichedBom.map((c) => c.reserved_qty ?? 0));
+        const inTransitQty = pendingPos.reduce(
+          (s, p) => s + Math.max(0, (p.ordered_qty || 0) - (p.received_qty || 0)),
+          0
+        );
+
+        return NextResponse.json({
+          sku: singleSku,
+          is_bom_kit: true,
+          bom_components: enrichedBom,
+          js1_qty: siteQuantities.JS1 ?? 0,
+          jsh_qty: siteQuantities.JSH ?? 0,
+          w3_qty: siteQuantities.W3 ?? 0,
+          site_quantities: siteQuantities,
+          total_on_hand: totalOnHand,
+          safety_stock: 0,
+          reserved_qty: reservedQty,
+          available_qty: availableQty,
+          in_transit_qty: inTransitQty,
+          balances: allChildBals,
+          reservations: allChildRes,
+          pending_pos: pendingPos,
+        });
+      }
+
       const [balRes, resRes, poRes] = await Promise.all([
         supabase.from("inventory_balances").select("*").eq("sku", singleSku),
         supabase
@@ -167,7 +257,7 @@ export async function GET(req: NextRequest) {
       const { data: catRows, error: catErr } = await supabase
         .from("product_catalog")
         .select(
-          "sku, nature, attribute, material, w1_label, w1_mm, h_label, form_type, body_thickness, spec_summary, unit, default_supplier"
+          "sku, nature, attribute, material, w1_label, w1_mm, h_label, form_type, body_structure, cover_option, rung_spacing, surface_treatment, body_thickness, spec_summary, unit, default_supplier"
         )
         .in("sku", chunk);
       if (catErr) throw catErr;
@@ -256,6 +346,10 @@ export async function GET(req: NextRequest) {
         w1_mm: (cat.w1_mm as number | null) ?? null,
         h_label: String(cat.h_label || ""),
         form_type: String(cat.form_type || ""),
+        body_structure: String(cat.body_structure || ""),
+        cover_option: String(cat.cover_option || ""),
+        rung_spacing: String(cat.rung_spacing || ""),
+        surface_treatment: String(cat.surface_treatment || "-"),
         body_thickness: String(cat.body_thickness || ""),
         spec_summary: specSummary,
         unit: String(cat.unit || "支"),

@@ -68,6 +68,20 @@ export type ScheduleStatus =
   | "日期有更動"
   | "已完成";
 
+export interface BomComponentInfo {
+  child_sku: string;
+  qty_per_unit: number;
+  component_role: "body" | "cover" | "bottom" | "part";
+  spec_summary: string;
+  unit: string;
+  body_structure?: string;
+  cover_option?: string;
+  site_quantities?: Record<string, number>;
+  total_on_hand?: number;
+  reserved_qty?: number;
+  available_qty?: number;
+}
+
 export interface CatalogItem {
   id: string;
   sku: string;
@@ -84,6 +98,9 @@ export interface CatalogItem {
   h_label: string;
   h_mm: number | null;
   form_type: string;
+  body_structure?: string;
+  cover_option?: string;
+  rung_spacing?: string;
   body_thickness: string;
   body_thickness_mm: number | null;
   attachment: string;
@@ -128,6 +145,10 @@ export interface ActiveInventoryItem {
   w1_mm: number | null;
   h_label: string;
   form_type: string;
+  body_structure?: string;
+  cover_option?: string;
+  rung_spacing?: string;
+  surface_treatment?: string;
   body_thickness: string;
   spec_summary: string;
   unit: string;

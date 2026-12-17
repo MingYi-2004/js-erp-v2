@@ -1,0 +1,120 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { BomComponentInfo } from "@/types/erp";
+
+/**
+ * 查詢單一產編是否為組合套件（例如線槽 A / A- → 槽體 B/B- ＋ 蓋板 C）
+ * 若尚未建立 sku_bom_components 表或非套件，優雅回傳空陣列
+ */
+export async function getBomComponents(
+  supabase: SupabaseClient,
+  parentSku: string
+): Promise<BomComponentInfo[]> {
+  const sku = (parentSku || "").trim();
+  if (!sku) return [];
+
+  const { data: bomRows, error } = await supabase
+    .from("sku_bom_components")
+    .select("child_sku, qty_per_unit, component_role")
+    .eq("parent_sku", sku)
+    .order("component_role", { ascending: true });
+
+  if (error || !Array.isArray(bomRows) || bomRows.length === 0) {
+    return [];
+  }
+
+  const childSkus = bomRows.map((r) => String(r.child_sku));
+  const { data: cats } = await supabase
+    .from("product_catalog")
+    .select("sku, spec_summary, unit, body_structure, cover_option")
+    .in("sku", childSkus);
+
+  const catMap = new Map<
+    string,
+    { spec_summary: string; unit: string; body_structure: string; cover_option: string }
+  >();
+  for (const c of cats ?? []) {
+    catMap.set(c.sku, {
+      spec_summary: c.spec_summary || "",
+      unit: c.unit || "支",
+      body_structure: c.body_structure || "",
+      cover_option: c.cover_option || "",
+    });
+  }
+
+  const roleOrder: Record<string, number> = { body: 1, cover: 2, bottom: 3, part: 4 };
+  return bomRows
+    .map((r) => {
+      const cat = catMap.get(r.child_sku);
+      return {
+        child_sku: String(r.child_sku),
+        qty_per_unit: Number(r.qty_per_unit) || 1,
+        component_role: (r.component_role as BomComponentInfo["component_role"]) || "body",
+        spec_summary: cat?.spec_summary || r.child_sku,
+        unit: cat?.unit || "支",
+        body_structure: cat?.body_structure || "",
+        cover_option: cat?.cover_option || "",
+      };
+    })
+    .sort((a, b) => (roleOrder[a.component_role] ?? 9) - (roleOrder[b.component_role] ?? 9));
+}
+
+/** 批次查詢多筆產編的 BOM 展開清單（供預扣建單／批次作業使用） */
+export async function getBomMap(
+  supabase: SupabaseClient,
+  parentSkus: string[]
+): Promise<Map<string, BomComponentInfo[]>> {
+  const result = new Map<string, BomComponentInfo[]>();
+  const uniqueSkus = Array.from(new Set(parentSkus.map((s) => s.trim()).filter(Boolean)));
+  if (uniqueSkus.length === 0) return result;
+
+  const { data: bomRows, error } = await supabase
+    .from("sku_bom_components")
+    .select("parent_sku, child_sku, qty_per_unit, component_role")
+    .in("parent_sku", uniqueSkus);
+
+  if (error || !Array.isArray(bomRows) || bomRows.length === 0) {
+    return result;
+  }
+
+  const childSkus = Array.from(new Set(bomRows.map((r) => String(r.child_sku))));
+  const { data: cats } = await supabase
+    .from("product_catalog")
+    .select("sku, spec_summary, unit, body_structure, cover_option")
+    .in("sku", childSkus);
+
+  const catMap = new Map<
+    string,
+    { spec_summary: string; unit: string; body_structure: string; cover_option: string }
+  >();
+  for (const c of cats ?? []) {
+    catMap.set(c.sku, {
+      spec_summary: c.spec_summary || "",
+      unit: c.unit || "支",
+      body_structure: c.body_structure || "",
+      cover_option: c.cover_option || "",
+    });
+  }
+
+  const roleOrder: Record<string, number> = { body: 1, cover: 2, bottom: 3, part: 4 };
+  for (const r of bomRows) {
+    const pSku = String(r.parent_sku);
+    const cat = catMap.get(r.child_sku);
+    const arr = result.get(pSku) ?? [];
+    arr.push({
+      child_sku: String(r.child_sku),
+      qty_per_unit: Number(r.qty_per_unit) || 1,
+      component_role: (r.component_role as BomComponentInfo["component_role"]) || "body",
+      spec_summary: cat?.spec_summary || r.child_sku,
+      unit: cat?.unit || "支",
+      body_structure: cat?.body_structure || "",
+      cover_option: cat?.cover_option || "",
+    });
+    result.set(pSku, arr);
+  }
+
+  for (const [k, list] of result.entries()) {
+    list.sort((a, b) => (roleOrder[a.component_role] ?? 9) - (roleOrder[b.component_role] ?? 9));
+    result.set(k, list);
+  }
+  return result;
+}

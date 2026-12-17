@@ -4,7 +4,7 @@ import { requireStaff } from "@/lib/serverAuth";
 import type { CatalogItem, CatalogSearchResponse } from "@/types/erp";
 
 const SELECT_COLUMNS =
-  "id, sku, nature, attribute, material, product_category, w1_label, w1_mm, w2_label, w2_mm, w3_label, w3_mm, h_label, h_mm, form_type, body_thickness, body_thickness_mm, attachment, attach_thickness, attach_thick_mm, surface_treatment, spec_summary, is_stockable, is_disabled, default_supplier, unit";
+  "id, sku, nature, attribute, material, product_category, w1_label, w1_mm, w2_label, w2_mm, w3_label, w3_mm, h_label, h_mm, form_type, body_structure, cover_option, rung_spacing, body_thickness, body_thickness_mm, attachment, attach_thickness, attach_thick_mm, surface_treatment, spec_summary, is_stockable, is_disabled, default_supplier, unit";
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
@@ -29,6 +29,11 @@ export async function GET(req: NextRequest) {
   const w1 = (searchParams.get("w1") || "").trim();
   const h = (searchParams.get("h") || "").trim();
   const bodyThickness = (searchParams.get("bodyThickness") || "").trim();
+  const formType = (searchParams.get("formType") || "").trim();
+  const bodyStructure = (searchParams.get("bodyStructure") || "").trim();
+  const coverOption = (searchParams.get("coverOption") || "").trim();
+  const surface = (searchParams.get("surface") || "").trim();
+  const rungSpacing = (searchParams.get("rungSpacing") || "").trim();
   const stockableOnly = searchParams.get("stockableOnly") !== "false";
 
   const page = Math.max(1, Number(searchParams.get("page") || "1") || 1);
@@ -146,6 +151,21 @@ export async function GET(req: NextRequest) {
 
       if (bodyThickness === "-") query = query.eq("body_thickness", "");
       else if (bodyThickness) query = query.eq("body_thickness", bodyThickness);
+
+      if (formType === "-") query = query.eq("form_type", "");
+      else if (formType) query = query.eq("form_type", formType);
+
+      if (bodyStructure === "-") query = query.eq("body_structure", "");
+      else if (bodyStructure) query = query.eq("body_structure", bodyStructure);
+
+      if (coverOption === "-") query = query.eq("cover_option", "");
+      else if (coverOption) query = query.eq("cover_option", coverOption);
+
+      if (surface === "-") query = query.in("surface_treatment", ["-", ""]);
+      else if (surface) query = query.eq("surface_treatment", surface);
+
+      if (rungSpacing === "-") query = query.eq("rung_spacing", "");
+      else if (rungSpacing) query = query.eq("rung_spacing", rungSpacing);
 
       if (q) {
         const tokens = q.split(/\s+/).filter(Boolean).slice(0, 6);

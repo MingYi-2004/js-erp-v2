@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import { getBomMap } from "@/lib/bom";
 import type { ReservationItem, SiteCode } from "@/types/erp";
 
 export async function GET(req: NextRequest) {
@@ -148,7 +149,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "請填寫客戶名稱、有效廠區、出貨日與至少一項產品" }, { status: 400 });
     }
 
-    const rowsWithMo = lineItems.map((line, idx) => ({
+    // 若預扣項目含線槽組合套件（A/A-），自動展開為槽體(B/B-)＋蓋板(C)單體預扣，確保實體庫存帳務統一
+    const bomMap = await getBomMap(
+      supabase,
+      lineItems.map((l) => l.sku)
+    );
+    const expandedLines: Array<{ sku: string; qty: number; site_code: SiteCode; note: string }> = [];
+    for (const line of lineItems) {
+      const comps = bomMap.get(line.sku);
+      if (comps && comps.length > 0) {
+        const kitTag = `由套件 ${line.sku} 展開`;
+        const mergedNote = baseNote ? `${kitTag}｜${baseNote}` : kitTag;
+        for (const c of comps) {
+          expandedLines.push({
+            sku: c.child_sku,
+            qty: line.qty * c.qty_per_unit,
+            site_code: line.site_code,
+            note: mergedNote,
+          });
+        }
+      } else {
+        expandedLines.push({
+          sku: line.sku,
+          qty: line.qty,
+          site_code: line.site_code,
+          note: baseNote,
+        });
+      }
+    }
+
+    const rowsWithMo = expandedLines.map((line, idx) => ({
       sku: line.sku,
       site_code: line.site_code,
       stock_condition: "成品",
@@ -159,7 +189,7 @@ export async function POST(req: NextRequest) {
       original_qty: line.qty,
       remaining_qty: line.qty,
       due_date: dueDate,
-      note: baseNote,
+      note: line.note,
       status: "進行中",
       created_by: createdBy,
       idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
@@ -179,7 +209,7 @@ export async function POST(req: NextRequest) {
         const fallbackNote = extraTags
           ? `${extraTags}${baseNote ? `｜${baseNote}` : ""}`
           : baseNote;
-        const rowsFallback = lineItems.map((line, idx) => ({
+        const rowsFallback = expandedLines.map((line, idx) => ({
           sku: line.sku,
           site_code: line.site_code,
           stock_condition: "成品",
@@ -188,7 +218,7 @@ export async function POST(req: NextRequest) {
           original_qty: line.qty,
           remaining_qty: line.qty,
           due_date: dueDate,
-          note: fallbackNote,
+          note: extraTags ? `${extraTags}${line.note ? `｜${line.note}` : ""}` : line.note,
           status: "進行中",
           created_by: createdBy,
           idempotency_key: baseKey ? `${baseKey}_${idx}` : null,

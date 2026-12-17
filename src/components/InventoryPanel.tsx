@@ -15,8 +15,12 @@ import {
   Package,
   ChevronDown,
   ChevronRight,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw,
 } from "lucide-react";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { SafeFormModal } from "@/components/SafeFormModal";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
@@ -30,12 +34,93 @@ import {
 const MATRIX_FORMS = ["直式", "L", "T", "U", "D", "X", "45L", "45U", "45D"] as const;
 const BASE_WIDTHS = ["50W", "100W", "150W", "200W", "300W", "400W"];
 const MATERIAL_OPTIONS = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製"] as const;
+const SURFACE_OPTIONS = ["", "陽極處理", "粉體烤漆"] as const;
 const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
+type MainNature = (typeof MAIN_NATURES)[number];
+
+interface MatrixSubOption {
+  id: string;
+  shortLabel: string;
+  titleLabel: string;
+}
+
+const MATRIX_SUB_OPTIONS: Record<MainNature, MatrixSubOption[]> = {
+  線架: [
+    { id: "300", shortLabel: "300", titleLabel: "線架 (300)" },
+    { id: "250", shortLabel: "250", titleLabel: "線架 (250)" },
+    { id: "200", shortLabel: "200", titleLabel: "線架 (200)" },
+    { id: "蓋板", shortLabel: "蓋板", titleLabel: "線架 · 蓋板" },
+    { id: "密閉底板", shortLabel: "底板", titleLabel: "線架 · 密閉底板" },
+    { id: "沖孔底板", shortLabel: "沖底", titleLabel: "線架 · 沖孔底板" },
+  ],
+  線槽: [
+    { id: "槽體", shortLabel: "槽體", titleLabel: "線槽 · 槽體" },
+    { id: "沖孔槽體", shortLabel: "沖孔槽體", titleLabel: "線槽 · 沖孔槽體" },
+    { id: "蓋板", shortLabel: "蓋板", titleLabel: "線槽 · 蓋板" },
+  ],
+  燈槽: [
+    { id: "槽體", shortLabel: "槽體", titleLabel: "燈槽 · 槽體" },
+    { id: "蓋板", shortLabel: "蓋板", titleLabel: "燈槽 · 蓋板" },
+  ],
+};
+
+interface MatrixWindowConfig {
+  id: string;
+  nature: MainNature;
+  sub: string;
+}
+
+const DEFAULT_MATRIX_WINDOWS: MatrixWindowConfig[] = [
+  { id: "def-tray", nature: "線架", sub: "300" },
+  { id: "def-duct", nature: "線槽", sub: "槽體" },
+  { id: "def-light", nature: "燈槽", sub: "槽體" },
+];
+
+function matchMatrixSub(item: ActiveInventoryItem, nature: MainNature, sub: string): boolean {
+  if (item.nature !== nature) return false;
+  const coverOpt = item.cover_option || "";
+  const bodyStruct = item.body_structure || "";
+  const form = classifyForm(item.form_type, item.spec_summary);
+  const isCover = coverOpt === "單出蓋板" || item.form_type.includes("蓋板");
+  const isStandalonePunchedBottom =
+    bodyStruct === "單出沖孔底板" || item.form_type.includes("沖孔底板");
+  const isStandaloneSolidBottom =
+    bodyStruct === "單出密閉底板" ||
+    (!isStandalonePunchedBottom &&
+      (item.form_type.includes("密閉底板") || item.form_type.includes("/ 底板")));
+
+  if (nature === "線架") {
+    if (sub === "蓋板") return isCover;
+    if (sub === "密閉底板") return isStandaloneSolidBottom;
+    if (sub === "沖孔底板") return isStandalonePunchedBottom;
+    if (isCover || isStandaloneSolidBottom || isStandalonePunchedBottom) return false;
+    if (form === "直式") {
+      const targetSpacing = `${sub}mm`;
+      if (item.rung_spacing) return item.rung_spacing === targetSpacing;
+      if (sub === "200") return /^2A[12]S\d/.test(item.sku);
+      if (sub === "250") return /^(?:AA[12]|BB2|CC[123]|DD[12])S\d/.test(item.sku);
+      return true;
+    }
+    return true;
+  }
+
+  if (nature === "線槽") {
+    if (sub === "蓋板") return isCover;
+    if (isCover) return false;
+    const isPunched = bodyStruct === "沖孔槽體" || item.spec_summary.includes("沖孔槽體");
+    if (sub === "沖孔槽體") return isPunched;
+    return !isPunched;
+  }
+
+  if (sub === "蓋板") return isCover;
+  return !isCover;
+}
 
 interface InventoryPanelProps {
   selectedSku: string | null;
   canStockTx?: boolean;
   canApproveAudit?: boolean;
+  userKey?: string;
   sites?: SiteItem[];
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
@@ -96,6 +181,7 @@ export function InventoryPanel({
   selectedSku,
   canStockTx = true,
   canApproveAudit = false,
+  userKey = "default",
   sites,
   onSelectInventoryItem,
   onOpenStockAction,
@@ -120,10 +206,91 @@ export function InventoryPanel({
   const [rejectTarget, setRejectTarget] = useState<PendingAuditItem | null>(null);
   const [auditAlertMsg, setAuditAlertMsg] = useState("");
 
-  // 矩陣篩選條件（直接同時呈現線架／線槽／燈槽三大主體，各自可點擊縮放）
+  // 矩陣篩選條件（材質＋表面處理＋高度＋廠區）
   const [matrixMaterial, setMatrixMaterial] = useState<string>("鋁製");
+  const [matrixSurface, setMatrixSurface] = useState<string>("");
   const [matrixHeight, setMatrixHeight] = useState<string>("");
   const [matrixSite, setMatrixSite] = useState<SiteCode | "">("");
+
+  // 個人自訂矩陣視窗（依登入員工獨立記憶，預設線架/線槽/燈槽 3 張）
+  const matrixWindowStorageKey = `js_erp_v2_matrix_windows_${userKey}`;
+  const [matrixWindows, setMatrixWindows] = useState<MatrixWindowConfig[]>(DEFAULT_MATRIX_WINDOWS);
+  const [addWindowOpen, setAddWindowOpen] = useState(false);
+  const [newWinNature, setNewWinNature] = useState<MainNature>("線架");
+  const [newWinSub, setNewWinSub] = useState<string>("250");
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(matrixWindowStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed.filter(
+            (w): w is MatrixWindowConfig =>
+              Boolean(w && typeof w === "object") &&
+              MAIN_NATURES.includes((w as MatrixWindowConfig).nature) &&
+              typeof (w as MatrixWindowConfig).sub === "string" &&
+              typeof (w as MatrixWindowConfig).id === "string"
+          );
+          if (valid.length > 0) {
+            setMatrixWindows(valid);
+            return;
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setMatrixWindows(DEFAULT_MATRIX_WINDOWS);
+  }, [matrixWindowStorageKey]);
+
+  const saveMatrixWindows = (next: MatrixWindowConfig[]) => {
+    setMatrixWindows(next);
+    try {
+      window.localStorage.setItem(matrixWindowStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleUpdateWindowSub = (winId: string, nextSub: string) => {
+    saveMatrixWindows(
+      matrixWindows.map((w) => (w.id === winId ? { ...w, sub: nextSub } : w))
+    );
+  };
+
+  const handleMoveWindow = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= matrixWindows.length) return;
+    const next = [...matrixWindows];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    saveMatrixWindows(next);
+  };
+
+  const handleRemoveWindow = (winId: string) => {
+    if (matrixWindows.length <= 1) return;
+    saveMatrixWindows(matrixWindows.filter((w) => w.id !== winId));
+  };
+
+  const handleAddWindow = () => {
+    const nextWin: MatrixWindowConfig = {
+      id: `win_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      nature: newWinNature,
+      sub: newWinSub,
+    };
+    saveMatrixWindows([...matrixWindows, nextWin]);
+    setAddWindowOpen(false);
+  };
+
+  const isCustomWindows = useMemo(() => {
+    if (matrixWindows.length !== DEFAULT_MATRIX_WINDOWS.length) return true;
+    return matrixWindows.some(
+      (w, i) =>
+        w.nature !== DEFAULT_MATRIX_WINDOWS[i].nature ||
+        w.sub !== DEFAULT_MATRIX_WINDOWS[i].sub
+    );
+  }, [matrixWindows]);
 
   // 各分區縮放狀態（清單、矩陣、配件皆支援點擊標頭縮放）
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
@@ -257,16 +424,17 @@ export function InventoryPanel({
     }));
   }, [accessoryItems]);
 
-  // 矩陣可用高度快篩選項（依目前材質下三大主體實際存在的高度）
+  // 矩陣可用高度快篩選項（依目前材質與表面處理下三大主體實際存在的高度）
   const matrixMaterialItems = useMemo(
     () =>
       items.filter((item) => {
         if (isAccessoryItem(item)) return false;
         if (!MAIN_NATURES.includes(item.nature as (typeof MAIN_NATURES)[number])) return false;
         if (!matchMaterialGroup(item.material, matrixMaterial)) return false;
+        if (matrixSurface && (item.surface_treatment || "-") !== matrixSurface) return false;
         return true;
       }),
-    [items, matrixMaterial]
+    [items, matrixMaterial, matrixSurface]
   );
 
   const availableHeights = useMemo(() => {
@@ -283,12 +451,27 @@ export function InventoryPanel({
     }
   }, [availableHeights, matrixHeight]);
 
-  // 三大主體各自聚合四維展開矩陣（若該主體無資料則標記 hasItems=false，精簡顯示 1 行）
-  const matrixSections = useMemo(() => {
-    return MAIN_NATURES.map((nature) => {
+  // 計算每個 (主體 × 子分類) 是否有在庫品項，供膠囊顯示綠點提示
+  const subHasItemsMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const nat of MAIN_NATURES) {
+      for (const opt of MATRIX_SUB_OPTIONS[nat]) {
+        const hit = matrixMaterialItems.some((it) => matchMatrixSub(it, nat, opt.id));
+        map.set(`${nat}__${opt.id}`, hit);
+      }
+    }
+    return map;
+  }, [matrixMaterialItems]);
+
+  // 依個人自訂視窗清單動態建構每一張矩陣卡
+  const matrixWindowViews = useMemo(() => {
+    return matrixWindows.map((win) => {
+      const subMeta =
+        MATRIX_SUB_OPTIONS[win.nature].find((o) => o.id === win.sub) ||
+        MATRIX_SUB_OPTIONS[win.nature][0];
       const filtered = matrixMaterialItems.filter((it) => {
-        if (it.nature !== nature) return false;
-        if (matrixHeight && it.h_label !== matrixHeight) return false;
+        if (!matchMatrixSub(it, win.nature, subMeta.id)) return false;
+        if (matrixHeight && it.h_label && it.h_label !== matrixHeight) return false;
         return true;
       });
 
@@ -328,7 +511,7 @@ export function InventoryPanel({
           if (BASE_WIDTHS.includes(w)) {
             rows.push({
               key: `${w}__`,
-              label: matrixHeight ? `${w}×${matrixHeight}` : w,
+              label: matrixHeight && subMeta.id !== "蓋板" ? `${w}×${matrixHeight}` : w,
               width: w,
               height: "",
             });
@@ -349,13 +532,14 @@ export function InventoryPanel({
       }
 
       return {
-        nature,
+        win,
+        subMeta,
         hasItems: filtered.length > 0,
         rows,
         cellMap,
       };
     });
-  }, [matrixMaterialItems, matrixHeight]);
+  }, [matrixWindows, matrixMaterialItems, matrixHeight]);
 
   const getSiteQty = (item: ActiveInventoryItem, site: SiteCode | "") => {
     if (!site) return item.available_qty;
@@ -860,6 +1044,20 @@ export function InventoryPanel({
                 ))}
               </select>
 
+              {/* 表面處理切換 */}
+              <select
+                value={matrixSurface}
+                onChange={(e) => setMatrixSurface(e.target.value)}
+                className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-xs font-medium"
+              >
+                <option value="">全部表面</option>
+                {SURFACE_OPTIONS.filter(Boolean).map((sf) => (
+                  <option key={sf} value={sf}>
+                    {sf}
+                  </option>
+                ))}
+              </select>
+
               {/* 廠區切換 */}
               <select
                 value={matrixSite}
@@ -1066,28 +1264,147 @@ export function InventoryPanel({
           {accessorySections.map((sec) => renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows))}
         </div>
       ) : (
-        /* 三大主體一次顯示（線架 / 線槽 / 燈槽），各自支援點擊標頭縮放，無資料時精簡 1 行 */
+        /* 方案 A 矩陣視角：預設線架/線槽/燈槽 3 張，每張內建子分類切換膠囊，且支援個人自訂「+ 新增視窗」 */
         <div className="space-y-3">
-          {matrixSections.map((sec) => {
-            const mKey = `matrix_${sec.nature}`;
-            const isCollapsed = Boolean(collapsedSections[mKey]);
-            return (
-              <div
-                key={mKey}
-                className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
-              >
+          {/* 手機端表面處理快篩 ＋ 個人新增視窗操作列 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs">
+            <div className="flex items-center gap-1 md:hidden">
+              {SURFACE_OPTIONS.map((sf) => {
+                const active = matrixSurface === sf;
+                return (
+                  <button
+                    key={sf || "all"}
+                    type="button"
+                    onClick={() => setMatrixSurface(sf)}
+                    className={`whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                      active
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {sf === "" ? "全部表面" : sf === "陽極處理" ? "陽極" : "粉體"}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 ml-auto">
+              {isCustomWindows && (
                 <button
                   type="button"
-                  onClick={() => toggleSection(mKey)}
-                  className="w-full flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-left text-xs hover:bg-[var(--sidebar)] transition-colors"
+                  onClick={() => saveMatrixWindows(DEFAULT_MATRIX_WINDOWS)}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
-                  <span className="font-bold text-[var(--foreground)]">{sec.nature}</span>
-                  {isCollapsed ? (
-                    <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
-                  ) : (
-                    <ChevronDown className="h-4 w-4 text-[var(--muted-foreground)]" />
-                  )}
+                  <RotateCcw className="h-3 w-3" />
+                  恢復預設
                 </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setNewWinNature("線架");
+                  setNewWinSub("250");
+                  setAddWindowOpen(true);
+                }}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary)] hover:bg-[var(--site-js1-bg)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                新增視窗
+              </button>
+            </div>
+          </div>
+
+          {matrixWindowViews.map((sec, idx) => {
+            const mKey = `matrix_${sec.win.id}`;
+            const isCollapsed = Boolean(collapsedSections[mKey]);
+            const subOpts = MATRIX_SUB_OPTIONS[sec.win.nature];
+            return (
+              <div
+                key={sec.win.id}
+                className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+              >
+                {/* 卡片標題列：左為標題（例：線架 (300)），右為排序／折疊／移除 */}
+                <div className="border-b border-[var(--border)] bg-[var(--secondary)] px-3 py-2 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleSection(mKey)}
+                      className="flex items-center gap-1.5 text-left text-xs font-bold text-[var(--foreground)] min-w-0"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                      )}
+                      <span className="truncate">{sec.subMeta.titleLabel}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {matrixWindowViews.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveWindow(idx, -1)}
+                            aria-label="上移視窗"
+                            className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === matrixWindowViews.length - 1}
+                            onClick={() => handleMoveWindow(idx, 1)}
+                            aria-label="下移視窗"
+                            className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveWindow(sec.win.id)}
+                            aria-label="移除視窗"
+                            title="移除此視窗"
+                            className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 子分類切換膠囊（帶在庫綠點提示） */}
+                  {!isCollapsed && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {subOpts.map((opt) => {
+                        const active = sec.subMeta.id === opt.id;
+                        const hasStock = Boolean(subHasItemsMap.get(`${sec.win.nature}__${opt.id}`));
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleUpdateWindowSub(sec.win.id, opt.id)}
+                            className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                              active
+                                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                            }`}
+                          >
+                            <span>{opt.shortLabel}</span>
+                            {hasStock && (
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  active ? "bg-white" : "bg-[var(--success)]"
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
                 {!isCollapsed &&
                   (!sec.hasItems ? (
@@ -1184,6 +1501,79 @@ export function InventoryPanel({
           })}
         </div>
       )}
+
+      {/* 個人自訂：新增矩陣小視窗彈窗 */}
+      <SafeFormModal
+        open={addWindowOpen}
+        title="新增庫存矩陣視窗"
+        subtitle="僅影響您個人帳號的顯示配置，不會更動他人畫面"
+        closeOnBackdropClick
+        onClose={() => setAddWindowOpen(false)}
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setAddWindowOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={handleAddWindow}
+              className="rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              加入視窗
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <span className="mb-1.5 block font-semibold text-[var(--foreground)]">產品性質</span>
+            <div className="grid grid-cols-3 gap-2">
+              {MAIN_NATURES.map((nat) => (
+                <button
+                  key={nat}
+                  type="button"
+                  onClick={() => {
+                    setNewWinNature(nat);
+                    setNewWinSub(MATRIX_SUB_OPTIONS[nat][0].id);
+                  }}
+                  className={`rounded-lg border py-2 text-xs font-bold transition-colors ${
+                    newWinNature === nat
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                  }`}
+                >
+                  {nat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-1.5 block font-semibold text-[var(--foreground)]">預設顯示子分類</span>
+            <div className="flex flex-wrap gap-1.5">
+              {MATRIX_SUB_OPTIONS[newWinNature].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setNewWinSub(opt.id)}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    newWinSub === opt.id
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                  }`}
+                >
+                  {opt.titleLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </SafeFormModal>
 
       <NoticeDialog
         open={Boolean(rejectTarget)}
