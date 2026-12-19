@@ -170,6 +170,7 @@ export async function POST(req: NextRequest) {
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
       can_stock_tx?: boolean;
+      can_transfer?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
@@ -216,34 +217,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data, error } = await supabase
+    const insertRow: Record<string, unknown> = {
+      display_name: displayName,
+      department_id: body.department_id || null,
+      job_title: (body.job_title || "行政").trim(),
+      factory_scope: body.factory_scope || "ALL",
+      line_scope: body.line_scope || "ALL",
+      supplier_name: body.supplier_name || null,
+      can_schedule: Boolean(body.can_schedule),
+      can_confirm_mo: Boolean(body.can_confirm_mo),
+      can_order_supplier: Boolean(body.can_order_supplier),
+      can_approve_audit: Boolean(body.can_approve_audit),
+      can_reverse_tx: Boolean(body.can_reverse_tx),
+      can_void_docs: Boolean(body.can_void_docs),
+      can_manage_catalog: Boolean(body.can_manage_catalog),
+      can_stock_tx: Boolean(body.can_stock_tx),
+      can_transfer: Boolean(body.can_transfer),
+      can_reserve: Boolean(body.can_reserve),
+      can_ship_kiosk: Boolean(body.can_ship_kiosk),
+      ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
+      visible_tabs:
+        Array.isArray(body.visible_tabs) && body.visible_tabs.length > 0
+          ? body.visible_tabs
+          : [...DEFAULT_STAFF_VISIBLE_TABS],
+      is_active: true,
+    };
+
+    let { data, error } = await supabase
       .from("staff_members")
-      .insert({
-        display_name: displayName,
-        department_id: body.department_id || null,
-        job_title: (body.job_title || "行政").trim(),
-        factory_scope: body.factory_scope || "ALL",
-        line_scope: body.line_scope || "ALL",
-        supplier_name: body.supplier_name || null,
-        can_schedule: Boolean(body.can_schedule),
-        can_confirm_mo: Boolean(body.can_confirm_mo),
-        can_order_supplier: Boolean(body.can_order_supplier),
-        can_approve_audit: Boolean(body.can_approve_audit),
-        can_reverse_tx: Boolean(body.can_reverse_tx),
-        can_void_docs: Boolean(body.can_void_docs),
-        can_manage_catalog: Boolean(body.can_manage_catalog),
-        can_stock_tx: Boolean(body.can_stock_tx),
-        can_reserve: Boolean(body.can_reserve),
-        can_ship_kiosk: Boolean(body.can_ship_kiosk),
-        ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
-        visible_tabs:
-          Array.isArray(body.visible_tabs) && body.visible_tabs.length > 0
-            ? body.visible_tabs
-            : [...DEFAULT_STAFF_VISIBLE_TABS],
-        is_active: true,
-      })
+      .insert(insertRow)
       .select()
       .single();
+
+    if (error && error.message.includes("can_transfer")) {
+      delete insertRow.can_transfer;
+      const retry = await supabase.from("staff_members").insert(insertRow).select().single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     const { password_hash: _ph, ...safeMember } = data;
@@ -289,6 +300,7 @@ export async function PATCH(req: NextRequest) {
       can_void_docs?: boolean;
       can_manage_catalog?: boolean;
       can_stock_tx?: boolean;
+      can_transfer?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
@@ -389,18 +401,31 @@ export async function PATCH(req: NextRequest) {
     if (body.can_void_docs !== undefined) patch.can_void_docs = Boolean(body.can_void_docs);
     if (body.can_manage_catalog !== undefined) patch.can_manage_catalog = Boolean(body.can_manage_catalog);
     if (body.can_stock_tx !== undefined) patch.can_stock_tx = Boolean(body.can_stock_tx);
+    if (body.can_transfer !== undefined) patch.can_transfer = Boolean(body.can_transfer);
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
     if (body.visible_tabs !== undefined) patch.visible_tabs = body.visible_tabs;
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("staff_members")
       .update(patch)
       .eq("id", body.id)
       .select()
       .single();
+
+    if (error && error.message.includes("can_transfer")) {
+      delete patch.can_transfer;
+      const retry = await supabase
+        .from("staff_members")
+        .update(patch)
+        .eq("id", body.id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     const { password_hash: _ph, ...safeMember } = data;

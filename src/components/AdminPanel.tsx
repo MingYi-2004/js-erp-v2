@@ -82,6 +82,7 @@ const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
 
 const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> = [
   { key: "can_stock_tx", label: "入出庫" },
+  { key: "can_transfer", label: "廠間調撥" },
   { key: "can_schedule", label: "排程" },
   { key: "can_confirm_mo", label: "組長接單" },
   { key: "can_reserve", label: "預扣" },
@@ -585,6 +586,7 @@ export function AdminPanel({
       can_void_docs: Boolean(m?.can_void_docs),
       can_manage_catalog: Boolean(m?.can_manage_catalog),
       can_stock_tx: Boolean(m?.can_stock_tx),
+      can_transfer: Boolean(m?.can_transfer),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
     });
@@ -2005,6 +2007,21 @@ export function AdminPanel({
                           <span className="font-medium text-[var(--foreground)] whitespace-nowrap">
                             {cfg.label}
                           </span>
+                          {cfg.id === "inventory" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_transfer)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_transfer: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>廠間調撥</span>
+                            </label>
+                          )}
                           {cfg.id === "schedules" && isVisible && (
                             <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
                               <input

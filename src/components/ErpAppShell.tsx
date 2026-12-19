@@ -84,6 +84,7 @@ import { LoginScreen } from "@/components/LoginScreen";
 import { PasswordModal } from "@/components/PasswordModal";
 import type { SessionPayload } from "@/lib/auth";
 import { StockActionModal } from "@/components/StockActionModal";
+import { SkuRecurringPoCard } from "@/components/SkuRecurringPoCard";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -274,6 +275,7 @@ export function ErpAppShell() {
   const canApproveAudit = Boolean(sessionUser?.is_admin || sessionUser?.can_approve_audit);
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
   const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);
+  const canTransfer = Boolean(sessionUser?.is_admin || sessionUser?.can_transfer);
   const canReserve = Boolean(sessionUser?.is_admin || sessionUser?.can_reserve);
   const canShipKiosk = Boolean(sessionUser?.is_admin || sessionUser?.can_ship_kiosk);
 
@@ -318,6 +320,21 @@ export function ErpAppShell() {
   const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
   const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
   const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
+  const [poPrefillItem, setPoPrefillItem] = useState<{
+    sku: string;
+    spec_summary: string;
+    unit: string;
+    default_supplier?: string | null;
+    nonce: number;
+  } | null>(null);
+  const [schedPrefillItem, setSchedPrefillItem] = useState<{
+    sku: string;
+    spec_summary: string;
+    nature?: string;
+    attribute?: string;
+    unit?: string;
+    nonce: number;
+  } | null>(null);
   const [supplierPortalName, setSupplierPortalName] = useState<string | null>(null);
   const [previewSchedule, setPreviewSchedule] = useState<ProductionScheduleItem | null>(null);
   const [scheduleFocusDate, setScheduleFocusDate] = useState<string | null>(null);
@@ -2003,7 +2020,14 @@ export function ErpAppShell() {
       new Set([
         ...suppliers.map((s) => s.name),
         ...(catalogObj?.default_supplier ? [catalogObj.default_supplier] : []),
+        ...(invObj?.default_supplier ? [invObj.default_supplier] : []),
       ])
+    );
+    const skuDefaultSupplier = catalogObj?.default_supplier ?? invObj?.default_supplier ?? null;
+    const skuNature = catalogObj?.nature ?? invObj?.nature ?? "";
+    const skuAttribute = catalogObj?.attribute ?? invObj?.attribute ?? "";
+    const isLowStock = Boolean(
+      liveStock && liveStock.safety_stock > 0 && liveStock.available_qty < liveStock.safety_stock
     );
 
     return (
@@ -2267,17 +2291,95 @@ export function ErpAppShell() {
             </div>
           </div>
 
-          {canStockTx && (
+          {(canStockTx || canTransfer) && (
             <button
               type="button"
-              onClick={() => openStockActionModal(sku, specSummary, "入庫")}
+              onClick={() => openStockActionModal(sku, specSummary, canStockTx ? "入庫" : "調撥")}
               className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
             >
               <ArrowRightLeft className="h-3.5 w-3.5" />
-              入庫 / 出貨 / 調撥 / 盤點
+              {canStockTx
+                ? canTransfer
+                  ? "入庫 / 出貨 / 調撥 / 盤點"
+                  : "入庫 / 出貨 / 盤點"
+                : "廠間調撥"}
             </button>
           )}
+
+          {/* 低庫存提醒 + 一鍵快速帶入補貨（協力廠下訂 / 加入生產排程） */}
+          {(canOrderSupplier || canSchedule) && (
+            <div
+              className={`border-t border-[var(--border)] pt-2.5 space-y-1.5 ${
+                isLowStock ? "rounded-lg border border-amber-400/70 bg-amber-50/70 p-2 mt-1" : ""
+              }`}
+            >
+              {isLowStock && liveStock && (
+                <div className="flex items-center justify-between text-[11px] font-bold text-amber-800">
+                  <span className="inline-flex items-center gap-1">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    低於安全庫存（差 {liveStock.safety_stock - liveStock.available_qty} {unit}）
+                  </span>
+                </div>
+              )}
+              <div
+                className={`grid gap-1.5 ${
+                  canOrderSupplier && canSchedule ? "grid-cols-2" : "grid-cols-1"
+                }`}
+              >
+                {canOrderSupplier && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPoPrefillItem({
+                        sku,
+                        spec_summary: specSummary,
+                        unit: unit || "支",
+                        default_supplier: skuDefaultSupplier,
+                        nonce: Date.now(),
+                      });
+                      setMobileSheetOpen(false);
+                      setActiveTab("suppliers");
+                    }}
+                    className="whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                  >
+                    <Truck className="h-3.5 w-3.5 shrink-0" />
+                    一鍵下訂協力廠
+                  </button>
+                )}
+                {canSchedule && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSchedPrefillItem({
+                        sku,
+                        spec_summary: specSummary,
+                        nature: skuNature,
+                        attribute: skuAttribute,
+                        unit: unit || "支",
+                        nonce: Date.now(),
+                      });
+                      setMobileSheetOpen(false);
+                      setActiveTab("schedules");
+                    }}
+                    className="whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-jsh-text)] hover:bg-[var(--primary)] hover:border-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                  >
+                    <Factory className="h-3.5 w-3.5 shrink-0" />
+                    一鍵加入排程
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
+
+        {/* 每月定期自動下訂設定（模式 B：預設 25 號遇假日提前待確認） */}
+        <SkuRecurringPoCard
+          sku={sku}
+          unit={unit || "支"}
+          defaultSupplier={skuDefaultSupplier}
+          supplierNames={supplierNames}
+          canOrderSupplier={canOrderSupplier}
+        />
 
         {/* 進行中客戶預扣清單（依權限連動：具客戶預扣或客戶取貨權限才顯示） */}
         {(canViewReservations || canViewKiosk) &&
@@ -3083,6 +3185,7 @@ export function ErpAppShell() {
     (activeTab === "catalog" && selectedItem) ||
       (activeTab === "inventory" && selectedInvItem) ||
       (activeTab === "schedules" && selectedSchedule) ||
+      (activeTab === "suppliers" && selectedPo) ||
       ((activeTab === "reservations" || activeTab === "kiosk") &&
         (selectedReservation || selectedPickup))
   );
@@ -3448,12 +3551,14 @@ export function ErpAppShell() {
             ) : activeTab === "inventory" ? (
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
-                canStockTx={canStockTx}
+                canStockTx={canStockTx || canTransfer}
                 canApproveAudit={canApproveAudit}
                 userKey={sessionUser?.id || sessionUser?.display_name || "default"}
                 sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
-                onOpenStockAction={(sku, spec) => openStockActionModal(sku, spec, "入庫")}
+                onOpenStockAction={(sku, spec) =>
+                  openStockActionModal(sku, spec, canStockTx ? "入庫" : "調撥")
+                }
                 onAuditReviewed={() => {
                   refreshSummaryCounts();
                   if (focusedSku) void loadSkuLiveDetails(focusedSku);
@@ -3476,6 +3581,8 @@ export function ErpAppShell() {
                 onChanged={() => {
                   setInventoryRefreshSignal((n) => n + 1);
                 }}
+                prefillItem={schedPrefillItem}
+                onConsumedPrefill={() => setSchedPrefillItem(null)}
               />
             ) : activeTab === "reservations" ? (
               <ReservationsPanel
@@ -3559,6 +3666,8 @@ export function ErpAppShell() {
                   setCalendarRefreshSignal((n) => n + 1);
                   setSupplierRefreshSignal((n) => n + 1);
                 }}
+                prefillItem={poPrefillItem}
+                onConsumedPrefill={() => setPoPrefillItem(null)}
               />
             ) : activeTab === "comms" ? (
               <CommsPanel
@@ -4103,6 +4212,8 @@ export function ErpAppShell() {
         initialQty={stockModalQty}
         isOnline={isOnline}
         canApproveAudit={canApproveAudit}
+        canStockTx={canStockTx}
+        canTransfer={canTransfer}
         canViewSuppliers={canViewSuppliers || canOrderSupplier}
         sites={activeSites}
         operatorName={currentUserName}

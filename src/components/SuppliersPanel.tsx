@@ -15,6 +15,7 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { RecurringPoPanel } from "@/components/RecurringPoPanel";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -24,7 +25,7 @@ import {
 import { getRestDayInfo } from "@/lib/twHolidays";
 import type { CatalogItem, PurchaseOrderItem, SupplierItem } from "@/types/erp";
 
-type SupplierSubTab = "active" | "history";
+type SupplierSubTab = "active" | "history" | "recurring";
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
 const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
 
@@ -89,6 +90,14 @@ interface SuppliersPanelProps {
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
+  prefillItem?: {
+    sku: string;
+    spec_summary: string;
+    unit: string;
+    default_supplier?: string | null;
+    nonce: number;
+  } | null;
+  onConsumedPrefill?: () => void;
 }
 
 export function SuppliersPanel({
@@ -99,8 +108,11 @@ export function SuppliersPanel({
   operatorName = "",
   refreshSignal,
   onChanged,
+  prefillItem = null,
+  onConsumedPrefill,
 }: SuppliersPanelProps) {
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
+  const [recurringDueCount, setRecurringDueCount] = useState(0);
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
@@ -129,17 +141,22 @@ export function SuppliersPanel({
     setLoading(true);
     setErrorMsg("");
     try {
-      const [poRes, supRes] = await Promise.all([
+      const [poRes, supRes, recRes] = await Promise.all([
         fetch("/api/purchase-orders?pendingOnly=false&includeVoided=true", {
           cache: "no-store",
         }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
+        fetch("/api/recurring-po", { cache: "no-store" }).catch(() => null),
       ]);
       const poJson = (await poRes.json()) as { items?: PurchaseOrderItem[]; error?: string };
       const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
       if (!poRes.ok) throw new Error(poJson.error || "讀取協力廠訂單失敗");
       setOrders(poJson.items ?? []);
       setSuppliers(supJson.suppliers ?? []);
+      if (recRes && recRes.ok) {
+        const recJson = (await recRes.json()) as { dueCount?: number };
+        setRecurringDueCount(recJson.dueCount ?? 0);
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "連線失敗");
     } finally {
@@ -203,6 +220,46 @@ export function SuppliersPanel({
     setPoIdemKey(makeKey());
     setPoModalOpen(true);
   };
+
+  // 從「產編查詢／廠房庫存」一鍵帶入下訂協力廠
+  const consumedPrefillNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prefillItem || !canOrderSupplier) return;
+    if (consumedPrefillNonceRef.current === prefillItem.nonce) return;
+    consumedPrefillNonceRef.current = prefillItem.nonce;
+
+    const preferredSup =
+      (prefillItem.default_supplier &&
+        activeSuppliers.find((s) => s.name === prefillItem.default_supplier)?.name) ||
+      prefillItem.default_supplier ||
+      activeSuppliers.find((s) => s.name === "昌龍")?.name ||
+      activeSuppliers[0]?.name ||
+      "昌龍";
+
+    setSubTab("active");
+    setPoSupplierName(preferredSup);
+    setPoOrderType("一般庫存下訂");
+    setPoDueDate(getTodayIso());
+    setPoLines([
+      {
+        key: `poline_${Date.now()}_prefill`,
+        category: "全部",
+        sku: prefillItem.sku,
+        specSummary: prefillItem.spec_summary || prefillItem.sku,
+        unit: prefillItem.unit || "支",
+        qty: 1,
+        query: "",
+        results: [],
+        searching: false,
+      },
+    ]);
+    setPoSupplierNote("");
+    setPoInternalNote("");
+    setPoFormError("");
+    setPoIdemKey(makeKey());
+    setPoModalOpen(true);
+    onConsumedPrefill?.();
+  }, [prefillItem, canOrderSupplier, activeSuppliers, onConsumedPrefill]);
 
   const updatePoLine = (key: string, patch: Partial<PoProductLine>) => {
     setPoLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -632,6 +689,29 @@ export function SuppliersPanel({
               <span className="md:hidden">歷史 ({historyOrdersAll.length})</span>
               <span className="hidden md:inline">交貨完成 / 已作廢 ({historyOrdersAll.length})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("recurring")}
+              className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
+                subTab === "recurring"
+                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+              }`}
+            >
+              <span className="md:hidden">定期</span>
+              <span className="hidden md:inline">定期下訂</span>
+              {recurringDueCount > 0 && (
+                <span
+                  className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
+                    subTab === "recurring"
+                      ? "bg-white/25 text-white"
+                      : "bg-amber-600 text-white"
+                  }`}
+                >
+                  {recurringDueCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="flex items-center gap-1 md:contents">
@@ -676,7 +756,19 @@ export function SuppliersPanel({
         </div>
       )}
 
-      {loading ? (
+      {subTab === "recurring" ? (
+        <RecurringPoPanel
+          suppliers={suppliers}
+          canOrderSupplier={canOrderSupplier}
+          isOnline={isOnline}
+          refreshSignal={refreshSignal}
+          onSubmitted={() => {
+            onChanged();
+            void loadData();
+          }}
+          onDueCountChange={setRecurringDueCount}
+        />
+      ) : loading ? (
         <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入中...

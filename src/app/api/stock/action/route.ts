@@ -40,16 +40,24 @@ export async function POST(req: NextRequest) {
     const isKioskFlow = action === "出貨" && Boolean(body.reservation_id);
     const isPoFlow = action === "入庫" && Boolean(body.purchase_order_id);
 
-    // 細粒度權限把關：平板出貨站允許 can_ship_kiosk，協力廠入庫允許 can_order_supplier，其餘須 can_stock_tx
-    const hasPerm =
-      session.is_admin ||
-      Boolean(session.can_stock_tx) ||
-      (isKioskFlow && Boolean(session.can_ship_kiosk)) ||
-      (isPoFlow && Boolean(session.can_order_supplier)) ||
-      (action === "盤點" && Boolean(session.can_approve_audit));
+    // 細粒度權限把關：
+    // - 廠間調撥（直接入庫免點收）須具備獨立「can_transfer」權限（或最高管理者）
+    // - 平板出貨站允許 can_ship_kiosk，協力廠入庫允許 can_order_supplier，盤點允許 can_approve_audit，其餘須 can_stock_tx
+    if (action === "調撥") {
+      if (!session.is_admin && !session.can_transfer) {
+        return NextResponse.json({ error: "您的帳號無廠間調撥權限" }, { status: 403 });
+      }
+    } else {
+      const hasPerm =
+        session.is_admin ||
+        Boolean(session.can_stock_tx) ||
+        (isKioskFlow && Boolean(session.can_ship_kiosk)) ||
+        (isPoFlow && Boolean(session.can_order_supplier)) ||
+        (action === "盤點" && Boolean(session.can_approve_audit));
 
-    if (!hasPerm) {
-      return NextResponse.json({ error: "您的帳號無此庫存異動權限" }, { status: 403 });
+      if (!hasPerm) {
+        return NextResponse.json({ error: "您的帳號無此庫存異動權限" }, { status: 403 });
+      }
     }
 
     // 除平板取貨站可指定實際經手同事外，其餘一律以登入 Session 姓名記錄操作人

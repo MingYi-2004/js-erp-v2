@@ -54,6 +54,8 @@ interface StockActionModalProps {
   initialQty?: number;
   isOnline: boolean;
   canApproveAudit?: boolean;
+  canStockTx?: boolean;
+  canTransfer?: boolean;
   canViewSuppliers?: boolean;
   sites?: SiteItem[];
   operatorName?: string;
@@ -77,6 +79,8 @@ export function StockActionModal({
   initialQty = 1,
   isOnline,
   canApproveAudit = false,
+  canStockTx = true,
+  canTransfer = false,
   canViewSuppliers = false,
   sites,
   operatorName = "",
@@ -338,9 +342,24 @@ export function StockActionModal({
       }
     >
       <div className="space-y-4 text-xs">
-        {/* 1. 異動類型 */}
-        <div className="grid grid-cols-4 gap-1.5">
-          {(["入庫", "出貨", "調撥", "盤點"] as ActionType[]).map((act) => {
+        {/* 1. 異動類型（依權限顯示：canStockTx 控制入出庫／盤點；canTransfer 獨立控制調撥） */}
+        {(() => {
+          const actions: ActionType[] = [];
+          if (canStockTx) actions.push("入庫", "出貨");
+          if (canTransfer) actions.push("調撥");
+          if (canStockTx) actions.push("盤點");
+          if (actions.length === 0) actions.push("入庫");
+          const gridClass =
+            actions.length === 4
+              ? "grid-cols-4"
+              : actions.length === 3
+              ? "grid-cols-3"
+              : actions.length === 2
+              ? "grid-cols-2"
+              : "grid-cols-1";
+          return (
+            <div className={`grid gap-1.5 ${gridClass}`}>
+              {actions.map((act) => {
             const active = action === act;
             return (
               <button
@@ -365,7 +384,9 @@ export function StockActionModal({
               </button>
             );
           })}
-        </div>
+            </div>
+          );
+        })()}
 
         {/* 2. 入庫連結協力廠下訂（支援分批到貨） */}
         {action === "入庫" && (

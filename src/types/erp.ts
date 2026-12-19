@@ -399,11 +399,44 @@ export interface StaffMemberItem {
   can_void_docs: boolean;
   can_manage_catalog: boolean;
   can_stock_tx?: boolean;
+  can_transfer?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
+}
+
+export interface RecurringPoRuleItem {
+  id: string;
+  sku: string;
+  supplier_name: string;
+  default_qty: number;
+  month_override_qty: number | null;
+  override_ym: string;
+  skip_ym: string;
+  day_of_month: number;
+  lead_days: number;
+  supplier_note: string;
+  internal_note: string;
+  is_active: boolean;
+  last_submitted_ym: string;
+  created_by: string;
+  updated_at?: string;
+  // 關聯與當月即時計算欄位
+  spec_summary?: string;
+  unit?: string;
+  nature?: string;
+  attribute?: string;
+  effective_ym?: string;
+  nominal_date?: string;
+  effective_date?: string;
+  shifted_earlier?: boolean;
+  shift_reason?: string;
+  effective_qty?: number;
+  is_due?: boolean;
+  is_submitted_this_month?: boolean;
+  is_skipped_this_month?: boolean;
 }
 
 export type DispatchLineType = "線槽" | "線架" | "燈槽" | "配件";

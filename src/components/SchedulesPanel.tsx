@@ -274,6 +274,15 @@ interface SchedulesPanelProps {
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
+  prefillItem?: {
+    sku: string;
+    spec_summary: string;
+    nature?: string;
+    attribute?: string;
+    unit?: string;
+    nonce: number;
+  } | null;
+  onConsumedPrefill?: () => void;
 }
 
 export function SchedulesPanel({
@@ -291,6 +300,8 @@ export function SchedulesPanel({
   operatorName = "",
   refreshSignal,
   onChanged,
+  prefillItem = null,
+  onConsumedPrefill,
 }: SchedulesPanelProps) {
   const activeFactories = useMemo(() => {
     const list = (sites && sites.length > 0 ? sites : DEFAULT_SITES).filter(
@@ -545,6 +556,53 @@ export function SchedulesPanel({
     setIdempotencyKey(makeKey());
     setCreateOpen(true);
   };
+
+  // 從「產編查詢／廠房庫存」一鍵加入排程（自動依廠區支援產線帶入最適廠區）
+  const consumedPrefillNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!prefillItem || !canSchedule) return;
+    if (consumedPrefillNonceRef.current === prefillItem.nonce) return;
+    consumedPrefillNonceRef.current = prefillItem.nonce;
+
+    const firstFactory = factoryCodes[0] || "JS1";
+    const inferredLine = inferProductLineType(
+      prefillItem.nature,
+      prefillItem.attribute,
+      prefillItem.spec_summary
+    );
+    const bestFactory = resolveDefaultFactoryForLine(inferredLine, firstFactory, activeFactories);
+
+    setSubTab("weekly");
+    setCustomerName("");
+    setProjectName("");
+    setShipDate(formatIso(new Date()));
+    setFactoryCode(bestFactory);
+    setDeliveryMethod("公司送貨");
+    setMoSuffix("");
+    setLines([
+      {
+        key: `sl_${Date.now()}_prefill`,
+        factoryCode: bestFactory,
+        category: "全部",
+        sku: prefillItem.sku,
+        specSummary: prefillItem.spec_summary || prefillItem.sku,
+        nature: prefillItem.nature || "",
+        attribute: prefillItem.attribute || "",
+        unit: prefillItem.unit || "支",
+        qty: 1,
+        query: "",
+        results: [],
+        searching: false,
+      },
+    ]);
+    setSpecNote("");
+    setMoConflict({ exists: false, schedules: [], reservations: [] });
+    setMoConfirmOpen(false);
+    setFormError("");
+    setIdempotencyKey(makeKey());
+    setCreateOpen(true);
+    onConsumedPrefill?.();
+  }, [prefillItem, canSchedule, factoryCodes, activeFactories, onConsumedPrefill]);
 
   const updateLine = (key: string, patch: Partial<ScheduleProductLine>) => {
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
