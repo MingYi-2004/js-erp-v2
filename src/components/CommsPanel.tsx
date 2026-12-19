@@ -77,6 +77,7 @@ export function CommsPanel({
   const [msgIsBroadcast, setMsgIsBroadcast] = useState(false);
   const [msgRecipientQuery, setMsgRecipientQuery] = useState("");
   const [missingRecipientOpen, setMissingRecipientOpen] = useState(false);
+  const [emptyContentConfirmOpen, setEmptyContentConfirmOpen] = useState(false);
   const [msgDueDate, setMsgDueDate] = useState("");
   const [msgDuePeriod, setMsgDuePeriod] = useState<string>("不限");
   const [msgDueTime, setMsgDueTime] = useState("");
@@ -207,6 +208,40 @@ export function CommsPanel({
     setComposerMode(nextMode);
   };
 
+  const executeSendMessage = async (effectiveBroadcast: boolean, allowEmpty: boolean) => {
+    setComposerSubmitting(true);
+    try {
+      const res = await fetch("/api/comms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "message",
+          sender_name: operatorName,
+          is_broadcast: effectiveBroadcast,
+          allow_empty_content: allowEmpty,
+          recipient_names: effectiveBroadcast ? [] : msgRecipients,
+          content: msgContent.trim(),
+          due_date: msgDueDate || null,
+          due_period: msgDuePeriod,
+          due_time: msgDuePeriod === "指定時間" ? msgDueTime : "",
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setComposerError(json.error || "送出失敗");
+        return;
+      }
+      setComposerOpen(false);
+      setSubTab("messages");
+      onChanged();
+      void loadData();
+    } catch {
+      setComposerError("連線失敗");
+    } finally {
+      setComposerSubmitting(false);
+    }
+  };
+
   const handleSubmitComposer = async () => {
     setComposerError("");
     if (composerMode === "messages") {
@@ -217,39 +252,10 @@ export function CommsPanel({
         return;
       }
       if (!msgContent.trim()) {
-        setComposerError("請輸入事件內容");
+        setEmptyContentConfirmOpen(true);
         return;
       }
-      setComposerSubmitting(true);
-      try {
-        const res = await fetch("/api/comms", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            kind: "message",
-            sender_name: operatorName,
-            is_broadcast: effectiveBroadcast,
-            recipient_names: effectiveBroadcast ? [] : msgRecipients,
-            content: msgContent.trim(),
-            due_date: msgDueDate || null,
-            due_period: msgDuePeriod,
-            due_time: msgDuePeriod === "指定時間" ? msgDueTime : "",
-          }),
-        });
-        const json = (await res.json()) as { ok?: boolean; error?: string };
-        if (!res.ok || !json.ok) {
-          setComposerError(json.error || "送出失敗");
-          return;
-        }
-        setComposerOpen(false);
-        setSubTab("messages");
-        onChanged();
-        void loadData();
-      } catch {
-        setComposerError("連線失敗");
-      } finally {
-        setComposerSubmitting(false);
-      }
+      await executeSendMessage(effectiveBroadcast, false);
       return;
     }
 
@@ -499,7 +505,9 @@ export function CommsPanel({
                           m.is_done ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
                         }`}
                       >
-                        {m.content}
+                        {m.content || (
+                          <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -634,7 +642,7 @@ export function CommsPanel({
               type="button"
               disabled={
                 composerSubmitting ||
-                (composerMode === "messages" ? !msgContent.trim() : !memoContent.trim())
+                (composerMode === "memos" && !memoContent.trim())
               }
               onClick={() => void handleSubmitComposer()}
               className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
@@ -764,6 +772,22 @@ export function CommsPanel({
         confirmText="我知道了"
         onConfirm={() => setMissingRecipientOpen(false)}
         onCancel={() => setMissingRecipientOpen(false)}
+      />
+
+      <NoticeDialog
+        open={emptyContentConfirmOpen}
+        mode="confirm"
+        title="貼心提醒"
+        message="尚未輸入通聯內容，是否發送？"
+        confirmText="仍要發送"
+        cancelText="返回填寫"
+        onConfirm={() => {
+          setEmptyContentConfirmOpen(false);
+          const effectiveBroadcast =
+            msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all";
+          void executeSendMessage(effectiveBroadcast, true);
+        }}
+        onCancel={() => setEmptyContentConfirmOpen(false)}
       />
 
       <NoticeDialog

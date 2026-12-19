@@ -1655,20 +1655,7 @@ export function ErpAppShell() {
         }))
       : DEMO_COLLEAGUES;
 
-  const handleSubmitQuickComms = async () => {
-    if (!commsDraft.trim()) return;
-    const effectiveBroadcast =
-      commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all";
-    if (!effectiveBroadcast && commsRecipients.length === 0) {
-      setNoticeState({
-        open: true,
-        mode: "alert",
-        message: "尚未選擇通聯人",
-        confirmText: "我知道了",
-        onConfirm: closeNotice,
-      });
-      return;
-    }
+  const executeSubmitQuickComms = async (effectiveBroadcast: boolean, allowEmpty: boolean) => {
     setCommsSending(true);
     try {
       const refSku = selectedItem?.sku || selectedInvItem?.sku || null;
@@ -1684,6 +1671,7 @@ export function ErpAppShell() {
           kind: "message",
           sender_name: currentUserName,
           is_broadcast: effectiveBroadcast,
+          allow_empty_content: allowEmpty,
           recipient_names: effectiveBroadcast ? [] : commsRecipients,
           content: commsDraft.trim(),
           due_date: commsDueDate || null,
@@ -1706,6 +1694,36 @@ export function ErpAppShell() {
     } finally {
       setCommsSending(false);
     }
+  };
+
+  const handleSubmitQuickComms = async () => {
+    const effectiveBroadcast =
+      commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all";
+    if (!effectiveBroadcast && commsRecipients.length === 0) {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "尚未選擇通聯人",
+        confirmText: "我知道了",
+        onConfirm: closeNotice,
+      });
+      return;
+    }
+    if (!commsDraft.trim()) {
+      setNoticeState({
+        open: true,
+        mode: "confirm",
+        message: "尚未輸入通聯內容，是否發送？",
+        confirmText: "仍要發送",
+        cancelText: "返回填寫",
+        onConfirm: () => {
+          closeNotice();
+          void executeSubmitQuickComms(effectiveBroadcast, true);
+        },
+      });
+      return;
+    }
+    await executeSubmitQuickComms(effectiveBroadcast, false);
   };
 
   const handlePoAction = async (
@@ -4343,7 +4361,7 @@ export function ErpAppShell() {
             </button>
             <button
               type="button"
-              disabled={commsSending || !commsDraft.trim()}
+              disabled={commsSending}
               onClick={() => void handleSubmitQuickComms()}
               className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
             >

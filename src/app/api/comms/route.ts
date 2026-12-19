@@ -107,6 +107,7 @@ export async function POST(req: NextRequest) {
       sender_name?: string;
       recipient_names?: string[];
       is_broadcast?: boolean;
+      allow_empty_content?: boolean;
       content?: string;
       ref_type?: "SCHEDULE" | "RESERVATION" | "PO" | "SKU" | null;
       ref_id?: string | null;
@@ -122,7 +123,7 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
     const content = (body.content || "").trim();
-    if (!content) {
+    if (!content && !(body.kind !== "memo" && body.allow_empty_content)) {
       return NextResponse.json({ error: "請填寫內容" }, { status: 400 });
     }
 
