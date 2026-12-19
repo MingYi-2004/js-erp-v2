@@ -156,8 +156,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: "reservations", label: "客戶預扣", mobileLabel: "預扣", icon: ClipboardList },
   { id: "kiosk", label: "客戶取貨", mobileLabel: "取貨", icon: Tablet },
   { id: "driver_delivery", label: "外務配送", mobileLabel: "外務", icon: Navigation },
-  { id: "carrier_delivery", label: "外車配送", mobileLabel: "外車", icon: PackageCheck },
-  { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: Truck },
+  { id: "carrier_delivery", label: "外車配送", mobileLabel: "外車", icon: Truck },
+  { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: PackageCheck },
   { id: "comms", label: "通聯與備忘", mobileLabel: "通聯", icon: MessageSquare, showInMobileBar: true },
   { id: "admin", label: "權限管理", mobileLabel: "權限", icon: ShieldCheck },
 ];
