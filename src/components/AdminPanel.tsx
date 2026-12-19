@@ -106,6 +106,52 @@ const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> 
 
 const ALL_STANDARD_TABS = PAGE_PERM_MATRIX.map((t) => t.id);
 
+function getStaffDisplayBadges(
+  m: StaffMemberItem
+): Array<{ key: string; label: string; highlight?: boolean }> {
+  const tabs = Array.isArray(m.visible_tabs) ? m.visible_tabs : ALL_STANDARD_TABS;
+  const badges: Array<{ key: string; label: string; highlight?: boolean }> = [];
+
+  for (const cfg of PAGE_PERM_MATRIX) {
+    if (!tabs.includes(cfg.id)) continue;
+    const hasWriteOp = Boolean(cfg.opKey && m[cfg.opKey]);
+    if (hasWriteOp && cfg.opLabel) {
+      badges.push({
+        key: `tab_${cfg.id}`,
+        label: `${cfg.label}(${cfg.opLabel})`,
+        highlight: true,
+      });
+    } else if (cfg.opKey) {
+      badges.push({
+        key: `tab_${cfg.id}`,
+        label: `${cfg.label}(${cfg.viewLabel})`,
+      });
+    } else {
+      badges.push({
+        key: `tab_${cfg.id}`,
+        label: cfg.label,
+      });
+    }
+    if (cfg.id === "inventory" && m.can_transfer) {
+      badges.push({ key: "perm_transfer", label: "廠間調撥", highlight: true });
+    }
+    if (cfg.id === "schedules" && m.can_confirm_mo) {
+      badges.push({ key: "perm_confirm_mo", label: "組長接單", highlight: true });
+    }
+  }
+
+  for (const hp of HIGH_RISK_PERMS) {
+    if (m[hp.key]) {
+      badges.push({
+        key: `hr_${String(hp.key)}`,
+        label: hp.label,
+        highlight: true,
+      });
+    }
+  }
+  return badges;
+}
+
 interface AdminPanelProps {
   refreshSignal: number;
   isAdmin?: boolean;
@@ -631,13 +677,22 @@ export function AdminPanel({
     }
     setStSaving(true);
     try {
+      // 隱藏的頁面自動清空其對應操作權限，杜絕殘留舊旗標造成列表與設定不符
+      const cleanedPerms: Record<string, boolean> = { ...stPerms };
+      for (const cfg of PAGE_PERM_MATRIX) {
+        if (!stVisibleTabs.includes(cfg.id)) {
+          if (cfg.opKey) cleanedPerms[String(cfg.opKey)] = false;
+          if (cfg.id === "inventory") cleanedPerms.can_transfer = false;
+          if (cfg.id === "schedules") cleanedPerms.can_confirm_mo = false;
+        }
+      }
       const payload = {
         target: "staff",
         ...(editingStaff ? { id: editingStaff.id } : { sort_order: (staff.length + 1) * 10 }),
         display_name: stName.trim(),
         department_id: stDeptId || null,
         visible_tabs: stVisibleTabs,
-        ...stPerms,
+        ...cleanedPerms,
       };
       const res = await fetch("/api/admin/org", {
         method: editingStaff ? "PATCH" : "POST",
@@ -1534,23 +1589,31 @@ export function AdminPanel({
                                               </span>
                                             )}
                                           </div>
-                                        ) : (
-                                          <div className="flex flex-wrap gap-1">
-                                            {SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key])).map((p) => (
-                                              <span
-                                                key={String(p.key)}
-                                                className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
-                                              >
-                                                {p.label}
-                                              </span>
-                                            ))}
-                                            {SUMMARY_PERM_BADGES.every((p) => !m[p.key]) && (
-                                              <span className="text-[11px] text-[var(--muted-foreground)]">
-                                                僅檢視
-                                              </span>
-                                            )}
-                                          </div>
-                                        )}
+                                        ) : (() => {
+                                          const badges = getStaffDisplayBadges(m);
+                                          return (
+                                            <div className="flex flex-wrap gap-1">
+                                              {badges.length === 0 ? (
+                                                <span className="text-[11px] text-[var(--muted-foreground)]">
+                                                  全部關閉（無權限）
+                                                </span>
+                                              ) : (
+                                                badges.map((b) => (
+                                                  <span
+                                                    key={b.key}
+                                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                      b.highlight
+                                                        ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
+                                                        : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                                    }`}
+                                                  >
+                                                    {b.label}
+                                                  </span>
+                                                ))
+                                              )}
+                                            </div>
+                                          );
+                                        })()}
                                       </td>
                                       <td className="px-2 py-2 text-center whitespace-nowrap space-x-1.5">
                                         <button
@@ -1577,7 +1640,7 @@ export function AdminPanel({
                             {/* 手機直向單位內卡片清單 */}
                             <div className="md:hidden border-t border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)]">
                               {deptGroup.members.map((m) => {
-                                const activePerms = SUMMARY_PERM_BADGES.filter((p) => Boolean(m[p.key]));
+                                const activeBadges = getStaffDisplayBadges(m);
                                 return (
                                   <div
                                     key={m.id}
@@ -1634,17 +1697,21 @@ export function AdminPanel({
                                               </span>
                                             )}
                                           </>
-                                        ) : activePerms.length === 0 ? (
+                                        ) : activeBadges.length === 0 ? (
                                           <span className="text-[10px] text-[var(--muted-foreground)]">
-                                            僅檢視（無寫入權限）
+                                            全部關閉（無權限）
                                           </span>
                                         ) : (
-                                          activePerms.map((p) => (
+                                          activeBadges.map((b) => (
                                             <span
-                                              key={String(p.key)}
-                                              className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]"
+                                              key={b.key}
+                                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                b.highlight
+                                                  ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
+                                                  : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                              }`}
                                             >
-                                              {p.label}
+                                              {b.label}
                                             </span>
                                           ))
                                         )}
@@ -1994,6 +2061,9 @@ export function AdminPanel({
                           can_driver: false,
                           can_external_carrier: false,
                           can_order_supplier: false,
+                          can_approve_audit: false,
+                          can_reverse_tx: false,
+                          can_void_docs: false,
                         }));
                       }}
                       className="font-medium text-[var(--error)] hover:underline"
