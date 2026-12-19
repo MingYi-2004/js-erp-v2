@@ -17,6 +17,12 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import {
+  createDefaultHistoryPeriod,
+  HistoryPeriodFilter,
+  isDateInHistoryPeriod,
+  type HistoryPeriodState,
+} from "@/components/HistoryPeriodFilter";
 import type {
   DepartmentItem,
   InternalMessageItem,
@@ -60,6 +66,7 @@ export function CommsPanel({
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [showDone, setShowDone] = useState(false);
+  const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
 
   // 合併彈窗：通聯與備忘可於頂部隨時切換
   const [composerOpen, setComposerOpen] = useState(false);
@@ -114,7 +121,7 @@ export function CommsPanel({
     void loadData();
   }, [loadData, refreshSignal]);
 
-  const filteredMessages = useMemo(() => {
+  const filteredMessagesAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return messages.filter((m) => {
       if (!showDone && m.is_done) return false;
@@ -124,7 +131,15 @@ export function CommsPanel({
     });
   }, [messages, q, showDone]);
 
-  const filteredMemos = useMemo(() => {
+  const filteredMessages = useMemo(
+    () =>
+      filteredMessagesAll.filter((m) =>
+        !m.is_done || isDateInHistoryPeriod(m.created_at, historyPeriod)
+      ),
+    [filteredMessagesAll, historyPeriod]
+  );
+
+  const filteredMemosAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return memos.filter((n) => {
       if (!showDone && n.is_done) return false;
@@ -133,6 +148,14 @@ export function CommsPanel({
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
   }, [memos, q, showDone]);
+
+  const filteredMemos = useMemo(
+    () =>
+      filteredMemosAll.filter((n) =>
+        !n.is_done || isDateInHistoryPeriod(n.created_at, historyPeriod)
+      ),
+    [filteredMemosAll, historyPeriod]
+  );
 
   const openCountMsgs = useMemo(() => messages.filter((m) => !m.is_done).length, [messages]);
   const openCountMemos = useMemo(() => memos.filter((n) => !n.is_done).length, [memos]);
@@ -365,6 +388,16 @@ export function CommsPanel({
         </div>
       </div>
       </div>
+
+      {/* 顯示已完成時：預設顯示近 2 個月已完成紀錄，可切換年月調出舊紀錄 */}
+      {showDone && (
+        <HistoryPeriodFilter
+          value={historyPeriod}
+          onChange={setHistoryPeriod}
+          totalCount={subTab === "messages" ? filteredMessagesAll.length : filteredMemosAll.length}
+          visibleCount={subTab === "messages" ? filteredMessages.length : filteredMemos.length}
+        />
+      )}
 
       {/* 主內容 */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">

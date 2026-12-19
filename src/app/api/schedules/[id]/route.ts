@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
+import { getScheduleStatusLabel } from "@/lib/scheduleStatus";
 import type { DeliveryMethod, ScheduleStatus } from "@/types/erp";
 
 export async function PATCH(
@@ -60,6 +62,13 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: id,
+        action_label: "作廢排程",
+        detail_text: (body.void_reason || "").trim() || "手動取消",
+        operator_name: session.display_name,
+      });
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -80,6 +89,13 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: id,
+        action_label: "接單確認",
+        detail_text: "待排 → 接單確認",
+        operator_name: session.display_name,
+      });
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -158,6 +174,30 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      const auditParts: string[] = [];
+      let actionLabel = "進度異動";
+      if (body.status && body.status !== existing.status) {
+        const fromLbl = getScheduleStatusLabel(existing.status, existing.confirmed_by);
+        const toLbl = getScheduleStatusLabel(body.status, data?.confirmed_by);
+        auditParts.push(`${fromLbl} → ${toLbl}`);
+        actionLabel = toLbl;
+      }
+      if (body.has_issue === true) {
+        actionLabel = "異常回報";
+        auditParts.push((body.issue_note || "").trim() || "回報生產異常");
+      } else if (body.has_issue === false) {
+        actionLabel = "解除異常";
+        auditParts.push("已解除異常標記");
+      }
+      if (auditParts.length > 0) {
+        await recordAuditLog(supabase, {
+          ref_type: "schedule",
+          ref_id: id,
+          action_label: actionLabel,
+          detail_text: auditParts.join("｜"),
+          operator_name: session.display_name,
+        });
+      }
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -169,7 +209,7 @@ export async function PATCH(
     const { factories: validFactories } = await getActiveSiteSets(supabase);
     const { data: current } = await supabase
       .from("production_schedules")
-      .select("ship_date, original_ship_date")
+      .select("ship_date, original_ship_date, factory_code, delivery_method, shanghua_mo_no, main_qty, part_qty")
       .eq("id", id)
       .single();
 
@@ -255,6 +295,38 @@ export async function PATCH(
       return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
     }
 
+    const changes: string[] = [];
+    if (current) {
+      if (patch.ship_date && patch.ship_date !== current.ship_date) {
+        changes.push(`預交日 ${current.ship_date}→${patch.ship_date}`);
+      }
+      if (patch.factory_code && patch.factory_code !== current.factory_code) {
+        changes.push(`廠區 ${current.factory_code}→${patch.factory_code}`);
+      }
+      if (patch.delivery_method && patch.delivery_method !== current.delivery_method) {
+        changes.push(`配送 ${current.delivery_method}→${patch.delivery_method}`);
+      }
+      if (
+        typeof patch.shanghua_mo_no === "string" &&
+        patch.shanghua_mo_no !== (current.shanghua_mo_no || "")
+      ) {
+        changes.push(`製單號 ${current.shanghua_mo_no || "待補"}→${patch.shanghua_mo_no || "待補"}`);
+      }
+      const oldQty = (current.main_qty ?? 0) + (current.part_qty ?? 0);
+      const newQty =
+        (typeof patch.main_qty === "number" ? patch.main_qty : current.main_qty ?? 0) +
+        (typeof patch.part_qty === "number" ? patch.part_qty : current.part_qty ?? 0);
+      if (newQty !== oldQty) changes.push(`數量 ${oldQty}→${newQty}`);
+    }
+    if (changes.length > 0) {
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: id,
+        action_label: "修改排程",
+        detail_text: changes.join("｜"),
+        operator_name: session.display_name,
+      });
+    }
     return NextResponse.json({ ok: true, item: firstTry.data });
   } catch (err) {
     return NextResponse.json(

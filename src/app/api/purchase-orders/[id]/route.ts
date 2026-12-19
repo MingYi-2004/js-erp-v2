@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireAnySession } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 
 export async function PATCH(
   req: NextRequest,
@@ -61,6 +62,13 @@ export async function PATCH(
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      await recordAuditLog(supabase, {
+        ref_type: "po",
+        ref_id: id,
+        action_label: "協力廠接單",
+        detail_text: `${ownName} 已確認接單`,
+        operator_name: ownName,
+      });
       return NextResponse.json({ ok: true, item: { ...data, internal_note: "" } });
     }
 
@@ -107,6 +115,34 @@ export async function PATCH(
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+    const poActionLabel =
+      body.action === "confirm"
+        ? "標記已接單"
+        : body.action === "close"
+        ? "手動結案"
+        : body.action === "void"
+        ? "作廢訂單"
+        : "修改訂單";
+    const poDetail =
+      body.action === "void"
+        ? (body.void_reason || "").trim()
+        : body.action === "confirm"
+        ? "標記協力廠已確認接單"
+        : body.action === "close"
+        ? "手動結案"
+        : [
+            body.due_date ? `交期 ${body.due_date}` : "",
+            body.ordered_qty ? `數量 ${body.ordered_qty}` : "",
+          ]
+            .filter(Boolean)
+            .join("｜");
+    await recordAuditLog(supabase, {
+      ref_type: "po",
+      ref_id: id,
+      action_label: poActionLabel,
+      detail_text: poDetail,
+      operator_name: session.display_name,
+    });
     return NextResponse.json({ ok: true, item: data });
   } catch (err) {
     return NextResponse.json(

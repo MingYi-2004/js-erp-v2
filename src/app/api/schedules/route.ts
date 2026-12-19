@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import { recordAuditLogsBatch } from "@/lib/auditLog";
 import type { DeliveryMethod, ProductionScheduleItem } from "@/types/erp";
 
 export async function GET(req: NextRequest) {
@@ -237,6 +238,18 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ ok: true, items: fbRes.data ?? [] });
         }
         return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+      }
+      if (!firstTry.error && Array.isArray(firstTry.data)) {
+        await recordAuditLogsBatch(
+          supabase,
+          firstTry.data.map((row) => ({
+            ref_type: "schedule" as const,
+            ref_id: String(row.id),
+            action_label: "建立排程",
+            detail_text: `${row.factory_code} · 預交 ${row.ship_date} · 數量 ${(row.main_qty ?? 0) + (row.part_qty ?? 0)}`,
+            operator_name: createdBy,
+          }))
+        );
       }
       return NextResponse.json({ ok: true, items: firstTry.data ?? [] });
     }

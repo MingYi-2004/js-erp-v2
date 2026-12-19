@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 import { getTaiwanStamp } from "@/lib/taiwanTime";
 import type { SiteCode } from "@/types/erp";
 
@@ -54,6 +55,13 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "reservation",
+        ref_id: id,
+        action_label: "作廢預扣單",
+        detail_text: (body.void_reason || "").trim() || "手動取消",
+        operator_name: session.display_name,
+      });
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -158,6 +166,15 @@ export async function PATCH(
       return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
     }
 
+    if (changeLogs.length > 0) {
+      await recordAuditLog(supabase, {
+        ref_type: "reservation",
+        ref_id: id,
+        action_label: "修改預扣單",
+        detail_text: changeLogs.join("｜"),
+        operator_name: editor,
+      });
+    }
     return NextResponse.json({ ok: true, item: firstTry.data });
   } catch (err) {
     return NextResponse.json(

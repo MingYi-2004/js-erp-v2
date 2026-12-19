@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { CatalogBatchTools } from "@/components/CatalogBatchTools";
+import { DataManagementPanel } from "@/components/DataManagementPanel";
 import {
   ALL_PRODUCTION_LINES,
   DEFAULT_SITES,
@@ -38,7 +40,7 @@ import {
   type SupplierItem,
 } from "@/types/erp";
 
-type AdminTab = "org" | "staff" | "suppliers" | "sku";
+type AdminTab = "org" | "staff" | "suppliers" | "sku" | "data";
 
 const SUPPLIER_TYPES = ["配件廠", "折彎廠", "表面處理", "原物料廠", "沖孔廠", "其他"] as const;
 const DISPATCH_LINES: DispatchLineType[] = ["線槽", "線架", "燈槽", "配件"];
@@ -107,6 +109,7 @@ export function AdminPanel({
   onOrgChanged,
 }: AdminPanelProps) {
   const [subTab, setSubTab] = useState<AdminTab>("staff");
+  const [oldDataCount, setOldDataCount] = useState(0);
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
@@ -205,10 +208,11 @@ export function AdminPanel({
   const loadOrg = useCallback(async () => {
     setLoading(true);
     try {
-      const [orgRes, supRes, siteRes] = await Promise.all([
+      const [orgRes, supRes, siteRes, dataRes] = await Promise.all([
         fetch("/api/admin/org", { cache: "no-store" }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
         fetch("/api/admin/sites", { cache: "no-store" }),
+        fetch("/api/admin/data?mode=overview", { cache: "no-store" }),
       ]);
       const json = (await orgRes.json()) as {
         departments?: DepartmentItem[];
@@ -236,6 +240,10 @@ export function AdminPanel({
         setSites(siteJson.sites && siteJson.sites.length > 0 ? siteJson.sites : DEFAULT_SITES);
         setSiteStockCounts(siteJson.stockCounts ?? {});
         setSitesMigrationRequired(Boolean(siteJson.migrationRequired));
+      }
+      if (dataRes.ok) {
+        const dataJson = (await dataRes.json()) as { totalOldCount?: number };
+        setOldDataCount(dataJson.totalOldCount ?? 0);
       }
     } finally {
       setLoading(false);
@@ -912,9 +920,47 @@ export function AdminPanel({
           >
             產編修正
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("data")}
+            className={`whitespace-nowrap shrink-0 inline-flex items-center gap-1 rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
+              subTab === "data"
+                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            資料管理
+            {oldDataCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold ${
+                  subTab === "data"
+                    ? "bg-white/25 text-white"
+                    : "bg-[var(--warning)] text-white"
+                }`}
+              >
+                {oldDataCount}
+              </span>
+            )}
+          </button>
         </div>
       </div>
       </div>
+
+      {oldDataCount > 0 && subTab !== "data" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/80 px-3.5 py-2 text-xs text-[var(--foreground)]">
+          <span className="inline-flex items-center gap-1.5">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[var(--warning)]" />
+            系統偵測到 <strong className="font-mono">{oldDataCount}</strong> 筆超過 3 年的已結案舊資料，可至「資料管理」備份並選年清理。
+          </span>
+          <button
+            type="button"
+            onClick={() => setSubTab("data")}
+            className="whitespace-nowrap rounded-md border border-[var(--warning)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--warning)] hover:bg-amber-100/60"
+          >
+            前往資料管理
+          </button>
+        </div>
+      )}
 
       {/* 分頁：廠房管理與所屬單位（整合為同一頁、比照所屬單位統一卡片標頭） */}
       {subTab === "org" && (
@@ -1595,9 +1641,12 @@ export function AdminPanel({
         </div>
       )}
 
-      {/* 分頁 3：產編單筆修正工具 */}
+      {/* 分頁 3：產編匯出／批次匯入與單筆修正工具 */}
       {subTab === "sku" && (
+        <div className="space-y-3">
+        <CatalogBatchTools onUpdated={onOrgChanged} />
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3 text-xs">
+          <div className="font-bold text-[var(--foreground)]">單筆產編快速修正</div>
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -1726,6 +1775,15 @@ export function AdminPanel({
             </div>
           )}
         </div>
+        </div>
+      )}
+
+      {/* 分頁 5：資料管理（帳務 Excel 備份匯出、滿 3 年舊資料清理、系統操作稽核紀錄） */}
+      {subTab === "data" && (
+        <DataManagementPanel
+          refreshSignal={refreshSignal}
+          onOldCountLoaded={setOldDataCount}
+        />
       )}
 
       {/* 單位 / 職位 新增與修改彈窗 */}

@@ -1,10 +1,27 @@
 {
   "name": "靖聖輔助型 ERP V2",
   "short_name": "靖聖 ERP",
-  "description": "三廠庫存、生管週排程與 5.6 萬筆標準品型錄協作系統",
+  "description": "多廠庫存、生管週排程與標準品型錄即時協作系統",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "fullscreen"],
+  "orientation": "portrait",
   "background_color": "#F3EFE6",
   "theme_color": "#4A6B82",
-  "lang": "zh-TW"
+  "lang": "zh-TW",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

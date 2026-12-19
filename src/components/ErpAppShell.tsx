@@ -34,7 +34,11 @@ import {
   RefreshCw,
   Home,
   AlertTriangle,
+  Download,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
+import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -243,6 +247,13 @@ export function ErpAppShell() {
   const [isResizingRightPanel, setIsResizingRightPanel] = useState(false);
   const rightPanelWidthRef = useRef<number>(RIGHT_PANEL_DEFAULT_WIDTH);
   rightPanelWidthRef.current = rightPanelWidth;
+  const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const deferredInstallPromptRef = useRef<{
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+  } | null>(null);
+  const [canPromptInstall, setCanPromptInstall] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [todayText, setTodayText] = useState("");
   const [pendingComms, setPendingComms] = useState(0);
@@ -697,6 +708,34 @@ export function ErpAppShell() {
     };
     window.addEventListener("resize", onWindowResize);
 
+    // 註冊 PWA Service Worker 與偵測滿屏／安裝狀態
+    const standaloneNow =
+      window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      Boolean((window.navigator as { standalone?: boolean }).standalone);
+    setIsStandalonePwa(standaloneNow);
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      deferredInstallPromptRef.current = e as unknown as {
+        prompt: () => Promise<void>;
+        userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+      };
+      setCanPromptInstall(true);
+    };
+    const onAppInstalled = () => {
+      deferredInstallPromptRef.current = null;
+      setCanPromptInstall(false);
+      setIsStandalonePwa(true);
+    };
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onAppInstalled);
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+
     setIsOnline(navigator.onLine);
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
@@ -705,6 +744,9 @@ export function ErpAppShell() {
 
     return () => {
       window.removeEventListener("resize", onWindowResize);
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onAppInstalled);
+      document.removeEventListener("fullscreenchange", onFullscreenChange);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
@@ -932,6 +974,44 @@ export function ErpAppShell() {
       window.localStorage.setItem(RIGHT_PANEL_WIDTH_KEY, String(nextW));
     } catch {
       // ignore
+    }
+  };
+
+  const handleInstallPwa = async () => {
+    const promptEvt = deferredInstallPromptRef.current;
+    if (promptEvt) {
+      await promptEvt.prompt();
+      const choice = await promptEvt.userChoice;
+      if (choice.outcome === "accepted") {
+        deferredInstallPromptRef.current = null;
+        setCanPromptInstall(false);
+        setIsStandalonePwa(true);
+      }
+      return;
+    }
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    setNoticeState({
+      open: true,
+      mode: "alert",
+      message: isIos
+        ? "iPhone 滿屏使用方式：請點下方 Safari「分享」圖示 → 選擇「加入主畫面」，日後從桌面點「靖聖 ERP」圖示開啟即可 100% 滿屏（無上下網址列）。"
+        : "Android Chrome 滿屏使用方式：請點右上角「⋮」選單 → 選擇「安裝應用程式」或「加到主畫面」，日後從手機桌面點「靖聖 ERP」圖示開啟即可 100% 滿屏（隱藏上下 Chrome 工具列）。",
+      confirmText: "知道了",
+      onConfirm: closeNotice,
+    });
+  };
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        void handleInstallPwa();
+      }
+    } catch {
+      void handleInstallPwa();
     }
   };
 
@@ -1780,6 +1860,13 @@ export function ErpAppShell() {
           </div>
         )}
       </div>
+
+      {/* 單據操作異動歷史 */}
+      <DocumentAuditHistoryCard
+        refType="reservation"
+        refIds={[r.id]}
+        refreshKey={reservationRefreshSignal}
+      />
 
       {/* 當前庫存量與生管製作進度（不足時警告色提醒） */}
       {liveStock && !r.is_voided && (() => {
@@ -2653,6 +2740,13 @@ export function ErpAppShell() {
           </div>
         )}
 
+        {/* 操作異動歷史（PC/平板右側欄、手機浮窗統一呈現） */}
+        <DocumentAuditHistoryCard
+          refType="schedule"
+          refIds={items.map((it) => it.id)}
+          refreshKey={scheduleRefreshSignal}
+        />
+
         {/* 作廢紀錄或底部操作鈕 */}
         {allVoided && anyVoidedItem ? (
           <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
@@ -2812,6 +2906,13 @@ export function ErpAppShell() {
             </div>
           </dl>
         </div>
+
+        {/* 操作異動歷史 */}
+        <DocumentAuditHistoryCard
+          refType="po"
+          refIds={[po.id]}
+          refreshKey={supplierRefreshSignal}
+        />
 
         {po.is_voided ? (
           <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
@@ -3532,9 +3633,9 @@ export function ErpAppShell() {
         </div>
       </div>
 
-      {/* 手機端底部固定導覽列（依員工自訂最多 5 組快捷） */}
+      {/* 手機端底部固定導覽列（依員工自訂最多 5 組快捷＋適配全面屏底部安全區） */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--card)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 grid border-t border-[var(--border)] bg-[var(--card)] pb-[env(safe-area-inset-bottom)]"
         style={{
           gridTemplateColumns: `repeat(${Math.max(1, mobileBarItems.length)}, minmax(0, 1fr))`,
         }}
@@ -3797,6 +3898,37 @@ export function ErpAppShell() {
                 );
               })}
             </nav>
+
+            {!isStandalonePwa && (
+              <div className="border-t border-[var(--border)] px-2.5 py-2 flex items-center gap-1.5 bg-[var(--background)]/60">
+                <button
+                  type="button"
+                  onClick={() => void handleInstallPwa()}
+                  className="flex-1 whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2 py-1.5 text-[11px] font-semibold text-[var(--site-js1-text)]"
+                >
+                  <Download className="h-3 w-3 shrink-0" />
+                  {canPromptInstall ? "一鍵安裝滿屏App" : "安裝至桌面滿屏"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleFullscreen()}
+                  title="切換全螢幕顯示"
+                  className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-[11px] font-medium text-[var(--foreground)]"
+                >
+                  {isFullscreen ? (
+                    <>
+                      <Minimize2 className="h-3 w-3" />
+                      退出
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-3 w-3" />
+                      全螢幕
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             {isAdminAccount && (() => {
               const adminNav = NAV_ITEMS.find((i) => i.id === "admin");

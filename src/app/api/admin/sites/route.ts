@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireAdmin, requireStaff } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 import {
   ALL_PRODUCTION_LINES,
   DEFAULT_SITES,
@@ -166,6 +167,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: "sites",
+      action_label: "新增廠房",
+      detail_text: `${code}（${name}）｜${siteType === "factory" ? `製作：${productionLines.join("・")}` : "純倉庫"}`,
+      operator_name: auth.session.display_name,
+    });
     return NextResponse.json({ ok: true, site: data });
   } catch (err) {
     return NextResponse.json(
@@ -262,6 +270,17 @@ export async function PATCH(req: NextRequest) {
       }
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: "sites",
+      action_label: "更新廠房設定",
+      detail_text: `${code}${body.name ? `（${body.name.trim()}）` : ""}${
+        Array.isArray(patch.production_lines)
+          ? `｜製作：${(patch.production_lines as string[]).join("・") || "無"}`
+          : ""
+      }${body.is_active !== undefined ? (body.is_active ? "｜啟用" : "｜停用") : ""}`,
+      operator_name: auth.session.display_name,
+    });
     return NextResponse.json({ ok: true, site: data });
   } catch (err) {
     return NextResponse.json(

@@ -14,6 +14,12 @@ import {
 import { QuantityInput } from "@/components/QuantityInput";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import {
+  createDefaultHistoryPeriod,
+  HistoryPeriodFilter,
+  isDateInHistoryPeriod,
+  type HistoryPeriodState,
+} from "@/components/HistoryPeriodFilter";
+import {
   DEFAULT_SITES,
   getSiteLabel,
   SITE_LABELS,
@@ -136,6 +142,7 @@ export function KioskShippingPanel({
   const operatorChoices =
     operators && operators.length > 0 ? operators : KIOSK_OPERATORS;
   const [mode, setMode] = useState<"reservation" | "pickup" | "history">("reservation");
+  const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
 
   // 清單：客戶預扣 + 客戶自取 + 取貨紀錄
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
@@ -447,7 +454,7 @@ export function KioskShippingPanel({
     });
   }, [pickupSchedules, searchText, today]);
 
-  const filteredHistory = useMemo(() => {
+  const filteredHistoryAll = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     const list = pickupHistory.filter((tx) => {
       if (!kw) return true;
@@ -462,6 +469,11 @@ export function KioskShippingPanel({
       return b.created_at.localeCompare(a.created_at);
     });
   }, [pickupHistory, searchText]);
+
+  const filteredHistory = useMemo(
+    () => filteredHistoryAll.filter((tx) => isDateInHistoryPeriod(tx.created_at, historyPeriod)),
+    [filteredHistoryAll, historyPeriod]
+  );
 
   const handleConfirmReturn = async () => {
     if (!returnTarget || !returnOperator || !returnReason.trim()) return;
@@ -779,6 +791,16 @@ export function KioskShippingPanel({
         </div>
       </div>
       </div>
+
+      {/* 取貨紀錄：預設顯示近 2 個月，更早歷史可切換指定年月調出 */}
+      {mode === "history" && (
+        <HistoryPeriodFilter
+          value={historyPeriod}
+          onChange={setHistoryPeriod}
+          totalCount={filteredHistoryAll.length}
+          visibleCount={filteredHistory.length}
+        />
+      )}
 
       {/* 全寬主視窗：點擊任一列直接在下方展開操作區 */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">

@@ -15,6 +15,12 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import {
+  createDefaultHistoryPeriod,
+  HistoryPeriodFilter,
+  isDateInHistoryPeriod,
+  type HistoryPeriodState,
+} from "@/components/HistoryPeriodFilter";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import type { CatalogItem, PurchaseOrderItem, SupplierItem } from "@/types/erp";
 
@@ -95,6 +101,7 @@ export function SuppliersPanel({
   onChanged,
 }: SuppliersPanelProps) {
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
+  const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -164,13 +171,21 @@ export function SuppliersPanel({
     [filteredOrders]
   );
 
-  const historyOrders = useMemo(
+  const historyOrdersAll = useMemo(
     () =>
       filteredOrders.filter((po) => {
         if (po.is_voided) return showVoided;
         return po.is_closed;
       }),
     [filteredOrders, showVoided]
+  );
+
+  const historyOrders = useMemo(
+    () =>
+      historyOrdersAll.filter((po) =>
+        isDateInHistoryPeriod(po.due_date || po.created_at, historyPeriod)
+      ),
+    [historyOrdersAll, historyPeriod]
   );
 
   const openCreatePo = () => {
@@ -614,8 +629,8 @@ export function SuppliersPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">歷史 ({historyOrders.length})</span>
-              <span className="hidden md:inline">交貨完成 / 已作廢 ({historyOrders.length})</span>
+              <span className="md:hidden">歷史 ({historyOrdersAll.length})</span>
+              <span className="hidden md:inline">交貨完成 / 已作廢 ({historyOrdersAll.length})</span>
             </button>
           </div>
 
@@ -669,7 +684,15 @@ export function SuppliersPanel({
       ) : subTab === "active" ? (
         renderPoTable(activeOrders, false)
       ) : (
-        renderPoTable(historyOrders, true)
+        <div className="space-y-2.5">
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={historyOrdersAll.length}
+            visibleCount={historyOrders.length}
+          />
+          {renderPoTable(historyOrders, true)}
+        </div>
       )}
 
       {/* 新增協力廠下訂彈窗（比照新增排程統一版型） */}

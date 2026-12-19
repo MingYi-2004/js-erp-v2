@@ -18,6 +18,12 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import {
+  createDefaultHistoryPeriod,
+  HistoryPeriodFilter,
+  isDateInHistoryPeriod,
+  type HistoryPeriodState,
+} from "@/components/HistoryPeriodFilter";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
   DEFAULT_SITES,
@@ -142,6 +148,7 @@ export function ReservationsPanel({
   const [errorMsg, setErrorMsg] = useState("");
   const [q, setQ] = useState("");
   const [resTab, setResTab] = useState<"active" | "history">("active");
+  const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [showVoided, setShowVoided] = useState(true);
 
   // 新增預扣彈窗狀態（比照新增排程：先填客戶+預定出貨日+單號 → 逐品項選廠區與產編）
@@ -482,12 +489,20 @@ export function ReservationsPanel({
     [filteredAndSorted]
   );
 
-  const historyReservations = useMemo(
+  const historyReservationsAll = useMemo(
     () =>
       filteredAndSorted.filter(
         (r) => r.is_voided || r.remaining_qty === 0 || r.status === "已出完"
       ),
     [filteredAndSorted]
+  );
+
+  const historyReservations = useMemo(
+    () =>
+      historyReservationsAll.filter((r) =>
+        isDateInHistoryPeriod(r.due_date || r.created_at, historyPeriod)
+      ),
+    [historyReservationsAll, historyPeriod]
   );
 
   const isDirty = Boolean(
@@ -551,8 +566,8 @@ export function ReservationsPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">歷史 ({historyReservations.length})</span>
-              <span className="hidden md:inline">已取貨 / 已作廢 ({historyReservations.length})</span>
+              <span className="md:hidden">歷史 ({historyReservationsAll.length})</span>
+              <span className="hidden md:inline">已取貨 / 已作廢 ({historyReservationsAll.length})</span>
             </button>
           </div>
 
@@ -768,6 +783,13 @@ export function ReservationsPanel({
             )}
         </div>
       ) : (
+        <div className="space-y-2.5">
+        <HistoryPeriodFilter
+          value={historyPeriod}
+          onChange={setHistoryPeriod}
+          totalCount={historyReservationsAll.length}
+          visibleCount={historyReservations.length}
+        />
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
           {historyReservations.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
@@ -934,6 +956,7 @@ export function ReservationsPanel({
               </div>
             </>
           )}
+        </div>
         </div>
       )}
 
