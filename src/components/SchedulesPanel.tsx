@@ -356,6 +356,7 @@ export function SchedulesPanel({
   const [advancingId, setAdvancingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+  const lastQuerySigRef = useRef("");
 
   const dismissedStorageKey = `js_erp_v2_dismissed_issue_alerts_${operatorName || "planner"}`;
 
@@ -456,8 +457,8 @@ export function SchedulesPanel({
   const weekStartIso = weekDays[0].iso;
   const weekEndIso = weekDays[6].iso;
 
-  const fetchSchedules = useCallback(async () => {
-    setLoading(true);
+  const fetchSchedules = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setErrorMsg("");
     try {
       const params = new URLSearchParams({
@@ -477,22 +478,25 @@ export function SchedulesPanel({
 
       if (!weekRes.ok) {
         setErrorMsg(weekJson.error || "讀取排程失敗");
-        setWeekItems([]);
+        if (!silent) setWeekItems([]);
       } else {
         setWeekItems(weekJson.items ?? []);
       }
       setPendingMoItems(pendingJson.items ?? []);
     } catch {
       setErrorMsg("連線失敗");
-      setWeekItems([]);
+      if (!silent) setWeekItems([]);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, [weekStartIso, weekEndIso, showVoided, factoryFilter]);
 
   useEffect(() => {
-    void fetchSchedules();
-  }, [fetchSchedules, refreshSignal]);
+    const querySig = `${weekStartIso}|${weekEndIso}|${showVoided}|${factoryFilter}`;
+    const isSilentRefresh = lastQuerySigRef.current === querySig;
+    lastQuerySigRef.current = querySig;
+    void fetchSchedules(isSilentRefresh);
+  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, showVoided, factoryFilter]);
 
   // === 新增排程彈窗（支援多品項，自動依產編屬性歸類主體／彎頭）===
   const [createOpen, setCreateOpen] = useState(false);
@@ -851,33 +855,50 @@ export function SchedulesPanel({
     }
   };
 
-  // === 組長看板（統一三階段推進：接單確認 → 安排製作 → 製作完成）===
+  // === 組長看板（統一三階段推進：接單確認 → 安排製作 → 製作完成；就地更新狀態不閃爍、不重整跳頁）===
   const handleLeaderAdvance = async (item: ProductionScheduleItem) => {
     const step = getNextScheduleStep(item.status, item.confirmed_by);
     if (!step || advancingId === item.id) return;
     setAdvancingId(item.id);
     try {
-      if (step.action === "confirm") {
-        await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "confirm", operator_name: operatorName }),
-        });
+      const res =
+        step.action === "confirm"
+          ? await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ action: "confirm", operator_name: operatorName }),
+            })
+          : await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "report",
+                status: step.dbStatus,
+                ...(step.dbStatus === "已完成"
+                  ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
+                  : {}),
+              }),
+            });
+
+      const json = (await res.json()) as { ok?: boolean; item?: Partial<ProductionScheduleItem> };
+      if (res.ok && json.ok && json.item) {
+        const patchItem = (cur: ProductionScheduleItem) =>
+          cur.id === item.id
+            ? {
+                ...cur,
+                ...json.item,
+                nature: cur.nature,
+                attribute: cur.attribute,
+                unit: cur.unit,
+                spec_summary: cur.spec_summary,
+              }
+            : cur;
+        setWeekItems((prev) => prev.map(patchItem));
+        setPendingMoItems((prev) => prev.map(patchItem));
       } else {
-        await fetch(`/api/schedules/${encodeURIComponent(item.id)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "report",
-            status: step.dbStatus,
-            ...(step.dbStatus === "已完成"
-              ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
-              : {}),
-          }),
-        });
+        void fetchSchedules(true);
       }
       onChanged();
-      void fetchSchedules();
       void fetchIssueAlerts();
     } finally {
       setAdvancingId(null);
