@@ -486,15 +486,43 @@ export async function DELETE(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      target?: "department" | "job_title";
+      target?: "department" | "job_title" | "staff";
       id?: string;
     };
-    if (!body.id || (body.target !== "department" && body.target !== "job_title")) {
+    if (
+      !body.id ||
+      (body.target !== "department" && body.target !== "job_title" && body.target !== "staff")
+    ) {
       return NextResponse.json({ error: "缺少刪除目標或 ID" }, { status: 400 });
     }
 
-    const table = body.target === "department" ? "departments" : "job_titles";
     const supabase = getSupabaseServerClient();
+
+    if (body.target === "staff") {
+      const { data: targetStaff } = await supabase
+        .from("staff_members")
+        .select("id, display_name, is_admin")
+        .eq("id", body.id)
+        .maybeSingle();
+      if (!targetStaff) {
+        return NextResponse.json({ error: "找不到該同事帳號" }, { status: 404 });
+      }
+      if (
+        targetStaff.is_admin ||
+        targetStaff.display_name === "陳明義" ||
+        targetStaff.id === auth.session.id
+      ) {
+        return NextResponse.json(
+          { error: "最高權限管理者或本人帳號無法刪除" },
+          { status: 400 }
+        );
+      }
+      const { error } = await supabase.from("staff_members").delete().eq("id", body.id);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, deletedName: targetStaff.display_name });
+    }
+
+    const table = body.target === "department" ? "departments" : "job_titles";
     const { error } = await supabase.from(table).delete().eq("id", body.id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true });

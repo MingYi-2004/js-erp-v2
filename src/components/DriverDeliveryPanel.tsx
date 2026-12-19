@@ -85,6 +85,11 @@ export function DriverDeliveryPanel({
   // 完成配送（含 4 種現場追加減與借調補單）
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
+  // 已派單批次完成配送彈窗（同客戶／多品項一次結單）
+  const [batchDeliverOpen, setBatchDeliverOpen] = useState(false);
+  const [batchDeliverNote, setBatchDeliverNote] = useState("");
+  const [batchDeliverBusy, setBatchDeliverBusy] = useState(false);
+
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
     if (showSpinner) setLoading(true);
@@ -125,6 +130,54 @@ export function DriverDeliveryPanel({
     () => filteredAll.filter((it) => it.shipping_status === "dispatched"),
     [filteredAll]
   );
+  const selectedAssignedItems = useMemo(
+    () => assignedItems.filter((it) => selectedIds.includes(it.id)),
+    [assignedItems, selectedIds]
+  );
+
+  const handleBatchDeliver = async () => {
+    if (selectedAssignedItems.length === 0) return;
+    setBatchDeliverBusy(true);
+    setBanner(null);
+    let okCount = 0;
+    const errs: string[] = [];
+    try {
+      for (const it of selectedAssignedItems) {
+        const res = await fetch("/api/shipping/fulfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "fulfill",
+            channel: "driver",
+            source_type: "schedule",
+            source_id: it.id,
+            operator_name: operatorName,
+            note: batchDeliverNote.trim(),
+            actual_qty: Math.max(1, it.main_qty + it.part_qty),
+            adj_mode: "none",
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (res.ok && json.ok) okCount += 1;
+        else errs.push(`${it.customer_name} ${it.sku || ""}: ${json.error || "失敗"}`);
+      }
+      setBatchDeliverOpen(false);
+      setBatchDeliverNote("");
+      setSelectedIds([]);
+      if (errs.length === 0) {
+        setBanner({ kind: "ok", text: `已完成批次配送結單共 ${okCount} 筆` });
+      } else {
+        setBanner({
+          kind: "err",
+          text: `成功 ${okCount} 筆，失敗 ${errs.length} 筆：${errs[0]}`,
+        });
+      }
+      void loadData(true);
+      onChanged();
+    } finally {
+      setBatchDeliverBusy(false);
+    }
+  };
   const unassignedItems = useMemo(
     () => filteredAll.filter((it) => it.shipping_status === "ready_dispatch"),
     [filteredAll]
@@ -308,7 +361,7 @@ export function DriverDeliveryPanel({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0 flex-1">
-                    {mode === "unassigned" && (canDispatch || canDriver) && (
+                    {(mode === "unassigned" || mode === "assigned") && (canDispatch || canDriver) && (
                       <input
                         type="checkbox"
                         checked={checked}
@@ -488,6 +541,23 @@ export function DriverDeliveryPanel({
                 className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
               />
             </div>
+
+            {subTab === "assigned" && selectedAssignedItems.length > 0 && (canDriver || canDispatch) && (
+              <div className="flex items-center gap-1 shrink-0 md:order-4 md:ml-auto">
+                <button
+                  type="button"
+                  disabled={!isOnline}
+                  onClick={() => {
+                    setBatchDeliverNote("");
+                    setBatchDeliverOpen(true);
+                  }}
+                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3 text-xs font-bold text-white disabled:opacity-40"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  批次完成配送 ({selectedAssignedItems.length})
+                </button>
+              </div>
+            )}
 
             {subTab === "unassigned" && selectedIds.length > 0 && (
               <div className="flex items-center gap-1 shrink-0 md:order-4 md:ml-auto">
@@ -672,6 +742,64 @@ export function DriverDeliveryPanel({
               value={assignNote}
               onChange={(e) => setAssignNote(e.target.value)}
               placeholder="例如：上午先送中科工地、聯絡王主任 09xx-xxx-xxx"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+        </div>
+      </SafeFormModal>
+
+      {/* 批次完成配送確認彈窗 */}
+      <SafeFormModal
+        open={batchDeliverOpen}
+        title={`批次完成配送（共 ${selectedAssignedItems.length} 筆）`}
+        maxWidthClass="max-w-md"
+        onClose={() => setBatchDeliverOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setBatchDeliverOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={batchDeliverBusy || selectedAssignedItems.length === 0}
+              onClick={() => void handleBatchDeliver()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+            >
+              {batchDeliverBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+              確認批次送達
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] scrollbar-thin">
+            {selectedAssignedItems.map((it) => (
+              <div key={it.id} className="px-2.5 py-2 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold truncate">
+                    {it.customer_name} · {it.shanghua_mo_no || "待補單號"}
+                  </div>
+                  <div className="text-[11px] text-[var(--muted-foreground)] truncate">
+                    {it.spec_summary || it.spec_note || it.sku}
+                  </div>
+                </div>
+                <span className="shrink-0 font-mono font-bold">
+                  {it.main_qty + it.part_qty} {it.unit || "支"}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">統一配送備註（選填）</label>
+            <input
+              type="text"
+              value={batchDeliverNote}
+              onChange={(e) => setBatchDeliverNote(e.target.value)}
+              placeholder="例如：工地主任簽收、一次卸貨完成"
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
             />
           </div>

@@ -26,7 +26,14 @@ interface OldYearSummary {
   total: number;
 }
 
-type ExportTableKey = "schedules" | "inventory" | "transactions" | "reservations" | "purchase_orders";
+type ExportTableKey =
+  | "schedules"
+  | "inventory"
+  | "transactions"
+  | "reservations"
+  | "purchase_orders"
+  | "audit_logs"
+  | "stocktake_entries";
 type CleanupTableKey = "schedules" | "reservations" | "purchase_orders" | "transactions" | "comms";
 
 const EXPORT_OPTIONS: Array<{ key: ExportTableKey; label: string }> = [
@@ -35,6 +42,8 @@ const EXPORT_OPTIONS: Array<{ key: ExportTableKey; label: string }> = [
   { key: "transactions", label: "進出貨異動流水帳" },
   { key: "reservations", label: "客戶預扣單" },
   { key: "purchase_orders", label: "協力廠下訂紀錄" },
+  { key: "audit_logs", label: "系統操作稽核紀錄" },
+  { key: "stocktake_entries", label: "半年度盤點紀錄" },
 ];
 
 const CLEANUP_OPTIONS: Array<{ key: CleanupTableKey; label: string }> = [
@@ -201,6 +210,8 @@ export function DataManagementPanel({
         transactions: "進出貨流水帳",
         reservations: "客戶預扣單",
         purchase_orders: "協力廠下訂",
+        audit_logs: "系統稽核紀錄",
+        stocktake_entries: "半年度盤點明細",
       };
 
       for (const key of tables) {
@@ -518,49 +529,6 @@ export function DataManagementPanel({
             </>
           )}
         </div>
-      </div>
-
-      {/* 區塊 3：近期全站系統與單據操作稽核日誌 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2">
-          <span className="inline-flex items-center gap-1.5 font-bold text-[var(--foreground)]">
-            <History className="h-3.5 w-3.5 text-[var(--primary)]" />
-            近期操作稽核紀錄（最新 {auditLogs.length} 筆）
-          </span>
-        </div>
-        {auditLogs.length === 0 ? (
-          <div className="py-8 text-center text-[var(--muted-foreground)]">
-            尚無操作異動紀錄
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--border)] max-h-80 overflow-y-auto scrollbar-thin">
-            {auditLogs.map((log) => (
-              <div
-                key={log.id}
-                className="flex flex-wrap items-start justify-between gap-2 px-3.5 py-2 text-[11px]"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                      {log.action_label}
-                    </span>
-                    <span className="font-semibold text-[var(--foreground)]">
-                      {log.operator_name}
-                    </span>
-                  </div>
-                  {log.detail_text && (
-                    <div className="text-[var(--secondary-foreground)] break-words">
-                      {log.detail_text}
-                    </div>
-                  )}
-                </div>
-                <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
-                  {formatDateTimeShort(log.created_at)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       <NoticeDialog

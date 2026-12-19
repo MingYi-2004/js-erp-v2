@@ -40,10 +40,12 @@ import {
   Navigation,
   PackageCheck,
   ClipboardCheck,
+  History,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
 import { StocktakePanel } from "@/components/StocktakePanel";
+import { AuditLogsPanel } from "@/components/AuditLogsPanel";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -162,6 +164,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "carrier_delivery", label: "外車配送", mobileLabel: "外車", icon: Truck },
   { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: PackageCheck },
   { id: "comms", label: "通聯與備忘", mobileLabel: "通聯", icon: MessageSquare, showInMobileBar: true },
+  { id: "audit_logs", label: "稽核紀錄", mobileLabel: "稽核", icon: History },
   { id: "admin", label: "權限管理", mobileLabel: "權限", icon: ShieldCheck },
 ];
 
@@ -371,6 +374,7 @@ export function ErpAppShell() {
   const [orgRefreshSignal, setOrgRefreshSignal] = useState(0);
   const [supplierRefreshSignal, setSupplierRefreshSignal] = useState(0);
   const [commsRefreshSignal, setCommsRefreshSignal] = useState(0);
+  const [auditLogsRefreshSignal, setAuditLogsRefreshSignal] = useState(0);
   const [calendarRefreshSignal, setCalendarRefreshSignal] = useState(0);
   const [commsSending, setCommsSending] = useState(false);
 
@@ -410,6 +414,7 @@ export function ErpAppShell() {
     else if (activeTab === "carrier_delivery") setCarrierRefreshSignal((n) => n + 1);
     else if (activeTab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
     else if (activeTab === "comms") setCommsRefreshSignal((n) => n + 1);
+    else if (activeTab === "audit_logs") setAuditLogsRefreshSignal((n) => n + 1);
     window.setTimeout(() => setGlobalRefreshing(false), 600);
   };
 
@@ -3804,6 +3809,11 @@ export function ErpAppShell() {
                 onChanged={() => {
                   refreshSummaryCounts();
                 }}
+              />
+            ) : activeTab === "audit_logs" ? (
+              <AuditLogsPanel
+                staff={liveStaff}
+                refreshSignal={auditLogsRefreshSignal}
               />
             ) : (
               <AdminPanel

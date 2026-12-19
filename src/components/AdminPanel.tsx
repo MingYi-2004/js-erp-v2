@@ -76,6 +76,7 @@ const PAGE_PERM_MATRIX: PagePermConfig[] = [
   { id: "carrier_delivery", label: "外車配送", viewLabel: "僅檢視", opKey: "can_external_carrier", opLabel: "可裝車結單" },
   { id: "suppliers", label: "協力廠下訂", viewLabel: "僅檢視", opKey: "can_order_supplier", opLabel: "可下訂/收貨" },
   { id: "comms", label: "通聯與備忘", viewLabel: "可使用" },
+  { id: "audit_logs", label: "稽核紀錄", viewLabel: "僅檢視" },
 ];
 
 const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
@@ -187,7 +188,7 @@ export function AdminPanel({
 
   // 刪除確認
   const [deleteTarget, setDeleteTarget] = useState<{
-    kind: "department" | "job_title";
+    kind: "department" | "job_title" | "staff";
     id: string;
     name: string;
   } | null>(null);
@@ -572,12 +573,20 @@ export function AdminPanel({
 
   const handleConfirmDeleteDict = async () => {
     if (!deleteTarget) return;
-    await fetch("/api/admin/org", {
+    const isStaffDel = deleteTarget.kind === "staff";
+    const res = await fetch("/api/admin/org", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target: deleteTarget.kind, id: deleteTarget.id }),
     });
+    if (!res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      setSiteAlertMsg(json.error || "刪除失敗");
+      setDeleteTarget(null);
+      return;
+    }
     setDeleteTarget(null);
+    if (isStaffDel) setStaffModalOpen(false);
     onOrgChanged();
     void loadOrg();
   };
@@ -1866,24 +1875,45 @@ export function AdminPanel({
         isDirty={Boolean(stName.trim())}
         onClose={() => setStaffModalOpen(false)}
         footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setStaffModalOpen(false)}
-              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={stSaving || !stName.trim()}
-              onClick={() => void handleSaveStaff()}
-              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
-            >
-              {stSaving && <Loader2 className="h-3 w-3 animate-spin" />}
-              儲存
-            </button>
-          </>
+          <div className="flex w-full items-center justify-between gap-2">
+            <div>
+              {editingStaff &&
+                editingStaff.display_name.trim() !== "陳明義" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeleteTarget({
+                        kind: "staff",
+                        id: editingStaff.id,
+                        name: editingStaff.display_name,
+                      })
+                    }
+                    className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-3 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    刪除同事
+                  </button>
+                )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setStaffModalOpen(false)}
+                className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={stSaving || !stName.trim()}
+                onClick={() => void handleSaveStaff()}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              >
+                {stSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                儲存
+              </button>
+            </div>
+          </div>
         }
       >
         <div className="space-y-3 text-xs">
@@ -2680,6 +2710,8 @@ export function AdminPanel({
         message={
           deleteTarget?.kind === "department"
             ? `確定要刪除所屬單位「${deleteTarget.name}」嗎？該單位下的同事會自動改為「未分配」，不會刪除同事資料。`
+            : deleteTarget?.kind === "staff"
+            ? `確定要刪除離職同事「${deleteTarget.name}」的登入帳號嗎？刪除後對方將無法登入系統（過去建立的單據與歷史紀錄仍會完整保留）。`
             : `確定要刪除職位「${deleteTarget?.name}」嗎？`
         }
         confirmText="確定刪除"

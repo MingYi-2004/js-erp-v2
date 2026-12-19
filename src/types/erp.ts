@@ -628,4 +628,5 @@ export type NavTabId =
   | "carrier_delivery"
   | "suppliers"
   | "comms"
+  | "audit_logs"
   | "admin";

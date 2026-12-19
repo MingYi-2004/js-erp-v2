@@ -57,12 +57,12 @@ export async function GET(req: NextRequest) {
           .or("is_closed.eq.true,is_voided.eq.true")
           .limit(5000),
         supabase
-          .from("inventory_transactions")
+          .from("transactions")
           .select("created_at")
           .lt("created_at", cutoffTs)
           .limit(8000),
         supabase
-          .from("team_messages")
+          .from("internal_messages")
           .select("created_at, is_done")
           .lt("created_at", cutoffTs)
           .eq("is_done", true)
@@ -178,7 +178,7 @@ export async function GET(req: NextRequest) {
     if (selected.has("transactions")) {
       const { data } = await fetchAllSupabaseRows<Record<string, unknown>>((from, to) => {
         let q = supabase
-          .from("inventory_transactions")
+          .from("transactions")
           .select("*")
           .order("created_at", { ascending: false })
           .range(from, to);
@@ -199,6 +199,35 @@ export async function GET(req: NextRequest) {
           .range(from, to)
       );
       result.inventory = data;
+    }
+
+    if (selected.has("audit_logs")) {
+      const { data } = await fetchAllSupabaseRows<Record<string, unknown>>((from, to) => {
+        let q = supabase
+          .from("document_audit_logs")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .range(from, to);
+        if (fromTs) q = q.gte("created_at", fromTs);
+        if (toTs) q = q.lte("created_at", toTs);
+        return q;
+      });
+      result.audit_logs = data;
+    }
+
+    if (selected.has("stocktake_entries")) {
+      const { data } = await fetchAllSupabaseRows<Record<string, unknown>>((from, to) => {
+        let q = supabase
+          .from("stocktake_entries")
+          .select("*")
+          .eq("is_deleted", false)
+          .order("created_at", { ascending: false })
+          .range(from, to);
+        if (fromTs) q = q.gte("created_at", fromTs);
+        if (toTs) q = q.lte("created_at", toTs);
+        return q;
+      });
+      result.stocktake_entries = data;
     }
 
     return NextResponse.json({ ok: true, from: fromDate, to: toDate, data: result });
@@ -287,7 +316,7 @@ export async function DELETE(req: NextRequest) {
 
     if (tables.includes("transactions")) {
       const { data } = await supabase
-        .from("inventory_transactions")
+        .from("transactions")
         .delete()
         .gte("created_at", startTs)
         .lte("created_at", endTs)
@@ -297,7 +326,7 @@ export async function DELETE(req: NextRequest) {
 
     if (tables.includes("comms")) {
       const { data } = await supabase
-        .from("team_messages")
+        .from("internal_messages")
         .delete()
         .gte("created_at", startTs)
         .lte("created_at", endTs)

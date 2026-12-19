@@ -160,6 +160,18 @@ export function KioskShippingPanel({
   const [returnSubmitting, setReturnSubmitting] = useState(false);
   const [returnError, setReturnError] = useState("");
 
+  // 同客戶／多品項一次勾選批次結單狀態
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchOperator, setBatchOperator] = useState("");
+  const [batchNote, setBatchNote] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchError, setBatchError] = useState("");
+
+  const toggleBatchId = (id: string) => {
+    setBatchIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
   // 當前操作項目
   const [pickedRes, setPickedRes] = useState<ReservationItem | null>(null);
   const [pickedPickup, setPickedPickup] = useState<PickupSchedule | null>(null);
@@ -795,6 +807,7 @@ export function KioskShippingPanel({
             onClick={() => {
               setMode("reservation");
               setSearchText("");
+              setBatchIds([]);
             }}
             className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "reservation"
@@ -809,6 +822,7 @@ export function KioskShippingPanel({
             onClick={() => {
               setMode("pickup");
               setSearchText("");
+              setBatchIds([]);
             }}
             className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "pickup"
@@ -823,6 +837,7 @@ export function KioskShippingPanel({
             onClick={() => {
               setMode("history");
               setSearchText("");
+              setBatchIds([]);
             }}
             className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
               mode === "history"
@@ -833,6 +848,23 @@ export function KioskShippingPanel({
             取貨紀錄
           </button>
         </div>
+
+        {canShipKiosk && mode !== "history" && batchIds.length > 0 && (
+          <button
+            type="button"
+            disabled={!isOnline}
+            onClick={() => {
+              setBatchOperator("");
+              setBatchNote("");
+              setBatchError("");
+              setBatchModalOpen(true);
+            }}
+            className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3 text-xs font-bold text-white disabled:opacity-40"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            批次出貨結單 ({batchIds.length})
+          </button>
+        )}
       </div>
       </div>
 
@@ -860,8 +892,9 @@ export function KioskShippingPanel({
           ) : (
             <>
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full min-w-[700px] table-fixed text-left text-xs">
+                <table className="w-full min-w-[740px] table-fixed text-left text-xs">
                   <colgroup>
+                    {canShipKiosk && <col className="w-[38px]" />}
                     <col className="w-[104px]" />
                     <col className="w-[120px]" />
                     <col className="w-[124px]" />
@@ -872,6 +905,7 @@ export function KioskShippingPanel({
                   </colgroup>
                   <thead>
                     <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                      {canShipKiosk && <th className="px-2 py-2 text-center" />}
                       <th className="px-3 py-2 font-semibold">預定出貨日</th>
                       <th className="px-3 py-2 font-semibold">客戶名稱</th>
                       <th className="px-3 py-2 font-semibold">單號</th>
@@ -898,9 +932,24 @@ export function KioskShippingPanel({
                             data-keep-selection="true"
                             onClick={() => toggleSelectReservation(r)}
                             className={`cursor-pointer transition-colors ${
-                              active ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
+                              active || batchIds.includes(r.id)
+                                ? "bg-[var(--site-js1-bg)]"
+                                : "hover:bg-[var(--secondary)]/60"
                             }`}
                           >
+                            {canShipKiosk && (
+                              <td
+                                className="px-2 py-2.5 text-center"
+                                onClick={(ev) => ev.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={batchIds.includes(r.id)}
+                                  onChange={() => toggleBatchId(r.id)}
+                                  className="h-3.5 w-3.5 accent-[var(--primary)]"
+                                />
+                              </td>
+                            )}
                             <td
                               className={`px-3 py-2.5 font-mono whitespace-nowrap ${
                                 isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
@@ -992,6 +1041,19 @@ export function KioskShippingPanel({
                         }`}
                       >
                         <div className="flex items-stretch justify-between gap-2.5">
+                          {canShipKiosk && (
+                            <div
+                              className="flex items-center pr-1"
+                              onClick={(ev) => ev.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={batchIds.includes(r.id)}
+                                onChange={() => toggleBatchId(r.id)}
+                                className="h-4 w-4 accent-[var(--primary)]"
+                              />
+                            </div>
+                          )}
                           <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="text-xs font-bold truncate">{r.customer_project}</span>
@@ -1196,8 +1258,9 @@ export function KioskShippingPanel({
         ) : (
           <>
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full table-fixed text-left text-xs">
+              <table className="w-full min-w-[760px] table-fixed text-left text-xs">
                 <colgroup>
+                  {canShipKiosk && <col className="w-[38px]" />}
                   <col className="w-[104px]" />
                   <col className="w-[152px]" />
                   <col className="w-[116px]" />
@@ -1208,6 +1271,7 @@ export function KioskShippingPanel({
                 </colgroup>
                 <thead>
                   <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                    {canShipKiosk && <th className="px-2 py-2 text-center" />}
                     <th className="px-3 py-2 font-semibold">預排時間</th>
                     <th className="px-3 py-2 font-semibold">客戶 / 工程名稱</th>
                     <th className="px-3 py-2 font-semibold">單號</th>
@@ -1236,9 +1300,24 @@ export function KioskShippingPanel({
                         data-keep-selection="true"
                         onClick={() => toggleSelectPickup(s)}
                         className={`cursor-pointer transition-colors ${
-                          active ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
+                          active || batchIds.includes(s.id)
+                            ? "bg-[var(--site-js1-bg)]"
+                            : "hover:bg-[var(--secondary)]/60"
                         }`}
                       >
+                        {canShipKiosk && (
+                          <td
+                            className="px-2 py-2.5 text-center"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={batchIds.includes(s.id)}
+                              onChange={() => toggleBatchId(s.id)}
+                              className="h-3.5 w-3.5 accent-[var(--primary)]"
+                            />
+                          </td>
+                        )}
                         <td
                           className={`px-3 py-2.5 font-mono whitespace-nowrap ${
                             isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
@@ -1334,6 +1413,19 @@ export function KioskShippingPanel({
                       }`}
                     >
                       <div className="flex items-stretch justify-between gap-2.5">
+                        {canShipKiosk && (
+                          <div
+                            className="flex items-center pr-1"
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={batchIds.includes(s.id)}
+                              onChange={() => toggleBatchId(s.id)}
+                              className="h-4 w-4 accent-[var(--primary)]"
+                            />
+                          </div>
+                        )}
                         <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="text-xs font-bold truncate">{s.customer_name}</span>
@@ -1550,6 +1642,137 @@ export function KioskShippingPanel({
           {returnError && (
             <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
               {returnError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      {/* 批次出貨結單確認彈窗（臨單自取／客戶自取多筆一次結單） */}
+      <SafeFormModal
+        open={batchModalOpen}
+        title={`批次出貨結單（共 ${batchIds.length} 筆）`}
+        maxWidthClass="max-w-md"
+        onClose={() => setBatchModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setBatchModalOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={batchBusy || !batchOperator || batchIds.length === 0}
+              onClick={async () => {
+                setBatchBusy(true);
+                setBatchError("");
+                let okCount = 0;
+                const errs: string[] = [];
+                try {
+                  if (mode === "reservation") {
+                    const targets = reservations.filter((r) => batchIds.includes(r.id));
+                    for (const r of targets) {
+                      const res = await fetch("/api/shipping/fulfill", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "fulfill",
+                          channel: "pickup",
+                          source_type: "reservation",
+                          source_id: r.id,
+                          operator_name: batchOperator,
+                          note: batchNote.trim(),
+                          actual_qty: r.remaining_qty,
+                          adj_mode: "none",
+                        }),
+                      });
+                      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+                      if (res.ok && json.ok) okCount += 1;
+                      else errs.push(`${r.customer_project} ${r.sku}: ${json.error || "失敗"}`);
+                    }
+                  } else {
+                    const targets = pickupSchedules.filter((s) => batchIds.includes(s.id));
+                    for (const s of targets) {
+                      const res = await fetch("/api/shipping/fulfill", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "fulfill",
+                          channel: "pickup",
+                          source_type: "schedule",
+                          source_id: s.id,
+                          operator_name: batchOperator,
+                          note: batchNote.trim(),
+                          actual_qty: Math.max(1, s.main_qty + s.part_qty),
+                          adj_mode: "none",
+                        }),
+                      });
+                      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+                      if (res.ok && json.ok) okCount += 1;
+                      else errs.push(`${s.customer_name} ${s.sku}: ${json.error || "失敗"}`);
+                    }
+                  }
+                  if (errs.length > 0) {
+                    setBatchError(`成功 ${okCount} 筆，失敗 ${errs.length} 筆：${errs[0]}`);
+                  } else {
+                    setBatchModalOpen(false);
+                    setBatchIds([]);
+                    setSuccessBanner(`已完成批次出貨結單共 ${okCount} 筆`);
+                    void loadLists();
+                    onShipped(null);
+                  }
+                } finally {
+                  setBatchBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+            >
+              {batchBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+              確認批次結單
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between font-semibold">
+              <span>1. 選擇操作人員</span>
+              {!batchOperator && <span className="text-[var(--warning)]">必選</span>}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {operatorChoices.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setBatchOperator(name)}
+                  className={`min-h-[34px] rounded-lg border px-2 text-xs font-bold transition-colors truncate ${
+                    batchOperator === name
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                  }`}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block font-semibold">2. 統一出貨備註（選填）</label>
+            <input
+              type="text"
+              value={batchNote}
+              onChange={(e) => setBatchNote(e.target.value)}
+              placeholder="例如：林先生一次載走"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+            />
+          </div>
+
+          {batchError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {batchError}
             </div>
           )}
         </div>
