@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Loader2,
@@ -116,9 +116,17 @@ export function ShippingFulfillModal({
   const [submitting, setSubmitting] = useState(false);
   const [switchingToDriver, setSwitchingToDriver] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const initializedKeyRef = useRef<string>("");
 
   useEffect(() => {
-    if (!open || !target) return;
+    if (!open || !target) {
+      initializedKeyRef.current = "";
+      return;
+    }
+    const key = `${target.sourceType}:${target.sourceId}`;
+    if (initializedKeyRef.current === key) return;
+    initializedKeyRef.current = key;
+
     setOperator(defaultOperator || operators?.[0] || "");
     setActualQty(Math.max(1, target.orderedQty));
     setRestockReduced(true);

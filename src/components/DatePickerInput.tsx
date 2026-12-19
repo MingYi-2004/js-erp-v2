@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, AlertCircle } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
 
@@ -42,7 +43,9 @@ export function DatePickerInput({
   className = "",
 }: DatePickerInputProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const popupRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [popupPos, setPopupPos] = useState<{ top: number; left: number } | null>(null);
 
   const todayIso = useMemo(() => getTodayIso(), []);
   const initialParsed = parseIso(value) || parseIso(todayIso)!;
@@ -55,20 +58,56 @@ export function DatePickerInput({
   const restInfo = useMemo(() => getRestDayInfo(value), [value]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPopupPos(null);
+      return;
+    }
     const p = parseIso(value) || parseIso(todayIso)!;
     setViewYear(p.y);
     setViewMonth(p.m);
     setDecadeStart(Math.floor(p.y / 12) * 12);
     setPickerMode("day");
+
+    const updatePos = () => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const popupW = 256;
+      const popupH = 304;
+      const margin = 10;
+      let left = rect.left;
+      if (left + popupW > window.innerWidth - margin) {
+        left = Math.max(margin, rect.right - popupW);
+      }
+      left = Math.max(margin, Math.min(left, window.innerWidth - popupW - margin));
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const top =
+        spaceBelow >= popupH + margin || spaceBelow >= rect.top
+          ? Math.min(window.innerHeight - popupH - margin, rect.bottom + 6)
+          : Math.max(margin, rect.top - popupH - 6);
+      setPopupPos({ top: Math.max(margin, top), left });
+    };
+
+    updatePos();
+    window.addEventListener("resize", updatePos);
+    window.addEventListener("scroll", updatePos, true);
+    return () => {
+      window.removeEventListener("resize", updatePos);
+      window.removeEventListener("scroll", updatePos, true);
+    };
   }, [open, value, todayIso]);
 
   useEffect(() => {
     if (!open) return;
     const handleOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const targetNode = e.target as Node;
+      if (
+        containerRef.current?.contains(targetNode) ||
+        popupRef.current?.contains(targetNode)
+      ) {
+        return;
       }
+      setOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
@@ -130,8 +169,15 @@ export function DatePickerInput({
         </div>
       )}
 
-      {open && (
-        <div className="absolute left-0 top-full z-[65] mt-1.5 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 shadow-xl">
+      {open &&
+        popupPos &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popupRef}
+            style={{ top: `${popupPos.top}px`, left: `${popupPos.left}px` }}
+            className="fixed z-[95] w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 shadow-2xl"
+          >
           {pickerMode === "day" ? (
             <>
               <div className="mb-2 flex items-center justify-between">
@@ -326,8 +372,9 @@ export function DatePickerInput({
               </button>
             )}
           </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
