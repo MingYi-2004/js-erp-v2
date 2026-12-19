@@ -12,15 +12,16 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabaseServerClient();
     const canApproveAudit = Boolean(auth.session.is_admin || auth.session.can_approve_audit);
+    const owner = auth.session.display_name;
     const [commsRes, memosRes, auditsRes] = await Promise.all([
       supabase
         .from("internal_messages")
-        .select("id", { count: "exact", head: true })
+        .select("sender_name, recipient_name, recipient_names")
         .eq("is_done", false),
       supabase
         .from("team_memos")
         .select("id", { count: "exact", head: true })
-        .eq("owner_name", auth.session.display_name)
+        .eq("owner_name", owner)
         .eq("is_done", false),
       canApproveAudit
         ? supabase
@@ -30,8 +31,25 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ count: 0, error: null }),
     ]);
 
+    const visiblePendingComms = (commsRes.data ?? []).filter((m) => {
+      if (m.sender_name === owner) return true;
+      const list = Array.isArray(m.recipient_names)
+        ? (m.recipient_names as string[])
+        : m.recipient_name
+        ? String(m.recipient_name).split("、").filter(Boolean)
+        : [];
+      if (
+        m.recipient_name === "全體公告" ||
+        m.recipient_name === "全體同事" ||
+        list.includes("@all")
+      ) {
+        return true;
+      }
+      return list.includes(owner);
+    }).length;
+
     return NextResponse.json({
-      pendingComms: commsRes.count ?? 0,
+      pendingComms: visiblePendingComms,
       pendingMemos: memosRes.error ? 0 : memosRes.count ?? 0,
       pendingAudits: auditsRes.error ? 0 : auditsRes.count ?? 0,
     });

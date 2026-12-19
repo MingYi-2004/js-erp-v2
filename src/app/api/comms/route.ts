@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
         msgRes.error?.message?.includes("due_date")
     );
 
-    const messages = (msgRes.data ?? []).map((m) => ({
+    const allMessages = (msgRes.data ?? []).map((m) => ({
       ...m,
       recipient_names: Array.isArray(m.recipient_names)
         ? m.recipient_names
@@ -55,6 +55,19 @@ export async function GET(req: NextRequest) {
       due_period: m.due_period ?? "不限",
       due_time: m.due_time ?? "",
     }));
+
+    // 僅顯示「發給自己」、「自己發出」以及「@all 全體公告」之通聯
+    const messages = allMessages.filter((m) => {
+      if (m.sender_name === owner) return true;
+      if (
+        m.recipient_name === "全體公告" ||
+        m.recipient_name === "全體同事" ||
+        m.recipient_names.includes("@all")
+      ) {
+        return true;
+      }
+      return m.recipient_names.includes(owner);
+    });
 
     const memos = memoRes.error ? [] : memoRes.data ?? [];
 
@@ -93,6 +106,7 @@ export async function POST(req: NextRequest) {
       // message fields
       sender_name?: string;
       recipient_names?: string[];
+      is_broadcast?: boolean;
       content?: string;
       ref_type?: "SCHEDULE" | "RESERVATION" | "PO" | "SKU" | null;
       ref_id?: string | null;
@@ -139,8 +153,15 @@ export async function POST(req: NextRequest) {
     }
 
     // message
-    const recipients = (body.recipient_names ?? []).map((s) => s.trim()).filter(Boolean);
-    const recipientName = recipients.length > 0 ? recipients.join("、") : "全體同事";
+    const isBroadcast = Boolean(body.is_broadcast);
+    const recipients = (body.recipient_names ?? [])
+      .map((s) => s.trim())
+      .filter((s) => s && s.toLowerCase() !== "@all");
+    if (!isBroadcast && recipients.length === 0) {
+      return NextResponse.json({ error: "尚未選擇通聯人" }, { status: 400 });
+    }
+    const recipientName = isBroadcast ? "全體公告" : recipients.join("、");
+    const storedRecipientNames = isBroadcast ? ["@all"] : recipients;
     const senderName = auth.session.display_name;
 
     const firstTry = await supabase
@@ -148,7 +169,7 @@ export async function POST(req: NextRequest) {
       .insert({
         sender_name: senderName,
         recipient_name: recipientName,
-        recipient_names: recipients,
+        recipient_names: storedRecipientNames,
         content,
         ref_type: body.ref_type || null,
         ref_id: body.ref_id || null,

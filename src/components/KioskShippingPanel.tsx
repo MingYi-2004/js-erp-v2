@@ -802,7 +802,7 @@ export function KioskShippingPanel({
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
             }`}
           >
-            客戶預扣 ({reservations.length})
+            臨單自取 ({reservations.length})
           </button>
           <button
             type="button"
@@ -855,12 +855,12 @@ export function KioskShippingPanel({
         ) : mode === "reservation" ? (
           filteredReservations.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
-              無待出貨預扣單
+              無待出貨臨單自取
             </div>
           ) : (
             <>
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full table-fixed text-left text-xs">
+                <table className="w-full min-w-[700px] table-fixed text-left text-xs">
                   <colgroup>
                     <col className="w-[104px]" />
                     <col className="w-[120px]" />

@@ -13,10 +13,12 @@ import {
   MessageSquare,
   StickyNote,
   AlertCircle,
+  Megaphone,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { CommsRecipientInput } from "@/components/CommsRecipientInput";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -71,8 +73,10 @@ export function CommsPanel({
   // 合併彈窗：通聯與備忘可於頂部隨時切換
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerMode, setComposerMode] = useState<CommsTab>("messages");
-  const [msgDeptFilter, setMsgDeptFilter] = useState<string>("ALL");
   const [msgRecipients, setMsgRecipients] = useState<string[]>([]);
+  const [msgIsBroadcast, setMsgIsBroadcast] = useState(false);
+  const [msgRecipientQuery, setMsgRecipientQuery] = useState("");
+  const [missingRecipientOpen, setMissingRecipientOpen] = useState(false);
   const [msgDueDate, setMsgDueDate] = useState("");
   const [msgDuePeriod, setMsgDuePeriod] = useState<string>("不限");
   const [msgDueTime, setMsgDueTime] = useState("");
@@ -164,21 +168,21 @@ export function CommsPanel({
   const openCountMsgs = useMemo(() => messages.filter((m) => !m.is_done).length, [messages]);
   const openCountMemos = useMemo(() => memos.filter((n) => !n.is_done).length, [memos]);
 
-  const visibleStaffForModal = useMemo(() => {
-    if (msgDeptFilter === "ALL") return staff;
-    return staff.filter((s) => s.department_id === msgDeptFilter);
-  }, [staff, msgDeptFilter]);
-
-  const toggleRecipient = (name: string) => {
-    setMsgRecipients((prev) =>
-      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
-    );
-  };
+  const staffOptions = useMemo(
+    () =>
+      staff.map((s) => ({
+        id: s.id,
+        name: s.display_name,
+        department: s.department_name || "",
+      })),
+    [staff]
+  );
 
   const openComposer = (initialMode: CommsTab) => {
     setComposerMode(initialMode);
-    setMsgDeptFilter("ALL");
     setMsgRecipients([]);
+    setMsgIsBroadcast(false);
+    setMsgRecipientQuery("");
     setMsgDueDate("");
     setMsgDuePeriod("不限");
     setMsgDueTime("");
@@ -206,6 +210,12 @@ export function CommsPanel({
   const handleSubmitComposer = async () => {
     setComposerError("");
     if (composerMode === "messages") {
+      const effectiveBroadcast =
+        msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all";
+      if (!effectiveBroadcast && msgRecipients.length === 0) {
+        setMissingRecipientOpen(true);
+        return;
+      }
       if (!msgContent.trim()) {
         setComposerError("請輸入事件內容");
         return;
@@ -218,7 +228,8 @@ export function CommsPanel({
           body: JSON.stringify({
             kind: "message",
             sender_name: operatorName,
-            recipient_names: msgRecipients,
+            is_broadcast: effectiveBroadcast,
+            recipient_names: effectiveBroadcast ? [] : msgRecipients,
             content: msgContent.trim(),
             due_date: msgDueDate || null,
             due_period: msgDuePeriod,
@@ -449,13 +460,24 @@ export function CommsPanel({
 
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold text-[var(--foreground)]">
-                            @{m.recipient_name}
+                            發件人：{m.sender_name || "系統"}
                           </span>
-                          <span className="text-[11px] text-[var(--muted-foreground)]">
-                            指派人：{m.sender_name}
-                          </span>
+                          <span className="text-[var(--muted-foreground)]">→</span>
+                          {m.recipient_name === "全體公告" ||
+                          m.recipient_name === "全體同事" ||
+                          (Array.isArray(m.recipient_names) &&
+                            m.recipient_names.includes("@all")) ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                              <Megaphone className="h-2.5 w-2.5" />
+                              全體公告
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-[var(--primary)]">
+                              @{m.recipient_name}
+                            </span>
+                          )}
                           {m.ref_label && (
                             <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-[10px]">
                               {m.ref_label}
@@ -593,6 +615,8 @@ export function CommsPanel({
         isDirty={Boolean(
           msgContent.trim() ||
             msgRecipients.length > 0 ||
+            msgIsBroadcast ||
+            msgRecipientQuery.trim() ||
             memoTitle.trim() ||
             memoContent.trim()
         )}
@@ -617,7 +641,11 @@ export function CommsPanel({
             >
               {composerSubmitting && <Loader2 className="h-3 w-3 animate-spin" />}
               {composerMode === "messages"
-                ? `送出 (${msgRecipients.length > 0 ? `${msgRecipients.length} 人` : "全體"})`
+                ? msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all"
+                  ? "送出 (全體公告)"
+                  : msgRecipients.length > 0
+                  ? `送出 (${msgRecipients.length} 人)`
+                  : "送出"
                 : "儲存備忘"}
             </button>
           </>
@@ -657,59 +685,15 @@ export function CommsPanel({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="font-semibold">指派同事（未選為全體）</div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setMsgDeptFilter("ALL")}
-                    className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                      msgDeptFilter === "ALL"
-                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
-                    }`}
-                  >
-                    全部單位
-                  </button>
-                  {departments.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => setMsgDeptFilter(d.id)}
-                      className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold ${
-                        msgDeptFilter === d.id
-                          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
-                      }`}
-                    >
-                      {d.name}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {visibleStaffForModal.map((s) => {
-                    const picked = msgRecipients.includes(s.display_name);
-                    return (
-                      <button
-                        key={s.id}
-                        type="button"
-                        onClick={() => toggleRecipient(s.display_name)}
-                        className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
-                          picked
-                            ? "border-[var(--primary)] bg-[var(--site-js1-bg)] font-bold text-[var(--site-js1-text)]"
-                            : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
-                        }`}
-                      >
-                        {s.display_name}{" "}
-                        <span className="text-[10px] text-[var(--muted-foreground)]">
-                          {s.department_name}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <CommsRecipientInput
+                staff={staffOptions}
+                recipients={msgRecipients}
+                isBroadcast={msgIsBroadcast}
+                query={msgRecipientQuery}
+                onChangeRecipients={setMsgRecipients}
+                onChangeBroadcast={setMsgIsBroadcast}
+                onChangeQuery={setMsgRecipientQuery}
+              />
 
               <div>
                 <label className="mb-1 block font-semibold">事件內容</label>
@@ -771,6 +755,16 @@ export function CommsPanel({
           )}
         </div>
       </SafeFormModal>
+
+      <NoticeDialog
+        open={missingRecipientOpen}
+        mode="alert"
+        title="貼心提醒"
+        message="尚未選擇通聯人"
+        confirmText="我知道了"
+        onConfirm={() => setMissingRecipientOpen(false)}
+        onCancel={() => setMissingRecipientOpen(false)}
+      />
 
       <NoticeDialog
         open={Boolean(deleteMemoTarget)}

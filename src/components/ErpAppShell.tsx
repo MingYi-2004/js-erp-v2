@@ -41,6 +41,7 @@ import {
   PackageCheck,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
+import { CommsRecipientInput } from "@/components/CommsRecipientInput";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -680,8 +681,9 @@ export function ErpAppShell() {
   const [commsDueDate, setCommsDueDate] = useState("");
   const [commsDuePeriod, setCommsDuePeriod] = useState<"不限" | "上午" | "下午" | "指定時間">("不限");
   const [commsDueTime, setCommsDueTime] = useState("14:00");
-  const [commsDeptFilter, setCommsDeptFilter] = useState<string>("全部單位");
   const [commsRecipients, setCommsRecipients] = useState<string[]>([]);
+  const [commsIsBroadcast, setCommsIsBroadcast] = useState(false);
+  const [commsRecipientQuery, setCommsRecipientQuery] = useState("");
   const [commsDraft, setCommsDraft] = useState("");
 
   // 修改生管排程彈窗狀態（完整對齊新增生管排程介面）
@@ -1609,16 +1611,11 @@ export function ErpAppShell() {
     setCommsDueDate("");
     setCommsDuePeriod("不限");
     setCommsDueTime("14:00");
-    setCommsDeptFilter("全部單位");
     setCommsRecipients([]);
+    setCommsIsBroadcast(false);
+    setCommsRecipientQuery("");
     setCommsDraft("");
     setCommsModalOpen(true);
-  };
-
-  const toggleRecipient = (name: string) => {
-    setCommsRecipients((prev) =>
-      prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]
-    );
   };
 
   const handleSupplierChange = async (nextSupplier: string) => {
@@ -1649,11 +1646,6 @@ export function ErpAppShell() {
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab) ?? NAV_ITEMS[0];
 
-  const dynamicDepartments =
-    liveDepartments.length > 0
-      ? ["全部單位", ...liveDepartments.map((d) => d.name)]
-      : [...DEPARTMENTS];
-
   const dynamicColleagues: ColleagueOption[] =
     liveStaff.length > 0
       ? liveStaff.map((s) => ({
@@ -1663,13 +1655,20 @@ export function ErpAppShell() {
         }))
       : DEMO_COLLEAGUES;
 
-  const filteredColleagues =
-    commsDeptFilter === "全部單位"
-      ? dynamicColleagues
-      : dynamicColleagues.filter((c) => c.department === commsDeptFilter);
-
   const handleSubmitQuickComms = async () => {
-    if (!commsDraft.trim() || commsRecipients.length === 0) return;
+    if (!commsDraft.trim()) return;
+    const effectiveBroadcast =
+      commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all";
+    if (!effectiveBroadcast && commsRecipients.length === 0) {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "尚未選擇通聯人",
+        confirmText: "我知道了",
+        onConfirm: closeNotice,
+      });
+      return;
+    }
     setCommsSending(true);
     try {
       const refSku = selectedItem?.sku || selectedInvItem?.sku || null;
@@ -1684,7 +1683,8 @@ export function ErpAppShell() {
         body: JSON.stringify({
           kind: "message",
           sender_name: currentUserName,
-          recipient_names: commsRecipients,
+          is_broadcast: effectiveBroadcast,
+          recipient_names: effectiveBroadcast ? [] : commsRecipients,
           content: commsDraft.trim(),
           due_date: commsDueDate || null,
           due_period: commsDuePeriod,
@@ -1698,6 +1698,8 @@ export function ErpAppShell() {
         setCommsModalOpen(false);
         setCommsDraft("");
         setCommsRecipients([]);
+        setCommsIsBroadcast(false);
+        setCommsRecipientQuery("");
         refreshSummaryCounts();
         setCommsRefreshSignal((n) => n + 1);
       }
@@ -4341,11 +4343,17 @@ export function ErpAppShell() {
             </button>
             <button
               type="button"
-              disabled={commsSending || !commsDraft.trim() || commsRecipients.length === 0}
+              disabled={commsSending || !commsDraft.trim()}
               onClick={() => void handleSubmitQuickComms()}
               className="rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
             >
-              {commsSending ? "送出中..." : `送出 (${commsRecipients.length} 人)`}
+              {commsSending
+                ? "送出中..."
+                : commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all"
+                ? "送出 (全體公告)"
+                : commsRecipients.length > 0
+                ? `送出 (${commsRecipients.length} 人)`
+                : "送出"}
             </button>
           </>
         }
@@ -4404,59 +4412,16 @@ export function ErpAppShell() {
             </div>
           </div>
 
-          <div className="space-y-2 border-t border-[var(--border)] pt-3">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[var(--foreground)]">
-                指派同事（可單選或複選）
-              </span>
-              {commsRecipients.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCommsRecipients([])}
-                  className="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  清除已選 ({commsRecipients.length})
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap gap-1">
-              {dynamicDepartments.map((dept) => (
-                <button
-                  key={dept}
-                  type="button"
-                  onClick={() => setCommsDeptFilter(dept)}
-                  className={`rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
-                    commsDeptFilter === dept
-                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                      : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
-                  }`}
-                >
-                  {dept}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {filteredColleagues.map((col) => {
-                const picked = commsRecipients.includes(col.name);
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    onClick={() => toggleRecipient(col.name)}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                      picked
-                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                        : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                    }`}
-                  >
-                    <span>{col.name}</span>
-                    <span className="text-[10px] opacity-70">{col.department}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="border-t border-[var(--border)] pt-3">
+            <CommsRecipientInput
+              staff={dynamicColleagues}
+              recipients={commsRecipients}
+              isBroadcast={commsIsBroadcast}
+              query={commsRecipientQuery}
+              onChangeRecipients={setCommsRecipients}
+              onChangeBroadcast={setCommsIsBroadcast}
+              onChangeQuery={setCommsRecipientQuery}
+            />
           </div>
 
           <div className="space-y-1.5 border-t border-[var(--border)] pt-3">
