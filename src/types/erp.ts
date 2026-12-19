@@ -550,9 +550,75 @@ export interface TeamMemoItem {
   updated_at: string;
 }
 
+export interface StocktakeSessionItem {
+  id: string;
+  title: string;
+  status: "open" | "confirmed" | "applied" | "archived";
+  scope_mode: "accessories_light" | "all";
+  created_by: string;
+  confirmed_by: string;
+  confirmed_at: string | null;
+  applied_by: string;
+  applied_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StocktakeGroupItem {
+  id: string;
+  session_id: string;
+  group_name: string;
+  default_site_code: SiteCode;
+  member_names: string[];
+  leader_names: string[];
+  is_confirmed: boolean;
+  confirmed_by: string;
+  confirmed_at: string | null;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface StocktakeEntryItem {
+  id: string;
+  session_id: string;
+  group_id: string | null;
+  group_name: string;
+  site_code: SiteCode;
+  sku: string;
+  spec_summary: string;
+  nature: string;
+  attribute: string;
+  unit: string;
+  is_unlisted: boolean;
+  qty: number;
+  original_qty: number;
+  note: string;
+  counted_by: string;
+  updated_by: string;
+  is_checked: boolean;
+  checked_by: string;
+  checked_at: string | null;
+  is_deleted: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StocktakeEntryLogItem {
+  id: string;
+  session_id: string;
+  entry_id: string;
+  action: "新增" | "修正數量" | "抽查確認" | "取消抽查" | "刪除";
+  actor_name: string;
+  prev_qty: number | null;
+  next_qty: number | null;
+  note: string;
+  created_at: string;
+}
+
 export type NavTabId =
   | "catalog"
   | "inventory"
+  | "stocktake"
   | "schedules"
   | "stock_plan"
   | "calendar"

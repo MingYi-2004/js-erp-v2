@@ -1,0 +1,232 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import type { InventoryBalanceRow, StocktakeGroupItem } from "@/types/erp";
+
+interface ImportRowInput {
+  sku: string;
+  site_quantities: Record<string, number | null>;
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  const userName = auth.session.display_name;
+  const isAdmin = Boolean(auth.session.is_admin);
+  const canApprove = Boolean(isAdmin || auth.session.can_approve_audit);
+
+  try {
+    const body = (await req.json()) as {
+      mode?: "preview" | "apply";
+      session_id?: string | null;
+      blank_policy?: "skip" | "zero";
+      force_override_unconfirmed?: boolean;
+      rows?: ImportRowInput[];
+    };
+
+    const mode = body.mode === "apply" ? "apply" : "preview";
+    const blankPolicy = body.blank_policy === "zero" ? "zero" : "skip";
+    const inputRows = Array.isArray(body.rows) ? body.rows : [];
+    const sessionId = (body.session_id || "").trim() || null;
+
+    if (inputRows.length === 0) {
+      return NextResponse.json({ error: "檔案中沒有可匯入的盤點列" }, { status: 400 });
+    }
+
+    const supabase = getSupabaseServerClient();
+
+    // 確認組長審核狀態（供 preview 顯示警告與 apply 防呆閘門）
+    let unconfirmedGroups: string[] = [];
+    let isAssignedLeader = false;
+    if (sessionId) {
+      const { data: gData } = await supabase
+        .from("stocktake_groups")
+        .select("*")
+        .eq("session_id", sessionId);
+      const groups = (gData ?? []) as StocktakeGroupItem[];
+      isAssignedLeader = groups.some((g) => g.leader_names?.includes(userName));
+      unconfirmedGroups = groups
+        .filter((g) => !g.is_confirmed)
+        .map((g) => g.group_name);
+    }
+
+    if (!canApprove && !isAssignedLeader) {
+      return NextResponse.json(
+        { error: "僅管理者、具盤點審核權限者或指派組長可匯入併入庫存" },
+        { status: 403 }
+      );
+    }
+
+    // 讀取全部有效產編與現有成品庫存
+    const [catalogRes, balRes] = await Promise.all([
+      fetchAllSupabaseRows<{ sku: string; spec_summary: string; unit: string }>((from, to) =>
+        supabase
+          .from("product_catalog")
+          .select("sku, spec_summary, unit")
+          .eq("is_disabled", false)
+          .order("sku", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllSupabaseRows<InventoryBalanceRow>((from, to) =>
+        supabase
+          .from("inventory_balances")
+          .select("*")
+          .eq("stock_condition", "成品")
+          .eq("color_code", "無")
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+    ]);
+
+    if (catalogRes.error) {
+      return NextResponse.json({ error: catalogRes.error.message }, { status: 500 });
+    }
+
+    const catalogMap = new Map(catalogRes.data.map((c) => [c.sku.trim(), c]));
+    const currentQtyMap = new Map<string, number>();
+    for (const b of balRes.data) {
+      const key = `${b.sku}::${b.site_code}`;
+      currentQtyMap.set(key, (currentQtyMap.get(key) ?? 0) + (b.on_hand_qty ?? 0));
+    }
+
+    const unknownSkus: string[] = [];
+    const changes: Array<{
+      sku: string;
+      spec_summary: string;
+      site_code: string;
+      current_qty: number;
+      target_qty: number;
+      delta_qty: number;
+    }> = [];
+    let matchedSkuCount = 0;
+    let unchangedCellCount = 0;
+    let skippedBlankCount = 0;
+
+    for (const r of inputRows) {
+      const sku = (r.sku || "").trim();
+      if (!sku) continue;
+      const cat = catalogMap.get(sku);
+      if (!cat) {
+        if (!unknownSkus.includes(sku)) unknownSkus.push(sku);
+        continue;
+      }
+      matchedSkuCount += 1;
+
+      for (const [siteCodeRaw, rawVal] of Object.entries(r.site_quantities ?? {})) {
+        const siteCode = siteCodeRaw.trim().toUpperCase();
+        if (!siteCode) continue;
+
+        let targetQty: number | null = null;
+        if (rawVal === null || rawVal === undefined || Number.isNaN(Number(rawVal))) {
+          if (blankPolicy === "zero") {
+            targetQty = 0;
+          } else {
+            skippedBlankCount += 1;
+            continue;
+          }
+        } else {
+          targetQty = Math.max(0, Math.round(Number(rawVal)));
+        }
+
+        const currentQty = currentQtyMap.get(`${sku}::${siteCode}`) ?? 0;
+        const delta = targetQty - currentQty;
+        if (delta === 0) {
+          unchangedCellCount += 1;
+          continue;
+        }
+        changes.push({
+          sku,
+          spec_summary: cat.spec_summary || sku,
+          site_code: siteCode,
+          current_qty: currentQty,
+          target_qty: targetQty,
+          delta_qty: delta,
+        });
+      }
+    }
+
+    if (mode === "preview") {
+      return NextResponse.json({
+        ok: true,
+        matchedSkuCount,
+        unknownSkus: unknownSkus.slice(0, 50),
+        unknownSkuCount: unknownSkus.length,
+        changeCount: changes.length,
+        unchangedCellCount,
+        skippedBlankCount,
+        unconfirmedGroups,
+        sampleChanges: changes.slice(0, 60),
+      });
+    }
+
+    // apply mode：檢查組長確認閘門
+    if (unconfirmedGroups.length > 0 && !(isAdmin && body.force_override_unconfirmed)) {
+      return NextResponse.json(
+        {
+          error: `尚有小組未由組長確認無誤：${unconfirmedGroups.join("、")}。請先完成確認後再併入正式庫存。`,
+          unconfirmedGroups,
+        },
+        { status: 400 }
+      );
+    }
+
+    let appliedCount = 0;
+    const errors: string[] = [];
+    const noteText = sessionId
+      ? `半年度盤點併入庫存（批次 ${sessionId.slice(0, 8)}）`
+      : "半年度盤點 Excel 併入庫存";
+
+    for (const ch of changes) {
+      const rpcRes = await supabase.rpc("exec_stock_movement", {
+        p_sku: ch.sku,
+        p_site_code: ch.site_code,
+        p_action: "盤點",
+        p_delta_qty: ch.delta_qty,
+        p_operator_name: userName,
+        p_stock_condition: "成品",
+        p_color_code: "無",
+        p_ref_type: "AUDIT",
+        p_ref_id: sessionId,
+        p_note: `${noteText}：${ch.current_qty} → ${ch.target_qty}`,
+        p_idempotency_key: null,
+      });
+
+      if (rpcRes.error) {
+        errors.push(`${ch.sku}(${ch.site_code}): ${rpcRes.error.message}`);
+      } else {
+        appliedCount += 1;
+      }
+    }
+
+    if (sessionId) {
+      await supabase
+        .from("stocktake_sessions")
+        .update({
+          status: "applied",
+          applied_by: userName,
+          applied_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", sessionId);
+    }
+
+    return NextResponse.json({
+      ok: true,
+      appliedCount,
+      unchangedCellCount,
+      skippedBlankCount,
+      errorCount: errors.length,
+      errors: errors.slice(0, 20),
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "匯入盤點資料失敗" },
+      { status: 500 }
+    );
+  }
+}

@@ -39,9 +39,11 @@ import {
   Layers,
   Navigation,
   PackageCheck,
+  ClipboardCheck,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
+import { StocktakePanel } from "@/components/StocktakePanel";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -150,6 +152,7 @@ interface LiveSkuStock {
 const NAV_ITEMS: NavItem[] = [
   { id: "catalog", label: "產編查詢", mobileLabel: "產編", icon: Search, showInMobileBar: true },
   { id: "inventory", label: "廠房庫存", mobileLabel: "庫存", icon: Package, showInMobileBar: true },
+  { id: "stocktake", label: "半年度盤點", mobileLabel: "盤點", icon: ClipboardCheck },
   { id: "calendar", label: "整合月曆", mobileLabel: "月曆", icon: Calendar, showInMobileBar: true },
   { id: "schedules", label: "生產排程", mobileLabel: "排程", icon: Factory, showInMobileBar: true },
   { id: "stock_plan", label: "備庫排程", mobileLabel: "備庫", icon: Layers },
@@ -382,6 +385,7 @@ export function ErpAppShell() {
   const [supplierSavedTip, setSupplierSavedTip] = useState("");
   const [catalogRefreshSignal, setCatalogRefreshSignal] = useState(0);
   const [inventoryRefreshSignal, setInventoryRefreshSignal] = useState(0);
+  const [stocktakeRefreshSignal, setStocktakeRefreshSignal] = useState(0);
   const [reservationRefreshSignal, setReservationRefreshSignal] = useState(0);
   const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
   const [stockPlanRefreshSignal, setStockPlanRefreshSignal] = useState(0);
@@ -396,6 +400,7 @@ export function ErpAppShell() {
     setOrgRefreshSignal((n) => n + 1);
     if (activeTab === "catalog") setCatalogRefreshSignal((n) => n + 1);
     else if (activeTab === "inventory") setInventoryRefreshSignal((n) => n + 1);
+    else if (activeTab === "stocktake") setStocktakeRefreshSignal((n) => n + 1);
     else if (activeTab === "calendar") setCalendarRefreshSignal((n) => n + 1);
     else if (activeTab === "schedules") setScheduleRefreshSignal((n) => n + 1);
     else if (activeTab === "stock_plan") setStockPlanRefreshSignal((n) => n + 1);
@@ -3628,6 +3633,20 @@ export function ErpAppShell() {
                   if (focusedSku) void loadSkuLiveDetails(focusedSku);
                 }}
                 refreshSignal={inventoryRefreshSignal}
+              />
+            ) : activeTab === "stocktake" ? (
+              <StocktakePanel
+                sites={activeSites}
+                staff={liveStaff}
+                operatorName={currentUserName}
+                isAdmin={isAdminAccount}
+                canApproveAudit={canApproveAudit}
+                isOnline={isOnline}
+                refreshSignal={stocktakeRefreshSignal}
+                onInventoryApplied={() => {
+                  setInventoryRefreshSignal((n) => n + 1);
+                  refreshSummaryCounts();
+                }}
               />
             ) : activeTab === "schedules" ? (
               <SchedulesPanel

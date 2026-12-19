@@ -1,0 +1,2234 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
+import {
+  Plus,
+  Search,
+  Loader2,
+  Users,
+  CheckCircle2,
+  Lock,
+  Unlock,
+  Download,
+  Upload,
+  ChevronDown,
+  ChevronRight,
+  Trash2,
+  History,
+  ShieldCheck,
+  AlertCircle,
+  ClipboardCheck,
+  Package,
+  Pencil,
+  X,
+} from "lucide-react";
+import { SafeFormModal } from "@/components/SafeFormModal";
+import { NoticeDialog } from "@/components/NoticeDialog";
+import { QuantityInput } from "@/components/QuantityInput";
+import {
+  DEFAULT_SITES,
+  getSiteBadgeClass,
+  getSiteLabel,
+  type CatalogItem,
+  type SiteCode,
+  type SiteItem,
+  type StaffMemberItem,
+  type StocktakeEntryItem,
+  type StocktakeEntryLogItem,
+  type StocktakeGroupItem,
+  type StocktakeSessionItem,
+} from "@/types/erp";
+
+interface StocktakePanelProps {
+  sites: SiteItem[];
+  staff: StaffMemberItem[];
+  operatorName: string;
+  isAdmin: boolean;
+  canApproveAudit: boolean;
+  isOnline: boolean;
+  refreshSignal: number;
+  onInventoryApplied: () => void;
+}
+
+type ViewTab = "groups" | "entries" | "summary";
+
+function formatShortTime(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${m}/${day} ${hh}:${mm}`;
+}
+
+function getDefaultSessionTitle(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  return `${y}-${m} 半年度盤點`;
+}
+
+export function StocktakePanel({
+  sites,
+  staff,
+  operatorName,
+  isAdmin,
+  canApproveAudit,
+  isOnline,
+  refreshSignal,
+  onInventoryApplied,
+}: StocktakePanelProps) {
+  const activeSites = useMemo(
+    () => (sites.length > 0 ? sites : DEFAULT_SITES),
+    [sites]
+  );
+
+  const [sessions, setSessions] = useState<StocktakeSessionItem[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>("");
+  const [groups, setGroups] = useState<StocktakeGroupItem[]>([]);
+  const [entries, setEntries] = useState<StocktakeEntryItem[]>([]);
+  const [myGroupIds, setMyGroupIds] = useState<string[]>([]);
+  const [myLeaderGroupIds, setMyLeaderGroupIds] = useState<string[]>([]);
+  const [canSeeAll, setCanSeeAll] = useState<boolean>(isAdmin);
+  const [migrationRequired, setMigrationRequired] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
+
+  const [viewTab, setViewTab] = useState<ViewTab>("groups");
+  const [q, setQ] = useState("");
+  const [groupFilterId, setGroupFilterId] = useState<string>("ALL");
+  const [checkedFilter, setCheckedFilter] = useState<"ALL" | "CHECKED" | "UNCHECKED">("ALL");
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  // 建立新盤點批次彈窗
+  const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [newSessionTitle, setNewSessionTitle] = useState(getDefaultSessionTitle);
+  const [newSessionScope, setNewSessionScope] = useState<"accessories_light" | "all">(
+    "accessories_light"
+  );
+  const [creatingSession, setCreatingSession] = useState(false);
+
+  // 分組設定彈窗（管理者）
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [grpName, setGrpName] = useState("");
+  const [grpSite, setGrpSite] = useState<SiteCode>("JS1");
+  const [grpMembers, setGrpMembers] = useState<string[]>([]);
+  const [grpLeaders, setGrpLeaders] = useState<string[]>([]);
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<StocktakeGroupItem | null>(null);
+
+  // 新增盤點紀錄彈窗（手機／電腦共用）
+  const [addOpen, setAddOpen] = useState(false);
+  const [addSite, setAddSite] = useState<SiteCode>("JS1");
+  const [addGroupId, setAddGroupId] = useState<string>("");
+  const [addUnlisted, setAddUnlisted] = useState(false);
+  const [addCatFilter, setAddCatFilter] = useState<"配件" | "燈槽" | "線架" | "線槽" | "全部">("配件");
+  const [addSkuQuery, setAddSkuQuery] = useState("");
+  const [addSkuResults, setAddSkuResults] = useState<CatalogItem[]>([]);
+  const [addSkuSearching, setAddSkuSearching] = useState(false);
+  const [addSku, setAddSku] = useState("");
+  const [addSpec, setAddSpec] = useState("");
+  const [addNature, setAddNature] = useState("");
+  const [addAttr, setAddAttr] = useState("");
+  const [addUnit, setAddUnit] = useState("只");
+  const [addQty, setAddQty] = useState(1);
+  const [addNote, setAddNote] = useState("");
+  const [addSaving, setAddSaving] = useState(false);
+  const [addError, setAddError] = useState("");
+  const skuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 單筆盤點詳情＆修正浮窗（附完整歷史紀錄）
+  const [detailEntry, setDetailEntry] = useState<StocktakeEntryItem | null>(null);
+  const [detailQty, setDetailQty] = useState(0);
+  const [detailSite, setDetailSite] = useState<SiteCode>("JS1");
+  const [detailNote, setDetailNote] = useState("");
+  const [detailSaving, setDetailSaving] = useState(false);
+  const [detailLogs, setDetailLogs] = useState<StocktakeEntryLogItem[]>([]);
+  const [detailLogsLoading, setDetailLogsLoading] = useState(false);
+  const [deleteEntryConfirm, setDeleteEntryConfirm] = useState<StocktakeEntryItem | null>(null);
+
+  // 匯入 Excel 併入庫存彈窗
+  const [importOpen, setImportOpen] = useState(false);
+  const [importBlankPolicy, setImportBlankPolicy] = useState<"skip" | "zero">("skip");
+  const [importRows, setImportRows] = useState<
+    Array<{ sku: string; site_quantities: Record<string, number | null> }>
+  >([]);
+  const [importSourceName, setImportSourceName] = useState("");
+  const [importPreviewLoading, setImportPreviewLoading] = useState(false);
+  const [importApplying, setImportApplying] = useState(false);
+  const [importPreview, setImportPreview] = useState<{
+    matchedSkuCount: number;
+    unknownSkus: string[];
+    unknownSkuCount: number;
+    changeCount: number;
+    unchangedCellCount: number;
+    skippedBlankCount: number;
+    unconfirmedGroups: string[];
+    sampleChanges: Array<{
+      sku: string;
+      spec_summary: string;
+      site_code: string;
+      current_qty: number;
+      target_qty: number;
+      delta_qty: number;
+    }>;
+  } | null>(null);
+  const [importError, setImportError] = useState("");
+  const [forceOverrideUnconfirmed, setForceOverrideUnconfirmed] = useState(false);
+
+  const selectedSessionIdRef = useRef(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
+
+  const loadData = useCallback(async (overrideSessionId?: string) => {
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
+    try {
+      const targetSid = overrideSessionId ?? selectedSessionIdRef.current;
+      const url = targetSid
+        ? `/api/stocktake?sessionId=${encodeURIComponent(targetSid)}`
+        : "/api/stocktake";
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        sessions?: StocktakeSessionItem[];
+        activeSessionId?: string | null;
+        groups?: StocktakeGroupItem[];
+        entries?: StocktakeEntryItem[];
+        myGroupIds?: string[];
+        myLeaderGroupIds?: string[];
+        canSeeAll?: boolean;
+        migrationRequired?: boolean;
+      };
+      setMigrationRequired(Boolean(json.migrationRequired));
+      setSessions(json.sessions ?? []);
+      if (json.activeSessionId && json.activeSessionId !== selectedSessionIdRef.current) {
+        setSelectedSessionId(json.activeSessionId);
+      }
+      setGroups(json.groups ?? []);
+      setEntries(json.entries ?? []);
+      setMyGroupIds(json.myGroupIds ?? []);
+      setMyLeaderGroupIds(json.myLeaderGroupIds ?? []);
+      setCanSeeAll(Boolean(json.canSeeAll));
+      hasLoadedRef.current = true;
+    } finally {
+      if (isInitial) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData, refreshSignal]);
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === selectedSessionId) ?? sessions[0] ?? null,
+    [sessions, selectedSessionId]
+  );
+
+  const myPrimaryGroup = useMemo(() => {
+    return (
+      groups.find((g) => myGroupIds.includes(g.id)) ??
+      groups.find((g) => myLeaderGroupIds.includes(g.id)) ??
+      null
+    );
+  }, [groups, myGroupIds, myLeaderGroupIds]);
+
+  const canManageImportExport = isAdmin || canApproveAudit || myLeaderGroupIds.length > 0;
+
+  const openEntryDetail = async (entry: StocktakeEntryItem) => {
+    setDetailEntry(entry);
+    setDetailQty(entry.qty);
+    setDetailSite(entry.site_code);
+    setDetailNote(entry.note || "");
+    setDetailLogs([]);
+    setDetailLogsLoading(true);
+    try {
+      const res = await fetch(`/api/stocktake?entryId=${encodeURIComponent(entry.id)}`, {
+        cache: "no-store",
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { logs?: StocktakeEntryLogItem[] };
+        setDetailLogs(json.logs ?? []);
+      }
+    } finally {
+      setDetailLogsLoading(false);
+    }
+  };
+
+  const openAddModal = () => {
+    if (!activeSession) {
+      setBanner({ kind: "err", text: "請先建立盤點批次" });
+      return;
+    }
+    const defGroup = myPrimaryGroup ?? groups[0] ?? null;
+    setAddGroupId(defGroup?.id ?? "");
+    setAddSite(defGroup?.default_site_code || activeSites[0]?.code || "JS1");
+    setAddUnlisted(false);
+    setAddCatFilter(activeSession.scope_mode === "all" ? "全部" : "配件");
+    setAddSkuQuery("");
+    setAddSkuResults([]);
+    setAddSku("");
+    setAddSpec("");
+    setAddNature("");
+    setAddAttr("");
+    setAddUnit("只");
+    setAddQty(1);
+    setAddNote("");
+    setAddError("");
+    setAddOpen(true);
+  };
+
+  const searchCatalog = (
+    text: string,
+    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "全部"
+  ) => {
+    const cat = overrideCat ?? addCatFilter;
+    setAddSkuQuery(text);
+    if (overrideCat) setAddCatFilter(overrideCat);
+    if (skuTimerRef.current) clearTimeout(skuTimerRef.current);
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setAddSkuResults([]);
+      setAddSkuSearching(false);
+      return;
+    }
+    skuTimerRef.current = setTimeout(async () => {
+      setAddSkuSearching(true);
+      try {
+        const params = new URLSearchParams({
+          q: trimmed,
+          pageSize: "25",
+          stockableOnly: "true",
+          smartPrefix: "true",
+        });
+        if (cat === "配件") params.set("attribute", "配件");
+        else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {
+          params.set("nature", cat);
+        }
+        const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
+        if (res.ok) {
+          const json = (await res.json()) as { items?: CatalogItem[] };
+          setAddSkuResults(json.items ?? []);
+        }
+      } finally {
+        setAddSkuSearching(false);
+      }
+    }, 180);
+  };
+
+  const handleSaveEntry = async (continueNext: boolean) => {
+    if (!activeSession) return;
+    setAddError("");
+    if (!addUnlisted && !addSku) {
+      setAddError("請先搜尋並點選產品編號");
+      return;
+    }
+    if (addUnlisted && !addSpec.trim()) {
+      setAddError("請輸入臨時新品品名／規格");
+      return;
+    }
+    setAddSaving(true);
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add_entry",
+          session_id: activeSession.id,
+          group_id: addGroupId || undefined,
+          site_code: addSite,
+          is_unlisted: addUnlisted,
+          sku: addUnlisted ? "" : addSku,
+          spec_summary: addSpec.trim(),
+          nature: addNature,
+          attribute: addAttr,
+          unit: addUnit || "只",
+          qty: addQty,
+          note: addNote.trim(),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setAddError(json.error || "新增盤點紀錄失敗");
+        return;
+      }
+      setBanner({
+        kind: "ok",
+        text: `已新增盤點：${addSpec.trim() || addSku} × ${addQty} ${addUnit}`,
+      });
+      void loadData();
+      if (continueNext) {
+        setAddSku("");
+        setAddSpec("");
+        setAddNature("");
+        setAddAttr("");
+        setAddSkuQuery("");
+        setAddSkuResults([]);
+        setAddQty(1);
+        setAddNote("");
+      } else {
+        setAddOpen(false);
+      }
+    } catch {
+      setAddError("連線失敗");
+    } finally {
+      setAddSaving(false);
+    }
+  };
+
+  const handleUpdateDetailEntry = async () => {
+    if (!detailEntry) return;
+    setDetailSaving(true);
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_entry",
+          entry_id: detailEntry.id,
+          qty: detailQty,
+          site_code: detailSite,
+          note: detailNote,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        entry?: StocktakeEntryItem;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.entry) {
+        setBanner({ kind: "err", text: json.error || "修正失敗" });
+        return;
+      }
+      setBanner({ kind: "ok", text: `已更新盤點數量為 ${json.entry.qty} ${json.entry.unit}` });
+      await loadData();
+      await openEntryDetail(json.entry);
+    } finally {
+      setDetailSaving(false);
+    }
+  };
+
+  const handleToggleCheck = async (entry: StocktakeEntryItem) => {
+    const res = await fetch("/api/stocktake", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "toggle_check", entry_id: entry.id }),
+    });
+    const json = (await res.json()) as {
+      ok?: boolean;
+      entry?: StocktakeEntryItem;
+      error?: string;
+    };
+    if (!res.ok || !json.ok || !json.entry) {
+      setBanner({ kind: "err", text: json.error || "更新抽查狀態失敗" });
+      return;
+    }
+    await loadData();
+    if (detailEntry?.id === entry.id) {
+      await openEntryDetail(json.entry);
+    }
+  };
+
+  const handleDeleteEntry = async () => {
+    if (!deleteEntryConfirm) return;
+    const target = deleteEntryConfirm;
+    setDeleteEntryConfirm(null);
+    const res = await fetch("/api/stocktake", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_entry", entry_id: target.id }),
+    });
+    const json = (await res.json()) as { ok?: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      setBanner({ kind: "err", text: json.error || "刪除失敗" });
+      return;
+    }
+    setDetailEntry(null);
+    setBanner({ kind: "ok", text: `已移除「${target.spec_summary}」盤點紀錄` });
+    void loadData();
+  };
+
+  const handleConfirmGroup = async (group: StocktakeGroupItem, confirm: boolean) => {
+    const res = await fetch("/api/stocktake", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: confirm ? "confirm_group" : "unconfirm_group",
+        group_id: group.id,
+      }),
+    });
+    const json = (await res.json()) as { ok?: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      setBanner({ kind: "err", text: json.error || "操作失敗" });
+      return;
+    }
+    setBanner({
+      kind: "ok",
+      text: confirm
+        ? `「${group.group_name}」已由組長確認無誤並鎖定`
+        : `「${group.group_name}」已解鎖，可重新修正`,
+    });
+    void loadData();
+  };
+
+  const handleCreateSession = async () => {
+    if (!newSessionTitle.trim()) return;
+    setCreatingSession(true);
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_session",
+          title: newSessionTitle.trim(),
+          scope_mode: newSessionScope,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        session?: StocktakeSessionItem;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.session) {
+        setBanner({ kind: "err", text: json.error || "建立失敗" });
+        return;
+      }
+      setNewSessionOpen(false);
+      setSelectedSessionId(json.session.id);
+      setBanner({ kind: "ok", text: `已建立盤點批次「${json.session.title}」` });
+      void loadData(json.session.id);
+    } finally {
+      setCreatingSession(false);
+    }
+  };
+
+  const openGroupEditor = (g?: StocktakeGroupItem) => {
+    if (g) {
+      setEditingGroupId(g.id);
+      setGrpName(g.group_name);
+      setGrpSite(g.default_site_code || "JS1");
+      setGrpMembers(g.member_names ?? []);
+      setGrpLeaders(g.leader_names ?? []);
+    } else {
+      setEditingGroupId(null);
+      setGrpName(`第${["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"][groups.length] || groups.length + 1}組`);
+      setGrpSite(activeSites[0]?.code || "JS1");
+      setGrpMembers([]);
+      setGrpLeaders([operatorName]);
+    }
+    setGroupModalOpen(true);
+  };
+
+  const handleSaveGroup = async () => {
+    if (!activeSession || !grpName.trim()) return;
+    setSavingGroup(true);
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_group",
+          session_id: activeSession.id,
+          group_id: editingGroupId || undefined,
+          group_name: grpName.trim(),
+          default_site_code: grpSite,
+          member_names: grpMembers,
+          leader_names: grpLeaders,
+          sort_order: editingGroupId ? undefined : groups.length * 10,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setBanner({ kind: "err", text: json.error || "儲存小組失敗" });
+        return;
+      }
+      setEditingGroupId(null);
+      setGrpName("");
+      setGrpMembers([]);
+      setBanner({ kind: "ok", text: `已儲存小組「${grpName.trim()}」` });
+      void loadData();
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleDeleteGroup = async () => {
+    if (!deleteGroupTarget) return;
+    const target = deleteGroupTarget;
+    setDeleteGroupTarget(null);
+    const res = await fetch("/api/stocktake", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete_group", group_id: target.id }),
+    });
+    if (res.ok) {
+      setBanner({ kind: "ok", text: `已刪除小組「${target.group_name}」` });
+      void loadData();
+    }
+  };
+
+  const filteredEntries = useMemo(() => {
+    const kw = q.trim().toLowerCase();
+    return entries.filter((e) => {
+      if (groupFilterId !== "ALL" && (e.group_id || "UNGROUPED") !== groupFilterId) return false;
+      if (checkedFilter === "CHECKED" && !e.is_checked) return false;
+      if (checkedFilter === "UNCHECKED" && e.is_checked) return false;
+      if (!kw) return true;
+      const hay = `${e.sku} ${e.spec_summary} ${e.group_name} ${e.counted_by} ${e.site_code} ${e.note}`.toLowerCase();
+      return kw.split(/\s+/).every((t) => hay.includes(t));
+    });
+  }, [entries, q, groupFilterId, checkedFilter]);
+
+  const summaryRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        sku: string;
+        spec_summary: string;
+        unit: string;
+        is_unlisted: boolean;
+        siteQtys: Record<string, number>;
+        totalQty: number;
+        entryCount: number;
+      }
+    >();
+    for (const e of filteredEntries) {
+      const key = e.is_unlisted ? `UNLISTED::${e.spec_summary}` : e.sku;
+      const existing = map.get(key);
+      if (existing) {
+        existing.siteQtys[e.site_code] = (existing.siteQtys[e.site_code] ?? 0) + e.qty;
+        existing.totalQty += e.qty;
+        existing.entryCount += 1;
+      } else {
+        map.set(key, {
+          key,
+          sku: e.sku,
+          spec_summary: e.spec_summary,
+          unit: e.unit || "只",
+          is_unlisted: e.is_unlisted,
+          siteQtys: { [e.site_code]: e.qty },
+          totalQty: e.qty,
+          entryCount: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.sku.localeCompare(b.sku));
+  }, [filteredEntries]);
+
+  const runImportPreview = async (
+    rowsToTest: Array<{ sku: string; site_quantities: Record<string, number | null> }>,
+    blankPolicy: "skip" | "zero"
+  ) => {
+    setImportPreviewLoading(true);
+    setImportError("");
+    setImportPreview(null);
+    try {
+      const res = await fetch("/api/stocktake/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "preview",
+          session_id: activeSession?.id || null,
+          blank_policy: blankPolicy,
+          rows: rowsToTest,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        matchedSkuCount?: number;
+        unknownSkus?: string[];
+        unknownSkuCount?: number;
+        changeCount?: number;
+        unchangedCellCount?: number;
+        skippedBlankCount?: number;
+        unconfirmedGroups?: string[];
+        sampleChanges?: Array<{
+          sku: string;
+          spec_summary: string;
+          site_code: string;
+          current_qty: number;
+          target_qty: number;
+          delta_qty: number;
+        }>;
+      };
+      if (!res.ok || !json.ok) {
+        setImportError(json.error || "預覽解析失敗");
+        return;
+      }
+      setImportPreview({
+        matchedSkuCount: json.matchedSkuCount ?? 0,
+        unknownSkus: json.unknownSkus ?? [],
+        unknownSkuCount: json.unknownSkuCount ?? 0,
+        changeCount: json.changeCount ?? 0,
+        unchangedCellCount: json.unchangedCellCount ?? 0,
+        skippedBlankCount: json.skippedBlankCount ?? 0,
+        unconfirmedGroups: json.unconfirmedGroups ?? [],
+        sampleChanges: json.sampleChanges ?? [],
+      });
+    } catch {
+      setImportError("連線失敗");
+    } finally {
+      setImportPreviewLoading(false);
+    }
+  };
+
+  const handleUploadExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportError("");
+    setImportSourceName(file.name);
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" });
+      const sheetName =
+        wb.SheetNames.find((n) => n.includes("數量統整")) ?? wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
+      if (rawRows.length === 0) {
+        setImportError("Excel 檔案內無資料列");
+        return;
+      }
+
+      // 辨識各廠區欄位（支援 JS1(JS1)、JS1、倉庫(W3)、倉庫、W3）
+      const headerKeys = Object.keys(rawRows[0] ?? {});
+      const siteColPairs: Array<{ col: string; siteCode: string }> = [];
+      for (const col of headerKeys) {
+        const parenMatch = /\(([A-Za-z0-9_]+)\)$/.exec(col.trim());
+        if (parenMatch) {
+          const code = parenMatch[1].toUpperCase();
+          if (activeSites.some((s) => s.code.toUpperCase() === code)) {
+            siteColPairs.push({ col, siteCode: code });
+            continue;
+          }
+        }
+        const matchedSite = activeSites.find(
+          (s) =>
+            s.code.toUpperCase() === col.trim().toUpperCase() ||
+            s.name === col.trim()
+        );
+        if (matchedSite) {
+          siteColPairs.push({ col, siteCode: matchedSite.code });
+        }
+      }
+
+      if (siteColPairs.length === 0) {
+        setImportError(
+          `找不到廠區數量欄（請確認表頭含 ${activeSites.map((s) => `${s.name}(${s.code})`).join(" / ")}）`
+        );
+        return;
+      }
+
+      const parsed: Array<{ sku: string; site_quantities: Record<string, number | null> }> = [];
+      for (const r of rawRows) {
+        const sku = String(r["產品編號"] ?? r["SKU"] ?? r["sku"] ?? "").trim();
+        if (!sku || sku === "(臨時新品)") continue;
+        const sq: Record<string, number | null> = {};
+        for (const { col, siteCode } of siteColPairs) {
+          const rawVal = r[col];
+          if (rawVal === "" || rawVal === null || rawVal === undefined) {
+            sq[siteCode] = null;
+          } else {
+            const num = Number(String(rawVal).replace(/,/g, "").trim());
+            sq[siteCode] = Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
+          }
+        }
+        parsed.push({ sku, site_quantities: sq });
+      }
+
+      setImportRows(parsed);
+      await runImportPreview(parsed, importBlankPolicy);
+    } catch {
+      setImportError("讀取 Excel 失敗，請確認檔案為 .xlsx 格式");
+    }
+  };
+
+  const handleUseCurrentSessionForImport = async () => {
+    const rows = summaryRows
+      .filter((r) => !r.is_unlisted && r.sku)
+      .map((r) => {
+        const sq: Record<string, number | null> = {};
+        for (const s of activeSites) {
+          sq[s.code] = s.code in r.siteQtys ? r.siteQtys[s.code] : null;
+        }
+        return { sku: r.sku, site_quantities: sq };
+      });
+    if (rows.length === 0) {
+      setImportError("目前盤點批次尚無已綁定產編的盤點紀錄");
+      return;
+    }
+    setImportSourceName(`本批次盤點統整（${rows.length} 品項）`);
+    setImportRows(rows);
+    await runImportPreview(rows, importBlankPolicy);
+  };
+
+  const handleApplyImport = async () => {
+    if (importRows.length === 0) return;
+    setImportApplying(true);
+    setImportError("");
+    try {
+      const res = await fetch("/api/stocktake/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "apply",
+          session_id: activeSession?.id || null,
+          blank_policy: importBlankPolicy,
+          force_override_unconfirmed: forceOverrideUnconfirmed,
+          rows: importRows,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        appliedCount?: number;
+        skippedBlankCount?: number;
+        errorCount?: number;
+      };
+      if (!res.ok || !json.ok) {
+        setImportError(json.error || "併入庫存失敗");
+        return;
+      }
+      setImportOpen(false);
+      setBanner({
+        kind: "ok",
+        text: `已成功併入正式庫存（更新 ${json.appliedCount ?? 0} 筆廠區庫存，略過空白 ${json.skippedBlankCount ?? 0} 格）`,
+      });
+      onInventoryApplied();
+      void loadData();
+    } catch {
+      setImportError("連線失敗");
+    } finally {
+      setImportApplying(false);
+    }
+  };
+
+  const detailGroup = useMemo(
+    () => (detailEntry?.group_id ? groups.find((g) => g.id === detailEntry.group_id) ?? null : null),
+    [detailEntry, groups]
+  );
+  const canEditDetail = Boolean(
+    detailEntry &&
+      (isAdmin ||
+        (!detailGroup?.is_confirmed &&
+          (myLeaderGroupIds.includes(detailEntry.group_id || "") ||
+            myGroupIds.includes(detailEntry.group_id || "") ||
+            detailEntry.counted_by === operatorName)))
+  );
+  const canCheckDetail = Boolean(
+    detailEntry && (isAdmin || myLeaderGroupIds.includes(detailEntry.group_id || ""))
+  );
+
+  // 未分組紀錄（供小組概況最下方顯示）
+  const ungroupedEntries = useMemo(
+    () => filteredEntries.filter((e) => !e.group_id || !groups.some((g) => g.id === e.group_id)),
+    [filteredEntries, groups]
+  );
+
+  return (
+    <div className="space-y-2.5 md:space-y-3">
+      {/* 頂部工具列：手機兩排置頂、電腦單排對齊 */}
+      <div className="sticky top-0 z-20 -mx-3 md:mx-0 bg-[var(--background)]/95 backdrop-blur px-3 pt-2.5 pb-1 md:p-0 md:static md:bg-transparent">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2">
+          {/* 第 1 排：批次選擇 + 分組設定 + 新增盤點 */}
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              <select
+                value={selectedSessionId}
+                onChange={(e) => {
+                  setSelectedSessionId(e.target.value);
+                  void loadData(e.target.value);
+                }}
+                className="h-8 min-w-0 max-w-[200px] sm:max-w-[260px] flex-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-bold text-[var(--foreground)]"
+              >
+                {sessions.length === 0 ? (
+                  <option value="">尚無盤點批次</option>
+                ) : (
+                  sessions.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title}
+                      {s.status === "applied" ? "（已併入）" : ""}
+                    </option>
+                  ))
+                )}
+              </select>
+              {isAdmin && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewSessionTitle(getDefaultSessionTitle());
+                      setNewSessionScope("accessories_light");
+                      setNewSessionOpen(true);
+                    }}
+                    className="h-8 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold hover:bg-[var(--secondary)]"
+                  >
+                    + 新批次
+                  </button>
+                  {activeSession && (
+                    <button
+                      type="button"
+                      onClick={() => openGroupEditor()}
+                      className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold hover:bg-[var(--secondary)]"
+                    >
+                      <Users className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      <span className="hidden sm:inline">分組設定</span>
+                      <span className="sm:hidden">分組</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={!isOnline || !activeSession}
+              onClick={openAddModal}
+              className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增盤點
+            </button>
+          </div>
+
+          {/* 第 2 排：視角切換 + 搜尋欄 + 匯出／匯入 */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="inline-flex h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+              {(
+                [
+                  { id: "groups", label: "小組概況" },
+                  { id: "entries", label: "盤點總表" },
+                  { id: "summary", label: "數量統整" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setViewTab(t.id)}
+                  className={`whitespace-nowrap rounded-md px-2.5 text-xs font-bold transition-colors ${
+                    viewTab === t.id
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative flex-1 min-w-[140px]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="搜尋產編、品名、盤點人或備註"
+                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+
+            {canManageImportExport && activeSession && (
+              <div className="flex items-center gap-1.5">
+                <a
+                  href={`/api/stocktake/export?sessionId=${encodeURIComponent(activeSession.id)}`}
+                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
+                >
+                  <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
+                  匯出 Excel
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImportRows([]);
+                    setImportSourceName("");
+                    setImportPreview(null);
+                    setImportError("");
+                    setImportBlankPolicy("skip");
+                    setForceOverrideUnconfirmed(false);
+                    setImportOpen(true);
+                  }}
+                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:opacity-90"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  匯入併入庫存
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 尚未執行 014 SQL 提示 */}
+      {migrationRequired && (
+        <div className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-xs text-amber-900 space-y-1">
+          <div className="font-bold flex items-center gap-1.5">
+            <AlertCircle className="h-4 w-4" />
+            尚未建立盤點資料表
+          </div>
+          <div>
+            請至 Supabase SQL Editor 執行 <code>supabase/migrations/014_stocktake_sessions.sql</code> 後重新整理。
+          </div>
+        </div>
+      )}
+
+      {/* 操作回饋條 */}
+      {banner && (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold ${
+            banner.kind === "ok"
+              ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+              : "border-[var(--error)] bg-red-50 text-[var(--error)]"
+          }`}
+        >
+          <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} aria-label="關閉">
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 主內容區 */}
+      {loading ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 flex items-center justify-center text-xs text-[var(--muted-foreground)]">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          載入盤點資料中...
+        </div>
+      ) : !activeSession ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-center space-y-2 text-xs text-[var(--muted-foreground)]">
+          <ClipboardCheck className="mx-auto h-8 w-8 opacity-40" />
+          <div>目前尚未建立半年度盤點批次</div>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setNewSessionOpen(true)}
+              className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-bold text-[var(--primary-foreground)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              立即建立盤點批次
+            </button>
+          )}
+        </div>
+      ) : viewTab === "groups" ? (
+        <div className="space-y-2.5">
+          {groups.length === 0 && ungroupedEntries.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-12 text-center text-xs text-[var(--muted-foreground)] space-y-2">
+              <div>尚未設定盤點小組或尚無盤點紀錄</div>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openGroupEditor()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  <Users className="h-3.5 w-3.5 text-[var(--primary)]" />
+                  新增第一個盤點小組
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {groups.map((grp) => {
+                const grpEntries = filteredEntries.filter((e) => e.group_id === grp.id);
+                const checkedCount = grpEntries.filter((e) => e.is_checked).length;
+                const collapsed = Boolean(collapsedGroups[grp.id]);
+                const canConfirmThisGroup = isAdmin || myLeaderGroupIds.includes(grp.id);
+                return (
+                  <div
+                    key={grp.id}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+                  >
+                    {/* 小組標頭（點擊可縮放） */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--secondary)]/65 px-3.5 py-2.5 border-b border-[var(--border)]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
+                        }
+                        className="flex items-center gap-2 text-left min-w-0 flex-1"
+                      >
+                        {collapsed ? (
+                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--foreground)]">
+                            <span>{grp.group_name}</span>
+                            {grp.member_names.length > 0 && (
+                              <span className="font-semibold text-[var(--primary)]">
+                                ({grp.member_names.join(" & ")})
+                              </span>
+                            )}
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                                grp.default_site_code,
+                                activeSites
+                              )}`}
+                            >
+                              {getSiteLabel(grp.default_site_code, activeSites)}
+                            </span>
+                            {grp.is_confirmed && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--site-jsh-bg)] border border-[var(--site-jsh-border)] px-2 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                                <Lock className="h-2.5 w-2.5" />
+                                組長已確認 ({grp.confirmed_by})
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                            已盤 {grpEntries.length} 筆 · 已抽查 {checkedCount} 筆
+                            {grp.leader_names.length > 0 && (
+                              <span> · 確認組長：{grp.leader_names.join("、")}</span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => openGroupEditor(grp)}
+                            className="h-7 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-semibold hover:bg-[var(--secondary)]"
+                          >
+                            編輯分組
+                          </button>
+                        )}
+                        {canConfirmThisGroup && (
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmGroup(grp, !grp.is_confirmed)}
+                            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2.5 text-[11px] font-bold ${
+                              grp.is_confirmed
+                                ? "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                                : "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                            }`}
+                          >
+                            {grp.is_confirmed ? (
+                              <>
+                                <Unlock className="h-3 w-3" />
+                                解鎖
+                              </>
+                            ) : (
+                              <>
+                                <ShieldCheck className="h-3 w-3" />
+                                組長確認無誤
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 該組盤點明細 */}
+                    {!collapsed && (
+                      <div className="divide-y divide-[var(--border)]">
+                        {grpEntries.length === 0 ? (
+                          <div className="py-6 text-center text-xs text-[var(--muted-foreground)]">
+                            此小組尚無盤點紀錄
+                          </div>
+                        ) : (
+                          grpEntries.map((e) => (
+                            <button
+                              key={e.id}
+                              type="button"
+                              onClick={() => void openEntryDetail(e)}
+                              className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--secondary)]/50 transition-colors flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                                      e.site_code,
+                                      activeSites
+                                    )}`}
+                                  >
+                                    {getSiteLabel(e.site_code, activeSites)}
+                                  </span>
+                                  <span className="font-bold text-[var(--foreground)] break-words">
+                                    {e.spec_summary}
+                                  </span>
+                                  {e.is_unlisted && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                      臨時新品
+                                    </span>
+                                  )}
+                                  {e.is_checked && (
+                                    <span className="inline-flex items-center gap-0.5 rounded bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                                      <CheckCircle2 className="h-2.5 w-2.5" />
+                                      已抽查
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
+                                  {e.sku && <span className="font-mono text-[10px]">{e.sku}</span>}
+                                  <span>{e.counted_by}</span>
+                                  <span className="font-mono text-[10px]">
+                                    {formatShortTime(e.created_at)}
+                                  </span>
+                                  {e.note && <span className="truncate">· {e.note}</span>}
+                                </div>
+                              </div>
+
+                              <div className="shrink-0 text-right">
+                                <div className="font-mono text-sm font-bold text-[var(--foreground)]">
+                                  {e.qty}{" "}
+                                  <span className="text-[10px] font-normal text-[var(--muted-foreground)]">
+                                    {e.unit}
+                                  </span>
+                                </div>
+                                {e.qty !== e.original_qty && (
+                                  <div className="font-mono text-[10px] text-amber-700">
+                                    原 {e.original_qty}
+                                  </div>
+                                )}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* 未分組紀錄 */}
+              {ungroupedEntries.length > 0 && (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+                  <div className="bg-[var(--secondary)]/65 px-3.5 py-2 text-xs font-bold text-[var(--muted-foreground)] border-b border-[var(--border)]">
+                    未分組盤點紀錄 ({ungroupedEntries.length} 筆)
+                  </div>
+                  <div className="divide-y divide-[var(--border)]">
+                    {ungroupedEntries.map((e) => (
+                      <button
+                        key={e.id}
+                        type="button"
+                        onClick={() => void openEntryDetail(e)}
+                        className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--secondary)]/50 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                                e.site_code,
+                                activeSites
+                              )}`}
+                            >
+                              {getSiteLabel(e.site_code, activeSites)}
+                            </span>
+                            <span className="font-bold text-[var(--foreground)]">
+                              {e.spec_summary}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                            {e.sku && <span className="font-mono text-[10px] mr-2">{e.sku}</span>}
+                            {e.counted_by} · {formatShortTime(e.created_at)}
+                          </div>
+                        </div>
+                        <div className="font-mono text-sm font-bold shrink-0">
+                          {e.qty} {e.unit}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      ) : viewTab === "entries" ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+          {canSeeAll && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--secondary)]/50 px-3 py-2 text-xs">
+              <select
+                value={groupFilterId}
+                onChange={(e) => setGroupFilterId(e.target.value)}
+                className="h-7 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+              >
+                <option value="ALL">全部小組</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.group_name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={checkedFilter}
+                onChange={(e) =>
+                  setCheckedFilter(e.target.value as "ALL" | "CHECKED" | "UNCHECKED")
+                }
+                className="h-7 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+              >
+                <option value="ALL">全部抽查狀態</option>
+                <option value="UNCHECKED">尚未抽查</option>
+                <option value="CHECKED">已抽查確認</option>
+              </select>
+            </div>
+          )}
+          {filteredEntries.length === 0 ? (
+            <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+              尚無符合條件的盤點紀錄
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border)]">
+              {filteredEntries.map((e) => (
+                <button
+                  key={e.id}
+                  type="button"
+                  onClick={() => void openEntryDetail(e)}
+                  className="w-full px-3.5 py-2.5 text-left hover:bg-[var(--secondary)]/50 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                          e.site_code,
+                          activeSites
+                        )}`}
+                      >
+                        {getSiteLabel(e.site_code, activeSites)}
+                      </span>
+                      <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold">
+                        {e.group_name || "未分組"}
+                      </span>
+                      <span className="font-bold text-[var(--foreground)]">{e.spec_summary}</span>
+                      {e.is_checked && (
+                        <span className="inline-flex items-center gap-0.5 rounded bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                          <CheckCircle2 className="h-2.5 w-2.5" />
+                          已抽查
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
+                      {e.sku && <span className="font-mono text-[10px]">{e.sku}</span>}
+                      <span>{e.counted_by}</span>
+                      <span className="font-mono text-[10px]">{formatShortTime(e.created_at)}</span>
+                      {e.note && <span className="truncate">· {e.note}</span>}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right font-mono">
+                    <div className="text-sm font-bold text-[var(--foreground)]">
+                      {e.qty} <span className="text-[10px] font-normal">{e.unit}</span>
+                    </div>
+                    {e.qty !== e.original_qty && (
+                      <div className="text-[10px] text-amber-700">原 {e.original_qty}</div>
+                    )}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        /* 數量統整（自動依 廠區 + 產編 加總） */
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+          {summaryRows.length === 0 ? (
+            <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+              尚無盤點統整資料
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[540px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                    <th className="px-3 py-2 font-semibold">產品規格／編號</th>
+                    {activeSites.map((s) => (
+                      <th key={s.code} className="w-20 px-2 py-2 text-right font-semibold">
+                        {s.name}
+                      </th>
+                    ))}
+                    <th className="w-20 px-3 py-2 text-right font-semibold">合計</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {summaryRows.map((r) => (
+                    <tr key={r.key} className="hover:bg-[var(--secondary)]/40">
+                      <td className="px-3 py-2">
+                        <div className="font-semibold text-[var(--foreground)]">
+                          {r.spec_summary}
+                          {r.is_unlisted && (
+                            <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              臨時新品
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {r.sku || "尚未建檔"} · 共 {r.entryCount} 筆累加
+                        </div>
+                      </td>
+                      {activeSites.map((s) => (
+                        <td key={s.code} className="px-2 py-2 text-right font-mono">
+                          {s.code in r.siteQtys ? (
+                            <span className="font-bold text-[var(--foreground)]">
+                              {r.siteQtys[s.code]}
+                            </span>
+                          ) : (
+                            <span className="text-[var(--muted-foreground)]">-</span>
+                          )}
+                        </td>
+                      ))}
+                      <td className="px-3 py-2 text-right font-mono font-bold text-[var(--primary)]">
+                        {r.totalQty} {r.unit}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* === 1. 新增盤點彈窗 === */}
+      <SafeFormModal
+        open={addOpen}
+        title="新增盤點紀錄"
+        subtitle={activeSession?.title}
+        maxWidthClass="max-w-lg"
+        isDirty={Boolean(addSku || addSpec.trim() || addNote.trim())}
+        onClose={() => setAddOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setAddOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              關閉
+            </button>
+            <button
+              type="button"
+              disabled={addSaving}
+              onClick={() => void handleSaveEntry(true)}
+              className="rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3 py-1.5 text-xs font-bold text-[var(--site-js1-text)] disabled:opacity-40"
+            >
+              儲存並續盤
+            </button>
+            <button
+              type="button"
+              disabled={addSaving}
+              onClick={() => void handleSaveEntry(false)}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {addSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+              儲存
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3.5 text-xs">
+          {/* 盤點廠區 & 小組 */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold">盤點廠區</label>
+              <select
+                value={addSite}
+                onChange={(e) => setAddSite(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-bold"
+              >
+                {activeSites.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">所屬小組</label>
+              {groups.length > 0 ? (
+                <select
+                  value={addGroupId}
+                  onChange={(e) => {
+                    const gid = e.target.value;
+                    setAddGroupId(gid);
+                    const g = groups.find((x) => x.id === gid);
+                    if (g?.default_site_code) setAddSite(g.default_site_code);
+                  }}
+                  disabled={!isAdmin && myGroupIds.length === 1}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold disabled:opacity-80"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.group_name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="h-9 flex items-center rounded-lg border border-[var(--border)] bg-[var(--secondary)]/50 px-2.5 text-[var(--muted-foreground)]">
+                  未分組（{operatorName}）
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 切換：已建檔產編 vs 臨時新品 */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold">選擇盤點品項</span>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px] text-[var(--muted-foreground)]">
+              <input
+                type="checkbox"
+                checked={addUnlisted}
+                onChange={(e) => {
+                  setAddUnlisted(e.target.checked);
+                  setAddSku("");
+                  setAddSpec("");
+                  setAddSkuQuery("");
+                  setAddSkuResults([]);
+                }}
+                className="rounded border-[var(--border)]"
+              />
+              現場未建檔臨時新品
+            </label>
+          </div>
+
+          {addUnlisted ? (
+            <div className="space-y-2">
+              <input
+                type="text"
+                value={addSpec}
+                onChange={(e) => setAddSpec(e.target.value)}
+                placeholder="請輸入臨時新品完整品名／規格"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+              />
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {/* 類別快選（預設配件＋燈槽優先） */}
+              <div className="flex flex-wrap gap-1">
+                {(["配件", "燈槽", "線架", "線槽", "全部"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => searchCatalog(addSkuQuery, cat)}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      addCatFilter === cat
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {addSku ? (
+                <div className="flex items-start justify-between gap-2 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)]/50 p-2.5">
+                  <div className="min-w-0">
+                    <div className="font-bold text-[var(--foreground)]">{addSpec}</div>
+                    <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                      {addSku} · 單位：{addUnit}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddSku("");
+                      setAddSpec("");
+                      setAddSkuQuery("");
+                    }}
+                    className="shrink-0 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px]"
+                  >
+                    重選
+                  </button>
+                </div>
+              ) : (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+                  <input
+                    type="text"
+                    value={addSkuQuery}
+                    onChange={(e) => searchCatalog(e.target.value)}
+                    placeholder="輸入產編或關鍵字（如 吊束、連接片、100）"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-8 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+                  />
+                  {addSkuSearching && (
+                    <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-[var(--muted-foreground)]" />
+                  )}
+                  {addSkuResults.length > 0 && (
+                    <div className="mt-1 max-h-48 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-lg scrollbar-thin">
+                      {addSkuResults.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setAddSku(c.sku);
+                            setAddSpec(c.spec_summary || c.sku);
+                            setAddNature(c.nature || "");
+                            setAddAttr(c.attribute || "");
+                            setAddUnit(c.unit || "只");
+                            setAddSkuResults([]);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-[var(--secondary)]"
+                        >
+                          <div className="font-semibold text-[var(--foreground)]">
+                            {c.spec_summary}
+                          </div>
+                          <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {c.sku} · {c.nature} {c.attribute}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 盤點數量 */}
+          <div>
+            <label className="mb-1 block font-semibold">盤點數量</label>
+            <QuantityInput
+              size="md"
+              min={0}
+              value={addQty}
+              rightLabel={addUnit || "只"}
+              onChange={setAddQty}
+            />
+          </div>
+
+          {/* 備註 */}
+          <div>
+            <label className="mb-1 block font-semibold">備註（選填，如架位／箱數）</label>
+            <input
+              type="text"
+              value={addNote}
+              onChange={(e) => setAddNote(e.target.value)}
+              placeholder="例如：A區第3層、共5箱"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+            />
+          </div>
+
+          {addError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {addError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      {/* === 2. 單筆盤點詳情＆修正浮窗（含修正歷史紀錄） === */}
+      <SafeFormModal
+        open={Boolean(detailEntry)}
+        title="盤點明細與修正"
+        subtitle={
+          detailEntry
+            ? `${detailEntry.group_name || "未分組"} · ${detailEntry.counted_by} · ${formatShortTime(
+                detailEntry.created_at
+              )}`
+            : undefined
+        }
+        maxWidthClass="max-w-lg"
+        closeOnBackdropClick={true}
+        onClose={() => setDetailEntry(null)}
+        footer={
+          detailEntry && (
+            <div className="flex w-full items-center justify-between gap-2">
+              <div>
+                {canEditDetail && (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteEntryConfirm(detailEntry)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    刪除
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                {canCheckDetail && (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleCheck(detailEntry)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                      detailEntry.is_checked
+                        ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                        : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {detailEntry.is_checked ? "已抽查" : "標記抽查"}
+                  </button>
+                )}
+                {canEditDetail && (
+                  <button
+                    type="button"
+                    disabled={detailSaving}
+                    onClick={() => void handleUpdateDetailEntry()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+                  >
+                    {detailSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                    儲存修正
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        }
+      >
+        {detailEntry && (
+          <div className="space-y-3.5 text-xs">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1">
+              <div className="font-bold text-sm text-[var(--foreground)]">
+                {detailEntry.spec_summary}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--muted-foreground)]">
+                <span>{detailEntry.is_unlisted ? "臨時新品（未建檔）" : detailEntry.sku}</span>
+                <span>初盤：{detailEntry.original_qty} {detailEntry.unit}</span>
+              </div>
+            </div>
+
+            {detailGroup?.is_confirmed && !isAdmin && (
+              <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800">
+                此小組已由組長（{detailGroup.confirmed_by}）確認鎖定，如需修正請聯繫組長解鎖。
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block font-semibold">修正數量</label>
+                <div className={!canEditDetail ? "pointer-events-none opacity-60" : ""}>
+                  <QuantityInput
+                    size="md"
+                    min={0}
+                    value={detailQty}
+                    rightLabel={detailEntry.unit}
+                    onChange={setDetailQty}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold">盤點廠區</label>
+                <select
+                  value={detailSite}
+                  disabled={!canEditDetail}
+                  onChange={(e) => setDetailSite(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-bold disabled:opacity-60"
+                >
+                  {activeSites.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block font-semibold">備註</label>
+              <input
+                type="text"
+                disabled={!canEditDetail}
+                value={detailNote}
+                onChange={(e) => setDetailNote(e.target.value)}
+                placeholder="輸入備註"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs disabled:opacity-60"
+              />
+            </div>
+
+            {/* 修正歷史紀錄 */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
+              <div className="flex items-center gap-1.5 font-bold text-[var(--foreground)]">
+                <History className="h-3.5 w-3.5 text-[var(--primary)]" />
+                盤點與修正歷史紀錄
+              </div>
+              {detailLogsLoading ? (
+                <div className="text-[11px] text-[var(--muted-foreground)]">讀取紀錄中...</div>
+              ) : detailLogs.length === 0 ? (
+                <div className="text-[11px] text-[var(--muted-foreground)]">尚無異動紀錄</div>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto scrollbar-thin">
+                  {detailLogs.map((lg) => (
+                    <div
+                      key={lg.id}
+                      className="flex items-start justify-between gap-2 border-t border-[var(--border)]/70 pt-1.5 first:border-0 first:pt-0 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-bold text-[var(--foreground)]">{lg.action}</span>
+                        {lg.action === "修正數量" &&
+                          lg.prev_qty !== null &&
+                          lg.next_qty !== null && (
+                            <span className="ml-1.5 font-mono font-bold text-[var(--primary)]">
+                              {lg.prev_qty} → {lg.next_qty}
+                            </span>
+                          )}
+                        {lg.action === "新增" && lg.next_qty !== null && (
+                          <span className="ml-1.5 font-mono font-bold text-[var(--success)]">
+                            {lg.next_qty}
+                          </span>
+                        )}
+                        {lg.note && (
+                          <div className="text-[10px] text-[var(--muted-foreground)]">
+                            {lg.note}
+                          </div>
+                        )}
+                      </div>
+                      <div className="shrink-0 text-right text-[10px] text-[var(--muted-foreground)]">
+                        <div>{lg.actor_name}</div>
+                        <div className="font-mono">{formatShortTime(lg.created_at)}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </SafeFormModal>
+
+      {/* === 3. 建立新盤點批次彈窗 === */}
+      <SafeFormModal
+        open={newSessionOpen}
+        title="建立新盤點批次"
+        maxWidthClass="max-w-md"
+        onClose={() => setNewSessionOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setNewSessionOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={creatingSession || !newSessionTitle.trim()}
+              onClick={() => void handleCreateSession()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {creatingSession && <Loader2 className="h-3 w-3 animate-spin" />}
+              建立批次
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold">批次名稱</label>
+            <input
+              type="text"
+              value={newSessionTitle}
+              onChange={(e) => setNewSessionTitle(e.target.value)}
+              placeholder="例如：2026-12 半年度盤點"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">預設盤點篩選範圍</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setNewSessionScope("accessories_light")}
+                className={`rounded-lg border py-2 text-xs font-bold ${
+                  newSessionScope === "accessories_light"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "border-[var(--border)] bg-[var(--background)]"
+                }`}
+              >
+                配件 ＋ 燈槽（推薦）
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewSessionScope("all")}
+                className={`rounded-lg border py-2 text-xs font-bold ${
+                  newSessionScope === "all"
+                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "border-[var(--border)] bg-[var(--background)]"
+                }`}
+              >
+                全部品項
+              </button>
+            </div>
+          </div>
+        </div>
+      </SafeFormModal>
+
+      {/* === 4. 分組設定彈窗（兩人一組 ＋ 指派確認組長） === */}
+      <SafeFormModal
+        open={groupModalOpen}
+        title={editingGroupId ? "編輯盤點小組" : "新增盤點小組"}
+        subtitle={activeSession?.title}
+        maxWidthClass="max-w-xl"
+        onClose={() => setGroupModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setGroupModalOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              關閉
+            </button>
+            <button
+              type="button"
+              disabled={savingGroup || !grpName.trim()}
+              onClick={() => void handleSaveGroup()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {savingGroup && <Loader2 className="h-3 w-3 animate-spin" />}
+              儲存小組
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          {/* 現有小組清單快覽 */}
+          {groups.length > 0 && (
+            <div className="space-y-1.5 border-b border-[var(--border)] pb-3">
+              <div className="font-semibold text-[var(--muted-foreground)]">已建立小組</div>
+              <div className="space-y-1">
+                {groups.map((g) => (
+                  <div
+                    key={g.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-bold">{g.group_name}</span>
+                      <span className="ml-1.5 text-[var(--primary)]">
+                        ({g.member_names.join(" & ") || "未指定組員"})
+                      </span>
+                      <span className="ml-1.5 text-[10px] text-[var(--muted-foreground)]">
+                        {getSiteLabel(g.default_site_code, activeSites)} · 組長：
+                        {g.leader_names.join("、") || "-"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openGroupEditor(g)}
+                        className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                        aria-label="編輯"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteGroupTarget(g)}
+                        className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                        aria-label="刪除"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold">小組名稱</label>
+              <input
+                type="text"
+                value={grpName}
+                onChange={(e) => setGrpName(e.target.value)}
+                placeholder="例如：第一組"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">預設盤點廠區</label>
+              <select
+                value={grpSite}
+                onChange={(e) => setGrpSite(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-bold"
+              >
+                {activeSites.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block font-semibold">
+              分配盤點組員（點選切換，建議兩人一組）
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {staff.map((s) => {
+                const picked = grpMembers.includes(s.display_name);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() =>
+                      setGrpMembers((prev) =>
+                        prev.includes(s.display_name)
+                          ? prev.filter((x) => x !== s.display_name)
+                          : [...prev, s.display_name]
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                      picked
+                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] font-bold text-[var(--site-js1-text)]"
+                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    {s.display_name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block font-semibold">
+              指派抽查與確認組長（確認無誤後方可併入庫存）
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {staff.map((s) => {
+                const picked = grpLeaders.includes(s.display_name);
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() =>
+                      setGrpLeaders((prev) =>
+                        prev.includes(s.display_name)
+                          ? prev.filter((x) => x !== s.display_name)
+                          : [...prev, s.display_name]
+                      )
+                    }
+                    className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                      picked
+                        ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] font-bold text-[var(--site-jsh-text)]"
+                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    {s.display_name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </SafeFormModal>
+
+      {/* === 5. 匯入 Excel ／ 併入正式庫存彈窗 === */}
+      <SafeFormModal
+        open={importOpen}
+        title="匯入盤點並併入正式庫存"
+        subtitle={activeSession?.title}
+        maxWidthClass="max-w-2xl"
+        onClose={() => setImportOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setImportOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={
+                importApplying ||
+                !importPreview ||
+                importPreview.changeCount === 0 ||
+                (importPreview.unconfirmedGroups.length > 0 &&
+                  !(isAdmin && forceOverrideUnconfirmed))
+              }
+              onClick={() => void handleApplyImport()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {importApplying && <Loader2 className="h-3 w-3 animate-spin" />}
+              確認併入正式庫存 ({importPreview?.changeCount ?? 0} 筆異動)
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3.5 text-xs">
+          {/* 兩種來源：上傳 Excel 或直接帶入本批次盤點統整 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="cursor-pointer rounded-xl border border-dashed border-[var(--primary)] bg-[var(--site-js1-bg)]/40 p-3 text-center hover:bg-[var(--site-js1-bg)]/70 transition-colors">
+              <Upload className="mx-auto h-5 w-5 text-[var(--primary)]" />
+              <div className="mt-1 font-bold text-[var(--foreground)]">上傳修正後的盤點 Excel</div>
+              <div className="text-[10px] text-[var(--muted-foreground)]">
+                支援本系統匯出的 .xlsx 備份檔
+              </div>
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={(e) => void handleUploadExcel(e)}
+                className="hidden"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={() => void handleUseCurrentSessionForImport()}
+              className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-center hover:bg-[var(--secondary)] transition-colors"
+            >
+              <Package className="mx-auto h-5 w-5 text-[var(--primary)]" />
+              <div className="mt-1 font-bold text-[var(--foreground)]">直接預覽本批次盤點結果</div>
+              <div className="text-[10px] text-[var(--muted-foreground)]">
+                免上傳，直接由線上盤點統整併入
+              </div>
+            </button>
+          </div>
+
+          {/* 空白格處理規則（預設安全模式：略過不動） */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2">
+            <span className="font-semibold">Excel 空白格（未盤點品項）處理方式：</span>
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="radio"
+                  name="blankPolicy"
+                  checked={importBlankPolicy === "skip"}
+                  onChange={() => {
+                    setImportBlankPolicy("skip");
+                    if (importRows.length > 0) void runImportPreview(importRows, "skip");
+                  }}
+                />
+                <span className="font-bold text-[var(--primary)]">略過不動（推薦）</span>
+              </label>
+              <label className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="radio"
+                  name="blankPolicy"
+                  checked={importBlankPolicy === "zero"}
+                  onChange={() => {
+                    setImportBlankPolicy("zero");
+                    if (importRows.length > 0) void runImportPreview(importRows, "zero");
+                  }}
+                />
+                <span>視為 0（歸零）</span>
+              </label>
+            </div>
+          </div>
+
+          {importPreviewLoading && (
+            <div className="py-6 flex items-center justify-center text-[var(--muted-foreground)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              比對現有庫存與防呆檢核中...
+            </div>
+          )}
+
+          {importError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-[var(--error)]">
+              {importError}
+            </div>
+          )}
+
+          {importPreview && (
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--secondary)]/60 px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold">來源：{importSourceName}</span>
+                <span className="font-mono text-[11px]">
+                  對應 {importPreview.matchedSkuCount} 品項 · 需更新{" "}
+                  <strong className="text-[var(--primary)]">{importPreview.changeCount}</strong> 筆
+                  · 未變動 {importPreview.unchangedCellCount} · 略過空白{" "}
+                  {importPreview.skippedBlankCount}
+                </span>
+              </div>
+
+              {importPreview.unconfirmedGroups.length > 0 && (
+                <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-amber-900 space-y-1.5">
+                  <div className="font-bold">
+                    尚有小組未由組長確認無誤：{importPreview.unconfirmedGroups.join("、")}
+                  </div>
+                  {isAdmin && (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={forceOverrideUnconfirmed}
+                        onChange={(e) => setForceOverrideUnconfirmed(e.target.checked)}
+                      />
+                      管理者覆核確認：直接略過未確認限制並併入庫存
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {importPreview.unknownSkuCount > 0 && (
+                <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  有 {importPreview.unknownSkuCount} 筆產編不存在於產編主檔（已自動略過）：
+                  <span className="font-mono ml-1">
+                    {importPreview.unknownSkus.slice(0, 10).join("、")}
+                  </span>
+                </div>
+              )}
+
+              {importPreview.sampleChanges.length > 0 && (
+                <div className="max-h-56 overflow-y-auto rounded-lg border border-[var(--border)] scrollbar-thin">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="sticky top-0 bg-[var(--secondary)] text-[var(--muted-foreground)]">
+                      <tr>
+                        <th className="px-2.5 py-1.5">產編／規格</th>
+                        <th className="px-2 py-1.5">廠區</th>
+                        <th className="px-2 py-1.5 text-right">原庫存</th>
+                        <th className="px-2 py-1.5 text-right">盤點後</th>
+                        <th className="px-2.5 py-1.5 text-right">差異</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {importPreview.sampleChanges.map((ch) => (
+                        <tr key={`${ch.sku}-${ch.site_code}`}>
+                          <td className="px-2.5 py-1.5">
+                            <div className="font-mono font-bold">{ch.sku}</div>
+                            <div className="truncate max-w-[240px] text-[10px] text-[var(--muted-foreground)]">
+                              {ch.spec_summary}
+                            </div>
+                          </td>
+                          <td className="px-2 py-1.5 font-semibold">
+                            {getSiteLabel(ch.site_code, activeSites)}
+                          </td>
+                          <td className="px-2 py-1.5 text-right font-mono">{ch.current_qty}</td>
+                          <td className="px-2 py-1.5 text-right font-mono font-bold">
+                            {ch.target_qty}
+                          </td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right font-mono font-bold ${
+                              ch.delta_qty > 0 ? "text-[var(--success)]" : "text-[var(--error)]"
+                            }`}
+                          >
+                            {ch.delta_qty > 0 ? `+${ch.delta_qty}` : ch.delta_qty}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      <NoticeDialog
+        open={Boolean(deleteEntryConfirm)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定要刪除「${deleteEntryConfirm?.spec_summary}（${deleteEntryConfirm?.qty} ${deleteEntryConfirm?.unit}）」這筆盤點紀錄嗎？系統仍會保留刪除異動紀錄。`}
+        confirmText="確認刪除"
+        cancelText="取消"
+        danger
+        onConfirm={() => void handleDeleteEntry()}
+        onCancel={() => setDeleteEntryConfirm(null)}
+      />
+
+      <NoticeDialog
+        open={Boolean(deleteGroupTarget)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定要刪除小組「${deleteGroupTarget?.group_name}」嗎？（既有的盤點紀錄會保留為未分組，不會遺失）`}
+        confirmText="確認刪除"
+        cancelText="取消"
+        danger
+        onConfirm={() => void handleDeleteGroup()}
+        onCancel={() => setDeleteGroupTarget(null)}
+      />
+    </div>
+  );
+}

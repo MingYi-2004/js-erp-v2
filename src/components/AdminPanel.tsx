@@ -66,6 +66,7 @@ interface PagePermConfig {
 const PAGE_PERM_MATRIX: PagePermConfig[] = [
   { id: "catalog", label: "產編查詢", viewLabel: "僅查詢", opKey: "can_manage_catalog", opLabel: "維護協力廠" },
   { id: "inventory", label: "廠房庫存", viewLabel: "僅檢視", opKey: "can_stock_tx", opLabel: "可入出庫" },
+  { id: "stocktake", label: "半年度盤點", viewLabel: "可盤點" },
   { id: "calendar", label: "整合月曆", viewLabel: "可檢視" },
   { id: "schedules", label: "生產排程", viewLabel: "僅檢視", opKey: "can_schedule", opLabel: "可排程" },
   { id: "stock_plan", label: "備庫排程", viewLabel: "僅檢視", opKey: "can_stock_plan", opLabel: "可排備庫" },
