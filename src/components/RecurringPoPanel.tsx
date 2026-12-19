@@ -125,7 +125,7 @@ export function RecurringPoPanel({
       setSkuSearching(true);
       try {
         const res = await fetch(
-          `/api/catalog?q=${encodeURIComponent(trimmed)}&pageSize=20&stockableOnly=true&smartPrefix=true`,
+          `/api/catalog?q=${encodeURIComponent(trimmed)}&attribute=${encodeURIComponent("配件")}&pageSize=20&stockableOnly=true&smartPrefix=true`,
           { cache: "no-store" }
         );
         const json = (await res.json()) as { items?: CatalogItem[] };

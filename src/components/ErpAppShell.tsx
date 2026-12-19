@@ -34,7 +34,6 @@ import {
   RefreshCw,
   Home,
   AlertTriangle,
-  Download,
   Maximize2,
   Minimize2,
 } from "lucide-react";
@@ -250,11 +249,6 @@ export function ErpAppShell() {
   rightPanelWidthRef.current = rightPanelWidth;
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const deferredInstallPromptRef = useRef<{
-    prompt: () => Promise<void>;
-    userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-  } | null>(null);
-  const [canPromptInstall, setCanPromptInstall] = useState(false);
   const [isOnline, setIsOnline] = useState(true);
   const [todayText, setTodayText] = useState("");
   const [pendingComms, setPendingComms] = useState(0);
@@ -725,7 +719,7 @@ export function ErpAppShell() {
     };
     window.addEventListener("resize", onWindowResize);
 
-    // 註冊 PWA Service Worker 與偵測滿屏／安裝狀態
+    // 註冊 PWA Service Worker 與偵測滿屏狀態（保留 Chrome 原生「安裝應用程式／加到主畫面」支援）
     const standaloneNow =
       window.matchMedia?.("(display-mode: standalone)")?.matches ||
       Boolean((window.navigator as { standalone?: boolean }).standalone);
@@ -733,23 +727,12 @@ export function ErpAppShell() {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
-    const onBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault();
-      deferredInstallPromptRef.current = e as unknown as {
-        prompt: () => Promise<void>;
-        userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
-      };
-      setCanPromptInstall(true);
-    };
     const onAppInstalled = () => {
-      deferredInstallPromptRef.current = null;
-      setCanPromptInstall(false);
       setIsStandalonePwa(true);
     };
     const onFullscreenChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
-    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
     window.addEventListener("appinstalled", onAppInstalled);
     document.addEventListener("fullscreenchange", onFullscreenChange);
 
@@ -761,7 +744,6 @@ export function ErpAppShell() {
 
     return () => {
       window.removeEventListener("resize", onWindowResize);
-      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
       window.removeEventListener("appinstalled", onAppInstalled);
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       window.removeEventListener("online", onOnline);
@@ -994,41 +976,15 @@ export function ErpAppShell() {
     }
   };
 
-  const handleInstallPwa = async () => {
-    const promptEvt = deferredInstallPromptRef.current;
-    if (promptEvt) {
-      await promptEvt.prompt();
-      const choice = await promptEvt.userChoice;
-      if (choice.outcome === "accepted") {
-        deferredInstallPromptRef.current = null;
-        setCanPromptInstall(false);
-        setIsStandalonePwa(true);
-      }
-      return;
-    }
-    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-    setNoticeState({
-      open: true,
-      mode: "alert",
-      message: isIos
-        ? "iPhone 滿屏使用方式：請點下方 Safari「分享」圖示 → 選擇「加入主畫面」，日後從桌面點「靖聖 ERP」圖示開啟即可 100% 滿屏（無上下網址列）。"
-        : "Android Chrome 滿屏使用方式：請點右上角「⋮」選單 → 選擇「安裝應用程式」或「加到主畫面」，日後從手機桌面點「靖聖 ERP」圖示開啟即可 100% 滿屏（隱藏上下 Chrome 工具列）。",
-      confirmText: "知道了",
-      onConfirm: closeNotice,
-    });
-  };
-
   const handleToggleFullscreen = async () => {
     try {
       if (document.fullscreenElement) {
         await document.exitFullscreen();
       } else if (document.documentElement.requestFullscreen) {
         await document.documentElement.requestFullscreen();
-      } else {
-        void handleInstallPwa();
       }
     } catch {
-      void handleInstallPwa();
+      // ignore
     }
   };
 
@@ -2026,6 +1982,9 @@ export function ErpAppShell() {
     const skuDefaultSupplier = catalogObj?.default_supplier ?? invObj?.default_supplier ?? null;
     const skuNature = catalogObj?.nature ?? invObj?.nature ?? "";
     const skuAttribute = catalogObj?.attribute ?? invObj?.attribute ?? "";
+    const isAccessory = skuAttribute === "配件" || skuNature === "配件";
+    const showSupplierReorder = canOrderSupplier && isAccessory;
+    const showScheduleReorder = canSchedule && !isAccessory;
     const isLowStock = Boolean(
       liveStock && liveStock.safety_stock > 0 && liveStock.available_qty < liveStock.safety_stock
     );
@@ -2306,8 +2265,8 @@ export function ErpAppShell() {
             </button>
           )}
 
-          {/* 低庫存提醒 + 一鍵快速帶入補貨（協力廠下訂 / 加入生產排程） */}
-          {(canOrderSupplier || canSchedule) && (
+          {/* 低庫存提醒 + 依品項屬性一鍵補貨（配件 → 協力廠下訂；主體／彎頭 → 加入生產排程） */}
+          {(showSupplierReorder || showScheduleReorder) && (
             <div
               className={`border-t border-[var(--border)] pt-2.5 space-y-1.5 ${
                 isLowStock ? "rounded-lg border border-amber-400/70 bg-amber-50/70 p-2 mt-1" : ""
@@ -2321,65 +2280,61 @@ export function ErpAppShell() {
                   </span>
                 </div>
               )}
-              <div
-                className={`grid gap-1.5 ${
-                  canOrderSupplier && canSchedule ? "grid-cols-2" : "grid-cols-1"
-                }`}
-              >
-                {canOrderSupplier && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPoPrefillItem({
-                        sku,
-                        spec_summary: specSummary,
-                        unit: unit || "支",
-                        default_supplier: skuDefaultSupplier,
-                        nonce: Date.now(),
-                      });
-                      setMobileSheetOpen(false);
-                      setActiveTab("suppliers");
-                    }}
-                    className="whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
-                  >
-                    <Truck className="h-3.5 w-3.5 shrink-0" />
-                    一鍵下訂協力廠
-                  </button>
-                )}
-                {canSchedule && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSchedPrefillItem({
-                        sku,
-                        spec_summary: specSummary,
-                        nature: skuNature,
-                        attribute: skuAttribute,
-                        unit: unit || "支",
-                        nonce: Date.now(),
-                      });
-                      setMobileSheetOpen(false);
-                      setActiveTab("schedules");
-                    }}
-                    className="whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-jsh-text)] hover:bg-[var(--primary)] hover:border-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
-                  >
-                    <Factory className="h-3.5 w-3.5 shrink-0" />
-                    一鍵加入排程
-                  </button>
-                )}
-              </div>
+              {showSupplierReorder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPoPrefillItem({
+                      sku,
+                      spec_summary: specSummary,
+                      unit: unit || "支",
+                      default_supplier: skuDefaultSupplier,
+                      nonce: Date.now(),
+                    });
+                    setMobileSheetOpen(false);
+                    setActiveTab("suppliers");
+                  }}
+                  className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                >
+                  <Truck className="h-3.5 w-3.5 shrink-0" />
+                  一鍵下訂協力廠
+                </button>
+              )}
+              {showScheduleReorder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSchedPrefillItem({
+                      sku,
+                      spec_summary: specSummary,
+                      nature: skuNature,
+                      attribute: skuAttribute,
+                      unit: unit || "支",
+                      nonce: Date.now(),
+                    });
+                    setMobileSheetOpen(false);
+                    setActiveTab("schedules");
+                  }}
+                  className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-jsh-text)] hover:bg-[var(--primary)] hover:border-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                >
+                  <Factory className="h-3.5 w-3.5 shrink-0" />
+                  一鍵加入排程
+                </button>
+              )}
             </div>
           )}
         </div>
 
-        {/* 每月定期自動下訂設定（模式 B：預設 25 號遇假日提前待確認） */}
-        <SkuRecurringPoCard
-          sku={sku}
-          unit={unit || "支"}
-          defaultSupplier={skuDefaultSupplier}
-          supplierNames={supplierNames}
-          canOrderSupplier={canOrderSupplier}
-        />
+        {/* 每月定期自動下訂設定（僅限配件類外購品項；模式 B：預設 25 號遇假日提前待確認） */}
+        {isAccessory && (
+          <SkuRecurringPoCard
+            sku={sku}
+            unit={unit || "支"}
+            defaultSupplier={skuDefaultSupplier}
+            supplierNames={supplierNames}
+            canOrderSupplier={canOrderSupplier}
+          />
+        )}
 
         {/* 進行中客戶預扣清單（依權限連動：具客戶預扣或客戶取貨權限才顯示） */}
         {(canViewReservations || canViewKiosk) &&
@@ -4009,30 +3964,22 @@ export function ErpAppShell() {
             </nav>
 
             {!isStandalonePwa && (
-              <div className="border-t border-[var(--border)] px-2.5 py-2 flex items-center gap-1.5 bg-[var(--background)]/60">
-                <button
-                  type="button"
-                  onClick={() => void handleInstallPwa()}
-                  className="flex-1 whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2 py-1.5 text-[11px] font-semibold text-[var(--site-js1-text)]"
-                >
-                  <Download className="h-3 w-3 shrink-0" />
-                  {canPromptInstall ? "一鍵安裝滿屏App" : "安裝至桌面滿屏"}
-                </button>
+              <div className="border-t border-[var(--border)] px-2.5 py-2 bg-[var(--background)]/60">
                 <button
                   type="button"
                   onClick={() => void handleToggleFullscreen()}
                   title="切換全螢幕顯示"
-                  className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-1.5 text-[11px] font-medium text-[var(--foreground)]"
+                  className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--secondary)]"
                 >
                   {isFullscreen ? (
                     <>
-                      <Minimize2 className="h-3 w-3" />
-                      退出
+                      <Minimize2 className="h-3.5 w-3.5" />
+                      退出全螢幕
                     </>
                   ) : (
                     <>
-                      <Maximize2 className="h-3 w-3" />
-                      全螢幕
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      切換全螢幕
                     </>
                   )}
                 </button>
