@@ -33,9 +33,11 @@ import {
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
 import {
+  ACTIVE_DELIVERY_METHODS,
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  normalizeDeliveryMethod,
   SITE_LABELS,
   siteSupportsLine,
   type CatalogItem,
@@ -136,8 +138,10 @@ function groupSchedulesByOrder(list: ProductionScheduleItem[]): ScheduleOrderGro
       if (!existing.shanghua_mo_no && item.shanghua_mo_no) {
         existing.shanghua_mo_no = item.shanghua_mo_no;
       }
-      if (item.delivery_method === "客戶自取") {
-        existing.delivery_method = "客戶自取";
+      if (item.delivery_method && item.delivery_method !== existing.delivery_method) {
+        if (item.delivery_method === "客戶自取" || item.delivery_method === "補單製作") {
+          existing.delivery_method = normalizeDeliveryMethod(item.delivery_method);
+        }
       }
     } else {
       map.set(gk, {
@@ -145,7 +149,7 @@ function groupSchedulesByOrder(list: ProductionScheduleItem[]): ScheduleOrderGro
         customer_name: item.customer_name,
         ship_date: item.ship_date,
         shanghua_mo_no: item.shanghua_mo_no,
-        delivery_method: item.delivery_method,
+        delivery_method: normalizeDeliveryMethod(item.delivery_method),
         created_at: item.created_at,
         items: [item],
       });
@@ -496,7 +500,7 @@ export function SchedulesPanel({
   const [projectName, setProjectName] = useState("");
   const [shipDate, setShipDate] = useState(formatIso(new Date()));
   const [factoryCode, setFactoryCode] = useState<SiteCode>("JS1");
-  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("公司送貨");
+  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("外務配送");
   const [moSuffix, setMoSuffix] = useState("");
   const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
   const [specNote, setSpecNote] = useState("");
@@ -546,7 +550,7 @@ export function SchedulesPanel({
     setProjectName("");
     setShipDate(formatIso(new Date()));
     setFactoryCode(firstFactory);
-    setDeliveryMethod("公司送貨");
+    setDeliveryMethod("外務配送");
     setMoSuffix("");
     setLines([createEmptyLine(firstFactory)]);
     setSpecNote("");
@@ -577,7 +581,7 @@ export function SchedulesPanel({
     setProjectName("");
     setShipDate(formatIso(new Date()));
     setFactoryCode(bestFactory);
-    setDeliveryMethod("公司送貨");
+    setDeliveryMethod("外務配送");
     setMoSuffix("");
     setLines([
       {
@@ -1834,7 +1838,7 @@ export function SchedulesPanel({
                                     )}
                                   </div>
                                   <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                                    {grpFactories.join("/")} · {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                    {grpFactories.join("/")} · {normalizeDeliveryMethod(grp.delivery_method)}
                                   </span>
                                 </div>
                                 <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -2046,7 +2050,7 @@ export function SchedulesPanel({
                                         </span>
                                       </div>
                                       <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                                        {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                        {normalizeDeliveryMethod(grp.delivery_method)}
                                       </span>
                                     </div>
 
@@ -2064,7 +2068,7 @@ export function SchedulesPanel({
                                           )}
                                         </div>
                                         <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                                          {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                          {normalizeDeliveryMethod(grp.delivery_method)}
                                         </span>
                                       </div>
                                       <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -2552,7 +2556,7 @@ export function SchedulesPanel({
                                       )}
                                     </div>
                                     <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                                      {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                      {normalizeDeliveryMethod(grp.delivery_method)}
                                     </span>
                                   </div>
 
@@ -2569,7 +2573,7 @@ export function SchedulesPanel({
                                         )}
                                       </div>
                                       <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--foreground)]">
-                                        {grp.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨"}
+                                        {normalizeDeliveryMethod(grp.delivery_method)}
                                       </span>
                                     </div>
                                     <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -2674,13 +2678,18 @@ export function SchedulesPanel({
         open={createOpen}
         title="新增排程"
         headerExtra={
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-            {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+          <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            {ACTIVE_DELIVERY_METHODS.map((m) => (
               <button
                 key={m}
                 type="button"
-                onClick={() => setDeliveryMethod(m)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                onClick={() => {
+                  setDeliveryMethod(m);
+                  if (m === "補單製作" && !customerName.trim()) {
+                    setCustomerName("廠內備庫");
+                  }
+                }}
+                className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
                   deliveryMethod === m
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"

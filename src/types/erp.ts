@@ -287,7 +287,34 @@ export const SCHEDULE_STATUSES: ScheduleStatus[] = [
   "已完成",
 ];
 
-export type DeliveryMethod = "公司送貨" | "客戶自取";
+export type DeliveryMethod = "外務配送" | "外車配送" | "客戶自取" | "補單製作" | "公司送貨";
+
+export const ACTIVE_DELIVERY_METHODS: Array<Exclude<DeliveryMethod, "公司送貨">> = [
+  "外務配送",
+  "外車配送",
+  "客戶自取",
+  "補單製作",
+];
+
+export function normalizeDeliveryMethod(
+  m?: string | null
+): Exclude<DeliveryMethod, "公司送貨"> {
+  if (m === "客戶自取") return "客戶自取";
+  if (m === "外車配送") return "外車配送";
+  if (m === "補單製作") return "補單製作";
+  return "外務配送";
+}
+
+export type OrderPurpose = "customer" | "restock" | "repay_customer";
+
+export type ShippingStatus =
+  | "pending_prod"
+  | "ready_pickup"
+  | "ready_dispatch"
+  | "dispatched"
+  | "ready_carrier"
+  | "shipped"
+  | "closed_restock";
 
 export interface ProductionScheduleItem {
   id: string;
@@ -301,6 +328,22 @@ export interface ProductionScheduleItem {
   spec_note: string;
   status: ScheduleStatus;
   delivery_method: DeliveryMethod;
+  order_purpose?: OrderPurpose;
+  shipping_status?: ShippingStatus;
+  shipped_at?: string | null;
+  shipped_by?: string;
+  assigned_driver?: string;
+  assigned_at?: string | null;
+  assigned_by?: string;
+  dispatch_order?: number;
+  dispatch_note?: string;
+  delivery_issue?: string;
+  carrier_name?: string;
+  carrier_plate?: string;
+  carrier_batch_id?: string;
+  borrowed_from_schedule_id?: string | null;
+  borrowed_qty?: number;
+  auto_restock_tx_ids?: string[];
   sku: string;
   confirmed_by: string | null;
   confirmed_at: string | null;
@@ -400,11 +443,42 @@ export interface StaffMemberItem {
   can_manage_catalog: boolean;
   can_stock_tx?: boolean;
   can_transfer?: boolean;
+  can_stock_plan?: boolean;
+  can_dispatch?: boolean;
+  can_driver?: boolean;
+  can_external_carrier?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
+}
+
+export interface StockReplenishRuleItem {
+  id: string;
+  sku: string;
+  default_qty: number;
+  month_override_qty: number | null;
+  override_ym: string;
+  preferred_factory: string;
+  note: string;
+  is_active: boolean;
+  last_scheduled_at: string | null;
+  created_by: string;
+  updated_at?: string;
+  // 即時關聯庫存與排程對照
+  spec_summary?: string;
+  nature?: string;
+  attribute?: string;
+  unit?: string;
+  site_quantities?: Record<string, number>;
+  total_on_hand?: number;
+  reserved_qty?: number;
+  available_qty?: number;
+  safety_stock?: number;
+  in_production_qty?: number;
+  effective_qty?: number;
+  suggested_factory?: string;
 }
 
 export interface RecurringPoRuleItem {
@@ -480,9 +554,12 @@ export type NavTabId =
   | "catalog"
   | "inventory"
   | "schedules"
+  | "stock_plan"
   | "calendar"
   | "reservations"
+  | "kiosk"
+  | "driver_delivery"
+  | "carrier_delivery"
   | "suppliers"
   | "comms"
-  | "kiosk"
   | "admin";

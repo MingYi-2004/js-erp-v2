@@ -29,7 +29,9 @@ import {
   DEFAULT_SITES,
   getSiteLabel,
   SITE_LABELS,
+  siteSupportsLine,
   type CatalogItem,
+  type ProductionLineType,
   type ReservationItem,
   type SiteCode,
   type SiteItem,
@@ -64,8 +66,11 @@ interface ProductLine {
   category: LineCategoryFilter;
   sku: string;
   specSummary: string;
+  nature: string;
+  attribute: string;
   unit: string;
   qty: number;
+  routeMode: "reserve" | "schedule";
   query: string;
   results: CatalogItem[];
   searching: boolean;
@@ -109,8 +114,11 @@ function createEmptyLine(defaultSite: SiteCode = "JS1"): ProductLine {
     category: "全部",
     sku: "",
     specSummary: "",
+    nature: "",
+    attribute: "",
     unit: "",
     qty: 1,
+    routeMode: "reserve",
     query: "",
     results: [],
     searching: false,
@@ -129,6 +137,7 @@ interface ReservationsPanelProps {
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
+  onScheduleCreated?: () => void;
 }
 
 export function ReservationsPanel({
@@ -140,6 +149,7 @@ export function ReservationsPanel({
   operatorName = "",
   refreshSignal,
   onChanged,
+  onScheduleCreated,
 }: ReservationsPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const siteCodes = activeSites.map((s) => s.code);
@@ -271,8 +281,11 @@ export function ReservationsPanel({
           category: "全部",
           sku: match.sku,
           specSummary: match.spec_note || match.sku,
+          nature: "",
+          attribute: "",
           unit: "支",
           qty,
+          routeMode: "reserve",
           query: "",
           results: [],
           searching: false,
@@ -401,11 +414,32 @@ export function ReservationsPanel({
   };
 
   const validLines = lines.filter((l) => l.sku && l.qty > 0);
+  const reserveLines = validLines.filter((l) => l.routeMode !== "schedule");
+  const scheduleLines = validLines.filter((l) => l.routeMode === "schedule");
+  const activeFactories = useMemo(
+    () => activeSites.filter((s) => s.is_active && s.site_type === "factory"),
+    [activeSites]
+  );
+
+  const pickFactoryForLine = (l: ProductLine): SiteCode => {
+    const lineType: ProductionLineType =
+      l.attribute === "配件"
+        ? "配件"
+        : l.nature === "線架" || l.specSummary.includes("線架")
+        ? "線架"
+        : l.nature === "燈槽" || l.specSummary.includes("燈槽")
+        ? "燈槽"
+        : "線槽";
+    const curSite = activeFactories.find((f) => f.code === l.site_code);
+    if (curSite && siteSupportsLine(curSite, lineType)) return curSite.code;
+    const matched = activeFactories.find((f) => siteSupportsLine(f, lineType));
+    return matched?.code || activeFactories[0]?.code || "JS1";
+  };
 
   const executeCreate = async () => {
     setFormError("");
     if (!isOnline) {
-      setFormError("目前離線，無法建立預扣單");
+      setFormError("目前離線，無法建立訂單");
       return;
     }
     if (!customerName.trim() || !dueDate || validLines.length === 0) {
@@ -415,30 +449,66 @@ export function ReservationsPanel({
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/reservations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customer_project: customerName.trim(),
-          mo_no: fullMoNo,
-          sales_order_no: fullSoNo,
-          site_code: validLines[0].site_code,
-          due_date: dueDate,
-          items: validLines.map((l) => ({
-            sku: l.sku,
-            qty: l.qty,
-            site_code: l.site_code,
-          })),
-          note: note.trim(),
-          created_by: operatorName,
-          idempotency_key: idempotencyKey,
-        }),
-      });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
-        setFormError(json.error || "建立失敗");
-        return;
+      // 1. 有庫存／鎖庫品項 → 建立客戶預扣（安排取貨）
+      if (reserveLines.length > 0) {
+        const res = await fetch("/api/reservations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            customer_project: customerName.trim(),
+            mo_no: fullMoNo,
+            sales_order_no: fullSoNo,
+            site_code: reserveLines[0].site_code,
+            due_date: dueDate,
+            items: reserveLines.map((l) => ({
+              sku: l.sku,
+              qty: l.qty,
+              site_code: l.site_code,
+            })),
+            note: note.trim(),
+            created_by: operatorName,
+            idempotency_key: idempotencyKey,
+          }),
+        });
+        const json = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !json.ok) {
+          setFormError(json.error || "建立預扣失敗");
+          return;
+        }
       }
+
+      // 2. 無庫存轉排程品項 → 直接建立生產排程（客戶自取）
+      if (scheduleLines.length > 0) {
+        const sRes = await fetch("/api/schedules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            factory_code: pickFactoryForLine(scheduleLines[0]),
+            ship_date: dueDate,
+            customer_name: customerName.trim(),
+            shanghua_mo_no: fullMoNo,
+            delivery_method: "客戶自取",
+            order_purpose: "customer",
+            spec_note: note.trim() ? `臨時訂單轉排程｜${note.trim()}` : "臨時訂單無庫存轉排程",
+            items: scheduleLines.map((l) => ({
+              sku: l.sku,
+              qty: l.qty,
+              factory_code: pickFactoryForLine(l),
+              attribute: l.attribute,
+              spec_summary: l.specSummary,
+            })),
+            created_by: operatorName,
+            idempotency_key: `${idempotencyKey}_sched`,
+          }),
+        });
+        const sJson = (await sRes.json()) as { ok?: boolean; error?: string };
+        if (!sRes.ok || !sJson.ok) {
+          setFormError(sJson.error || "轉入生產排程失敗");
+          return;
+        }
+        onScheduleCreated?.();
+      }
+
       setModalOpen(false);
       onChanged();
       void fetchReservations();
@@ -999,7 +1069,11 @@ export function ReservationsPanel({
                 className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
               >
                 {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
-                建立預扣 ({validLines.length} 項)
+                {reserveLines.length > 0 && scheduleLines.length > 0
+                  ? `預扣 ${reserveLines.length} · 轉排程 ${scheduleLines.length}`
+                  : scheduleLines.length > 0
+                  ? `無庫存轉排程 (${scheduleLines.length} 項)`
+                  : `建立預扣 (${reserveLines.length} 項)`}
               </button>
             </div>
           </div>
@@ -1247,7 +1321,10 @@ export function ReservationsPanel({
                                 updateLine(line.key, {
                                   sku: item.sku,
                                   specSummary: item.spec_summary,
+                                  nature: item.nature || "",
+                                  attribute: item.attribute || "",
                                   unit: item.unit || "支",
+                                  routeMode: "reserve",
                                   results: [],
                                 });
                                 void loadLineStockAndSchedule(line.key, item.sku);
@@ -1291,24 +1368,58 @@ export function ReservationsPanel({
                         const isShort = line.qty > siteQty;
                         const shortage = line.qty - siteQty;
                         return (
-                          <div
-                            className={`flex flex-wrap items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
-                              isShort
-                                ? "border-[var(--error)] bg-red-50/80 text-[var(--error)]"
-                                : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--foreground)]"
-                            }`}
-                          >
-                            <span className="font-mono">
-                              JS1:{line.stockInfo.js1_qty} · JSH:{line.stockInfo.jsh_qty} · 倉庫:
-                              {line.stockInfo.w3_qty}（可用 {line.stockInfo.available_qty}）
-                            </span>
-                            {isShort ? (
-                              <strong className="inline-flex items-center gap-1 font-bold">
-                                <AlertCircle className="h-3 w-3" />
-                                {SITE_LABELS[line.site_code]} 庫存不足（缺 {shortage}）
-                              </strong>
-                            ) : (
-                              <span className="font-semibold text-[var(--success)]">庫存充足</span>
+                          <div className="space-y-1.5">
+                            <div
+                              className={`flex flex-wrap items-center justify-between gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                                isShort
+                                  ? "border-[var(--error)] bg-red-50/80 text-[var(--error)]"
+                                  : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--foreground)]"
+                              }`}
+                            >
+                              <span className="font-mono">
+                                JS1:{line.stockInfo.js1_qty} · JSH:{line.stockInfo.jsh_qty} · 倉庫:
+                                {line.stockInfo.w3_qty}（可用 {line.stockInfo.available_qty}）
+                              </span>
+                              {isShort ? (
+                                <strong className="inline-flex items-center gap-1 font-bold">
+                                  <AlertCircle className="h-3 w-3" />
+                                  {SITE_LABELS[line.site_code]} 庫存不足（缺 {shortage}）
+                                </strong>
+                              ) : (
+                                <span className="font-semibold text-[var(--success)]">庫存充足</span>
+                              )}
+                            </div>
+                            {/* 臨時訂單分流：有庫存鎖庫安排取貨 ／ 無庫存一鍵轉入排程製作 */}
+                            {(isShort || line.routeMode === "schedule") && (
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[11px]">
+                                <span className="text-[var(--muted-foreground)] font-medium">
+                                  本品項分流：
+                                </span>
+                                <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--background)] p-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => updateLine(line.key, { routeMode: "reserve" })}
+                                    className={`whitespace-nowrap rounded px-2 py-0.5 text-[10.5px] font-bold transition-colors ${
+                                      line.routeMode !== "schedule"
+                                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                        : "text-[var(--muted-foreground)]"
+                                    }`}
+                                  >
+                                    預扣待取
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => updateLine(line.key, { routeMode: "schedule" })}
+                                    className={`whitespace-nowrap rounded px-2 py-0.5 text-[10.5px] font-bold transition-colors ${
+                                      line.routeMode === "schedule"
+                                        ? "bg-amber-600 text-white"
+                                        : "text-[var(--muted-foreground)]"
+                                    }`}
+                                  >
+                                    無庫存轉排程製作
+                                  </button>
+                                </div>
+                              </div>
                             )}
                           </div>
                         );

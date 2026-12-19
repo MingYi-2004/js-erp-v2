@@ -3,7 +3,21 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
 import { getScheduleStatusLabel } from "@/lib/scheduleStatus";
-import type { DeliveryMethod, ScheduleStatus } from "@/types/erp";
+import {
+  adjustBorrowedScheduleOnRepay,
+  applyAutoRestockForSchedule,
+  computeShippingStatusForSchedule,
+  isRepayCustomerSchedule,
+  isRestockSchedule,
+  reverseAutoRestockForSchedule,
+  type ScheduleRestockRow,
+} from "@/lib/scheduleAutoRestock";
+import {
+  normalizeDeliveryMethod,
+  type DeliveryMethod,
+  type OrderPurpose,
+  type ScheduleStatus,
+} from "@/types/erp";
 
 export async function PATCH(
   req: NextRequest,
@@ -35,6 +49,7 @@ export async function PATCH(
       spec_note?: string;
       status?: ScheduleStatus;
       delivery_method?: DeliveryMethod;
+      order_purpose?: OrderPurpose;
       sku?: string;
       produced_main_qty?: number;
       produced_part_qty?: number;
@@ -44,22 +59,55 @@ export async function PATCH(
 
     const supabase = getSupabaseServerClient();
 
-    // 1. 軟刪除作廢（槓掉留底，不硬刪）
+    // 1. 軟刪除作廢（槓掉留底，不硬刪；若已完工自動入庫過則同步沖銷入庫）
     if (body.action === "void") {
       if (!session.is_admin && !session.can_void_docs) {
         return NextResponse.json({ error: "您的帳號無作廢單據權限" }, { status: 403 });
       }
-      const { data, error } = await supabase
+      const { data: prevRow } = await supabase
         .from("production_schedules")
-        .update({
-          is_voided: true,
-          voided_at: new Date().toISOString(),
-          voided_by: session.display_name,
-          void_reason: (body.void_reason || "").trim(),
-        })
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (prevRow && prevRow.status === "已完成") {
+        if (isRestockSchedule(prevRow)) {
+          await reverseAutoRestockForSchedule(
+            supabase,
+            prevRow as ScheduleRestockRow,
+            session.display_name,
+            "作廢已完工備庫單自動沖銷"
+          );
+        } else if (isRepayCustomerSchedule(prevRow)) {
+          await adjustBorrowedScheduleOnRepay(supabase, prevRow as ScheduleRestockRow, "reopen");
+        }
+      }
+
+      const voidPatch: Record<string, unknown> = {
+        is_voided: true,
+        voided_at: new Date().toISOString(),
+        voided_by: session.display_name,
+        void_reason: (body.void_reason || "").trim(),
+        auto_restock_tx_ids: [],
+      };
+      let { data, error } = await supabase
+        .from("production_schedules")
+        .update(voidPatch)
         .eq("id", id)
         .select()
         .single();
+
+      if (error && error.message.includes("auto_restock_tx_ids")) {
+        delete voidPatch.auto_restock_tx_ids;
+        const retry = await supabase
+          .from("production_schedules")
+          .update(voidPatch)
+          .eq("id", id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       await recordAuditLog(supabase, {
@@ -106,7 +154,7 @@ export async function PATCH(
       }
       const { data: existing } = await supabase
         .from("production_schedules")
-        .select("status, main_qty, part_qty, confirmed_by, confirmed_at")
+        .select("*")
         .eq("id", id)
         .maybeSingle();
 
@@ -115,6 +163,9 @@ export async function PATCH(
       }
 
       const nextStatus = body.status || (existing.status as ScheduleStatus);
+      const wasCompleted = existing.status === "已完成";
+      const willBeCompleted = nextStatus === "已完成";
+
       // 製作完成後禁止再進行異常回報（須先退回上一步驟）
       if (body.has_issue === true && nextStatus === "已完成") {
         return NextResponse.json(
@@ -123,9 +174,59 @@ export async function PATCH(
         );
       }
 
+      // 補回庫存／備庫排程：完工自動入庫結單；從完工退回時自動沖銷入庫！
+      let autoRestockNote = "";
+      let nextAutoRestockTxIds: string[] | undefined = undefined;
+      if (!wasCompleted && willBeCompleted) {
+        if (isRestockSchedule(existing)) {
+          const restocked = await applyAutoRestockForSchedule(
+            supabase,
+            existing as ScheduleRestockRow,
+            session.display_name
+          );
+          nextAutoRestockTxIds = restocked.txIds;
+          autoRestockNote = restocked.summaryText;
+        } else if (isRepayCustomerSchedule(existing)) {
+          await adjustBorrowedScheduleOnRepay(supabase, existing as ScheduleRestockRow, "close");
+          autoRestockNote = "補單完工並歸還原客戶訂單（自動結單）";
+        }
+      } else if (wasCompleted && !willBeCompleted) {
+        if (isRestockSchedule(existing)) {
+          const rev = await reverseAutoRestockForSchedule(
+            supabase,
+            existing as ScheduleRestockRow,
+            session.display_name
+          );
+          nextAutoRestockTxIds = [];
+          if (rev.reversedCount > 0) {
+            autoRestockNote = `退回並自動沖銷 ${rev.reversedCount} 筆入庫`;
+          }
+        } else if (isRepayCustomerSchedule(existing)) {
+          await adjustBorrowedScheduleOnRepay(supabase, existing as ScheduleRestockRow, "reopen");
+          autoRestockNote = "退回並恢復原客戶待補還標記";
+        }
+      }
+
       const patch: Record<string, unknown> = {};
       if (body.status) {
         patch.status = body.status;
+        patch.shipping_status = computeShippingStatusForSchedule({
+          status: body.status,
+          deliveryMethod: existing.delivery_method,
+          orderPurpose: existing.order_purpose,
+          borrowedFromScheduleId: existing.borrowed_from_schedule_id,
+          existingShippingStatus: existing.shipping_status,
+        });
+        if (patch.shipping_status === "closed_restock") {
+          patch.shipped_at = new Date().toISOString();
+          patch.shipped_by = session.display_name;
+        } else if (!willBeCompleted) {
+          patch.shipped_at = null;
+          patch.shipped_by = "";
+        }
+        if (nextAutoRestockTxIds !== undefined) {
+          patch.auto_restock_tx_ids = nextAutoRestockTxIds;
+        }
         if (body.status === "待排") {
           patch.confirmed_by = null;
           patch.confirmed_at = null;
@@ -166,12 +267,32 @@ export async function PATCH(
         patch.issue_note = body.issue_note.trim();
       }
 
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("production_schedules")
         .update(patch)
         .eq("id", id)
         .select()
         .single();
+
+      if (
+        error &&
+        (error.message.includes("shipping_status") ||
+          error.message.includes("auto_restock_tx_ids") ||
+          error.message.includes("shipped_at"))
+      ) {
+        delete patch.shipping_status;
+        delete patch.shipped_at;
+        delete patch.shipped_by;
+        delete patch.auto_restock_tx_ids;
+        const retry = await supabase
+          .from("production_schedules")
+          .update(patch)
+          .eq("id", id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       const auditParts: string[] = [];
@@ -181,6 +302,9 @@ export async function PATCH(
         const toLbl = getScheduleStatusLabel(body.status, data?.confirmed_by);
         auditParts.push(`${fromLbl} → ${toLbl}`);
         actionLabel = toLbl;
+      }
+      if (autoRestockNote) {
+        auditParts.push(autoRestockNote);
       }
       if (body.has_issue === true) {
         actionLabel = "異常回報";
@@ -198,7 +322,7 @@ export async function PATCH(
           operator_name: session.display_name,
         });
       }
-      return NextResponse.json({ ok: true, item: data });
+      return NextResponse.json({ ok: true, item: data, autoRestockNote });
     }
 
     // 4. 一般修改（含改期追蹤、切換公司送貨↔客戶自取、補單號）
@@ -209,7 +333,7 @@ export async function PATCH(
     const { factories: validFactories } = await getActiveSiteSets(supabase);
     const { data: current } = await supabase
       .from("production_schedules")
-      .select("ship_date, original_ship_date, factory_code, delivery_method, shanghua_mo_no, main_qty, part_qty")
+      .select("*")
       .eq("id", id)
       .single();
 
@@ -251,8 +375,27 @@ export async function PATCH(
     if (body.status) {
       patch.status = body.status;
     }
-    if (body.delivery_method === "公司送貨" || body.delivery_method === "客戶自取") {
-      patch.delivery_method = body.delivery_method;
+    if (body.delivery_method) {
+      const nextMethod = normalizeDeliveryMethod(body.delivery_method);
+      patch.delivery_method = nextMethod;
+      if (nextMethod === "補單製作" && !current?.borrowed_from_schedule_id) {
+        patch.order_purpose = body.order_purpose || "restock";
+      } else if (body.order_purpose) {
+        patch.order_purpose = body.order_purpose;
+      } else if (current?.order_purpose === "restock" && nextMethod !== "補單製作") {
+        patch.order_purpose = "customer";
+      }
+      if (current?.status === "已完成" && current?.shipping_status !== "shipped") {
+        patch.shipping_status = computeShippingStatusForSchedule({
+          status: current.status,
+          deliveryMethod: nextMethod,
+          orderPurpose: (patch.order_purpose as string) || current.order_purpose,
+          borrowedFromScheduleId: current.borrowed_from_schedule_id,
+          existingShippingStatus: current.shipping_status,
+        });
+      }
+    } else if (body.order_purpose) {
+      patch.order_purpose = body.order_purpose;
     }
     if (typeof body.sku === "string") {
       patch.sku = body.sku.trim();
@@ -279,10 +422,15 @@ export async function PATCH(
     if (firstTry.error) {
       if (
         firstTry.error.message.includes("delivery_method") ||
+        firstTry.error.message.includes("order_purpose") ||
+        firstTry.error.message.includes("shipping_status") ||
         firstTry.error.message.includes("sku")
       ) {
-        delete patch.delivery_method;
-        delete patch.sku;
+        delete patch.order_purpose;
+        delete patch.shipping_status;
+        if (patch.delivery_method && patch.delivery_method !== "客戶自取") {
+          patch.delivery_method = "公司送貨";
+        }
         const fbRes = await supabase
           .from("production_schedules")
           .update(patch)

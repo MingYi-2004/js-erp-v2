@@ -23,6 +23,10 @@ export interface SessionPayload {
   can_manage_catalog: boolean;
   can_stock_tx?: boolean;
   can_transfer?: boolean;
+  can_stock_plan?: boolean;
+  can_dispatch?: boolean;
+  can_driver?: boolean;
+  can_external_carrier?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   visible_tabs?: string[] | null;

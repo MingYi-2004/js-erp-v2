@@ -2,7 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
-import type { DeliveryMethod, ProductionScheduleItem } from "@/types/erp";
+import {
+  normalizeDeliveryMethod,
+  type DeliveryMethod,
+  type OrderPurpose,
+  type ProductionScheduleItem,
+} from "@/types/erp";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -77,7 +82,9 @@ export async function GET(req: NextRequest) {
       const cat = sku ? catMap.get(sku) : undefined;
       return {
         ...row,
-        delivery_method: (row.delivery_method as DeliveryMethod) || "公司送貨",
+        delivery_method: normalizeDeliveryMethod(row.delivery_method),
+        order_purpose: (row.order_purpose as OrderPurpose) || (row.delivery_method === "補單製作" ? "restock" : "customer"),
+        shipping_status: row.shipping_status || (row.status === "已完成" ? "ready_dispatch" : "pending_prod"),
         sku,
         nature: cat?.nature || "",
         attribute: cat?.attribute || "",
@@ -98,7 +105,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireStaffPerm(
     req,
-    (s) => s.can_schedule,
+    (s) => Boolean(s.can_schedule || s.can_stock_plan || s.can_reserve || s.can_ship_kiosk || s.can_driver),
     "您的帳號無新增生管排程權限"
   );
   if (!auth.ok) return auth.response;
@@ -117,6 +124,8 @@ export async function POST(req: NextRequest) {
       part_qty?: number;
       spec_note?: string;
       delivery_method?: DeliveryMethod;
+      order_purpose?: OrderPurpose;
+      borrowed_from_schedule_id?: string | null;
       sku?: string;
       items?: Array<{
         sku: string;
@@ -134,8 +143,14 @@ export async function POST(req: NextRequest) {
     const customerName = (body.customer_name || "").trim();
     const moNo = (body.shanghua_mo_no || "").trim();
     const baseSpecNote = (body.spec_note || "").trim();
-    const deliveryMethod: DeliveryMethod =
-      body.delivery_method === "客戶自取" ? "客戶自取" : "公司送貨";
+    const deliveryMethod = normalizeDeliveryMethod(body.delivery_method);
+    const orderPurpose: OrderPurpose =
+      body.order_purpose === "repay_customer"
+        ? "repay_customer"
+        : body.order_purpose === "restock" || deliveryMethod === "補單製作"
+        ? "restock"
+        : "customer";
+    const borrowedFromId = body.borrowed_from_schedule_id || null;
     const createdBy = auth.session.display_name;
     const baseKey = body.idempotency_key?.trim() || null;
 
@@ -205,6 +220,9 @@ export async function POST(req: NextRequest) {
           part_qty: isPart ? it.qty : 0,
           spec_note: noteText,
           delivery_method: deliveryMethod,
+          order_purpose: orderPurpose,
+          shipping_status: "pending_prod",
+          borrowed_from_schedule_id: borrowedFromId,
           sku: it.sku,
           status: "待排",
           created_by: createdBy,
@@ -216,8 +234,13 @@ export async function POST(req: NextRequest) {
       if (firstTry.error) {
         if (
           firstTry.error.message.includes("delivery_method") ||
+          firstTry.error.message.includes("order_purpose") ||
+          firstTry.error.message.includes("shipping_status") ||
+          firstTry.error.message.includes("borrowed_from_schedule_id") ||
           firstTry.error.message.includes("sku")
         ) {
+          // 尚未執行 Migration 013 時的降級相容寫入
+          const legacyMethod = deliveryMethod === "客戶自取" ? "客戶自取" : "公司送貨";
           const rowsFb = rowsFull.map((r) => ({
             factory_code: r.factory_code,
             ship_date: r.ship_date,
@@ -226,9 +249,11 @@ export async function POST(req: NextRequest) {
             main_qty: r.main_qty,
             part_qty: r.part_qty,
             spec_note:
-              deliveryMethod === "客戶自取"
-                ? `[客戶自取] ${r.sku} ${r.spec_note}`
-                : `${r.sku} ${r.spec_note}`,
+              deliveryMethod === "外車配送" || deliveryMethod === "補單製作"
+                ? `[${deliveryMethod}] ${r.spec_note}`
+                : r.spec_note,
+            delivery_method: legacyMethod,
+            sku: r.sku,
             status: r.status,
             created_by: r.created_by,
             idempotency_key: r.idempotency_key,
@@ -261,24 +286,45 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "請填寫數量" }, { status: 400 });
     }
 
-    const { data, error } = await supabase
+    const singleRow: Record<string, unknown> = {
+      factory_code: defaultFactory,
+      ship_date: shipDate,
+      customer_name: customerName,
+      shanghua_mo_no: moNo,
+      main_qty: mainQty,
+      part_qty: partQty,
+      spec_note: baseSpecNote,
+      delivery_method: deliveryMethod,
+      order_purpose: orderPurpose,
+      shipping_status: "pending_prod",
+      borrowed_from_schedule_id: borrowedFromId,
+      sku: (body.sku || "").trim(),
+      status: "待排",
+      created_by: createdBy,
+      idempotency_key: baseKey,
+    };
+
+    let { data, error } = await supabase
       .from("production_schedules")
-      .insert({
-        factory_code: defaultFactory,
-        ship_date: shipDate,
-        customer_name: customerName,
-        shanghua_mo_no: moNo,
-        main_qty: mainQty,
-        part_qty: partQty,
-        spec_note: baseSpecNote,
-        delivery_method: deliveryMethod,
-        sku: (body.sku || "").trim(),
-        status: "待排",
-        created_by: createdBy,
-        idempotency_key: baseKey,
-      })
+      .insert(singleRow)
       .select()
       .single();
+
+    if (
+      error &&
+      (error.message.includes("delivery_method") ||
+        error.message.includes("order_purpose") ||
+        error.message.includes("shipping_status") ||
+        error.message.includes("borrowed_from_schedule_id"))
+    ) {
+      delete singleRow.order_purpose;
+      delete singleRow.shipping_status;
+      delete singleRow.borrowed_from_schedule_id;
+      singleRow.delivery_method = deliveryMethod === "客戶自取" ? "客戶自取" : "公司送貨";
+      const retry = await supabase.from("production_schedules").insert(singleRow).select().single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true, item: data });

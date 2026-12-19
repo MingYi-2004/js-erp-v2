@@ -36,6 +36,7 @@ import {
   AlertTriangle,
   Maximize2,
   Minimize2,
+  Layers,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import {
@@ -46,9 +47,11 @@ import {
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
 import {
+  ACTIVE_DELIVERY_METHODS,
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  normalizeDeliveryMethod,
   SITE_LABELS,
   siteSupportsLine,
   type ActiveInventoryItem,
@@ -84,6 +87,8 @@ import { PasswordModal } from "@/components/PasswordModal";
 import type { SessionPayload } from "@/lib/auth";
 import { StockActionModal } from "@/components/StockActionModal";
 import { SkuRecurringPoCard } from "@/components/SkuRecurringPoCard";
+import { SkuStockPlanCard } from "@/components/SkuStockPlanCard";
+import { StockReplenishPanel } from "@/components/StockReplenishPanel";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -142,6 +147,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "inventory", label: "廠房庫存", mobileLabel: "庫存", icon: Package, showInMobileBar: true },
   { id: "calendar", label: "整合月曆", mobileLabel: "月曆", icon: Calendar, showInMobileBar: true },
   { id: "schedules", label: "生產排程", mobileLabel: "排程", icon: Factory, showInMobileBar: true },
+  { id: "stock_plan", label: "備庫排程", mobileLabel: "備庫", icon: Layers },
   { id: "reservations", label: "客戶預扣", mobileLabel: "預扣", icon: ClipboardList },
   { id: "kiosk", label: "客戶取貨", mobileLabel: "取貨", icon: Tablet },
   { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: Truck },
@@ -270,6 +276,9 @@ export function ErpAppShell() {
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
   const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);
   const canTransfer = Boolean(sessionUser?.is_admin || sessionUser?.can_transfer);
+  const canStockPlan = Boolean(
+    sessionUser?.is_admin || sessionUser?.can_stock_plan || sessionUser?.can_schedule
+  );
   const canReserve = Boolean(sessionUser?.is_admin || sessionUser?.can_reserve);
   const canShipKiosk = Boolean(sessionUser?.is_admin || sessionUser?.can_ship_kiosk);
 
@@ -362,6 +371,7 @@ export function ErpAppShell() {
   const [inventoryRefreshSignal, setInventoryRefreshSignal] = useState(0);
   const [reservationRefreshSignal, setReservationRefreshSignal] = useState(0);
   const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
+  const [stockPlanRefreshSignal, setStockPlanRefreshSignal] = useState(0);
   const [kioskRefreshSignal, setKioskRefreshSignal] = useState(0);
   const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
@@ -373,6 +383,7 @@ export function ErpAppShell() {
     else if (activeTab === "inventory") setInventoryRefreshSignal((n) => n + 1);
     else if (activeTab === "calendar") setCalendarRefreshSignal((n) => n + 1);
     else if (activeTab === "schedules") setScheduleRefreshSignal((n) => n + 1);
+    else if (activeTab === "stock_plan") setStockPlanRefreshSignal((n) => n + 1);
     else if (activeTab === "reservations") setReservationRefreshSignal((n) => n + 1);
     else if (activeTab === "kiosk") setKioskRefreshSignal((n) => n + 1);
     else if (activeTab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
@@ -663,7 +674,7 @@ export function ErpAppShell() {
   const [editSchedProject, setEditSchedProject] = useState("");
   const [editSchedDate, setEditSchedDate] = useState("");
   const [editSchedFactory, setEditSchedFactory] = useState<SiteCode>("JS1");
-  const [editSchedDelivery, setEditSchedDelivery] = useState<DeliveryMethod>("公司送貨");
+  const [editSchedDelivery, setEditSchedDelivery] = useState<DeliveryMethod>("外務配送");
   const [editSchedMoSuffix, setEditSchedMoSuffix] = useState("");
   const [editSchedSku, setEditSchedSku] = useState("");
   const [editSchedSpec, setEditSchedSpec] = useState("");
@@ -1099,7 +1110,7 @@ export function ErpAppShell() {
     setEditSchedProject(parsed.projectName);
     setEditSchedDate(s.ship_date);
     setEditSchedFactory(s.factory_code);
-    setEditSchedDelivery(s.delivery_method || "公司送貨");
+    setEditSchedDelivery(normalizeDeliveryMethod(s.delivery_method));
     setEditSchedMoSuffix((s.shanghua_mo_no || "").replace(/^OO/i, ""));
     setEditSchedSku(s.sku || "");
     setEditSchedSpec(s.spec_summary || parsed.cleanSpec || s.sku || "");
@@ -1232,6 +1243,7 @@ export function ErpAppShell() {
         prev.map((it) => (updatedMap.has(it.id) ? updatedMap.get(it.id)! : it))
       );
       setScheduleRefreshSignal((n) => n + 1);
+      setInventoryRefreshSignal((n) => n + 1);
     }
   };
 
@@ -2326,13 +2338,20 @@ export function ErpAppShell() {
         </div>
 
         {/* 每月定期自動下訂設定（僅限配件類外購品項；模式 B：預設 25 號遇假日提前待確認） */}
-        {isAccessory && (
+        {isAccessory ? (
           <SkuRecurringPoCard
             sku={sku}
             unit={unit || "支"}
             defaultSupplier={skuDefaultSupplier}
             supplierNames={supplierNames}
             canOrderSupplier={canOrderSupplier}
+          />
+        ) : (
+          <SkuStockPlanCard
+            sku={sku}
+            unit={unit || "支"}
+            sites={activeSites}
+            canStockPlan={canStockPlan}
           />
         )}
 
@@ -2733,12 +2752,26 @@ export function ErpAppShell() {
             )}
           </div>
 
-          {/* 第四層：配送方式（公司送貨 / 客戶自取，整張單同步切換） */}
+          {/* 補單自動入庫結單 / 被借調追蹤提示 */}
+          {items.some((x) => x.shipping_status === "closed_restock") && (
+            <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--success)]">
+              {items.some((x) => x.order_purpose === "repay_customer")
+                ? "已完工歸還原客戶訂單（自動結單）"
+                : "已完工並自動入庫廠房庫存（結單）"}
+            </div>
+          )}
+          {items.some((x) => (x.borrowed_qty ?? 0) > 0) && (
+            <div className="rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800">
+              已被現場借調 {items.reduce((sum, x) => sum + (x.borrowed_qty ?? 0), 0)} 件（補單製作中）
+            </div>
+          )}
+
+          {/* 第四層：配送方式（外務配送 / 外車配送 / 客戶自取 / 補單製作，整張單同步切換） */}
           {!allVoided && (
             <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-              <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">配送方式</span>
+              <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">配送 / 用途分流</span>
               <div className="grid grid-cols-2 gap-1.5">
-                {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+                {ACTIVE_DELIVERY_METHODS.map((m) => (
                   <button
                     key={m}
                     type="button"
@@ -2750,8 +2783,8 @@ export function ErpAppShell() {
                         items
                       )
                     }
-                    className={`rounded-lg border py-1.5 text-xs font-bold transition-colors disabled:opacity-70 ${
-                      s.delivery_method === m
+                    className={`whitespace-nowrap rounded-lg border py-1.5 text-xs font-bold transition-colors disabled:opacity-70 ${
+                      normalizeDeliveryMethod(s.delivery_method) === m
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
                     }`}
@@ -3539,6 +3572,18 @@ export function ErpAppShell() {
                 prefillItem={schedPrefillItem}
                 onConsumedPrefill={() => setSchedPrefillItem(null)}
               />
+            ) : activeTab === "stock_plan" ? (
+              <StockReplenishPanel
+                sites={activeSites}
+                canStockPlan={canStockPlan}
+                isOnline={isOnline}
+                refreshSignal={stockPlanRefreshSignal + inventoryRefreshSignal + scheduleRefreshSignal}
+                onSubmitted={() => {
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
+                  setInventoryRefreshSignal((n) => n + 1);
+                }}
+              />
             ) : activeTab === "reservations" ? (
               <ReservationsPanel
                 selectedReservationId={selectedReservation?.id ?? null}
@@ -3550,6 +3595,10 @@ export function ErpAppShell() {
                 refreshSignal={reservationRefreshSignal}
                 onChanged={() => {
                   setInventoryRefreshSignal((n) => n + 1);
+                }}
+                onScheduleCreated={() => {
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
                 }}
               />
             ) : activeTab === "kiosk" ? (
@@ -4492,14 +4541,14 @@ export function ErpAppShell() {
         open={editSchedOpen}
         title="修改排程"
         headerExtra={
-          <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-            {(["公司送貨", "客戶自取"] as DeliveryMethod[]).map((m) => (
+          <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+            {ACTIVE_DELIVERY_METHODS.map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setEditSchedDelivery(m)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                  editSchedDelivery === m
+                className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
+                  normalizeDeliveryMethod(editSchedDelivery) === m
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
@@ -4824,7 +4873,9 @@ export function ErpAppShell() {
             </div>
             <div>
               <dt className="text-[var(--muted-foreground)]">配送方式</dt>
-              <dd className="font-semibold">{previewSchedule.delivery_method || "公司送貨"}</dd>
+              <dd className="font-semibold">
+                {normalizeDeliveryMethod(previewSchedule.delivery_method)}
+              </dd>
             </div>
             <div>
               <dt className="text-[var(--muted-foreground)]">訂購數量</dt>

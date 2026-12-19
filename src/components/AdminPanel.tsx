@@ -68,8 +68,11 @@ const PAGE_PERM_MATRIX: PagePermConfig[] = [
   { id: "inventory", label: "廠房庫存", viewLabel: "僅檢視", opKey: "can_stock_tx", opLabel: "可入出庫" },
   { id: "calendar", label: "整合月曆", viewLabel: "可檢視" },
   { id: "schedules", label: "生產排程", viewLabel: "僅檢視", opKey: "can_schedule", opLabel: "可排程" },
+  { id: "stock_plan", label: "備庫排程", viewLabel: "僅檢視", opKey: "can_stock_plan", opLabel: "可排備庫" },
   { id: "reservations", label: "客戶預扣", viewLabel: "僅檢視", opKey: "can_reserve", opLabel: "可新增/修改" },
   { id: "kiosk", label: "客戶取貨", viewLabel: "僅檢視", opKey: "can_ship_kiosk", opLabel: "可確認出貨" },
+  { id: "driver_delivery", label: "外務配送", viewLabel: "僅檢視", opKey: "can_driver", opLabel: "外務接單" },
+  { id: "carrier_delivery", label: "外車配送", viewLabel: "僅檢視", opKey: "can_external_carrier", opLabel: "可裝車結單" },
   { id: "suppliers", label: "協力廠下訂", viewLabel: "僅檢視", opKey: "can_order_supplier", opLabel: "可下訂/收貨" },
   { id: "comms", label: "通聯與備忘", viewLabel: "可使用" },
 ];
@@ -85,8 +88,12 @@ const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> 
   { key: "can_transfer", label: "廠間調撥" },
   { key: "can_schedule", label: "排程" },
   { key: "can_confirm_mo", label: "組長接單" },
+  { key: "can_stock_plan", label: "備庫排程" },
   { key: "can_reserve", label: "預扣" },
   { key: "can_ship_kiosk", label: "取貨出貨" },
+  { key: "can_dispatch", label: "派單權限" },
+  { key: "can_driver", label: "外務配送" },
+  { key: "can_external_carrier", label: "外車配送" },
   { key: "can_order_supplier", label: "協力下訂" },
   { key: "can_approve_audit", label: "盤點核准" },
   { key: "can_reverse_tx", label: "帳務沖銷" },
@@ -587,6 +594,10 @@ export function AdminPanel({
       can_manage_catalog: Boolean(m?.can_manage_catalog),
       can_stock_tx: Boolean(m?.can_stock_tx),
       can_transfer: Boolean(m?.can_transfer),
+      can_stock_plan: Boolean(m?.can_stock_plan),
+      can_dispatch: Boolean(m?.can_dispatch),
+      can_driver: Boolean(m?.can_driver),
+      can_external_carrier: Boolean(m?.can_external_carrier),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
     });
@@ -1984,6 +1995,12 @@ export function AdminPanel({
                         if (cfg.id === "schedules") {
                           setStPerms((prev) => ({ ...prev, can_confirm_mo: false }));
                         }
+                        if (cfg.id === "inventory") {
+                          setStPerms((prev) => ({ ...prev, can_transfer: false }));
+                        }
+                        if (cfg.id === "driver_delivery") {
+                          setStPerms((prev) => ({ ...prev, can_dispatch: false }));
+                        }
                       } else if (next === "view") {
                         setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
                         if (cfg.opKey) {
@@ -2035,6 +2052,21 @@ export function AdminPanel({
                                 }
                               />
                               <span>組長接單</span>
+                            </label>
+                          )}
+                          {cfg.id === "driver_delivery" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_dispatch)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_dispatch: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>派單權限</span>
                             </label>
                           )}
                         </div>

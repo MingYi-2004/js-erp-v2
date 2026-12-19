@@ -171,6 +171,10 @@ export async function POST(req: NextRequest) {
       can_manage_catalog?: boolean;
       can_stock_tx?: boolean;
       can_transfer?: boolean;
+      can_stock_plan?: boolean;
+      can_dispatch?: boolean;
+      can_driver?: boolean;
+      can_external_carrier?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
@@ -233,6 +237,10 @@ export async function POST(req: NextRequest) {
       can_manage_catalog: Boolean(body.can_manage_catalog),
       can_stock_tx: Boolean(body.can_stock_tx),
       can_transfer: Boolean(body.can_transfer),
+      can_stock_plan: Boolean(body.can_stock_plan),
+      can_dispatch: Boolean(body.can_dispatch),
+      can_driver: Boolean(body.can_driver),
+      can_external_carrier: Boolean(body.can_external_carrier),
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
@@ -249,8 +257,19 @@ export async function POST(req: NextRequest) {
       .select()
       .single();
 
-    if (error && error.message.includes("can_transfer")) {
+    if (
+      error &&
+      (error.message.includes("can_transfer") ||
+        error.message.includes("can_stock_plan") ||
+        error.message.includes("can_dispatch") ||
+        error.message.includes("can_driver") ||
+        error.message.includes("can_external_carrier"))
+    ) {
       delete insertRow.can_transfer;
+      delete insertRow.can_stock_plan;
+      delete insertRow.can_dispatch;
+      delete insertRow.can_driver;
+      delete insertRow.can_external_carrier;
       const retry = await supabase.from("staff_members").insert(insertRow).select().single();
       data = retry.data;
       error = retry.error;
@@ -301,6 +320,10 @@ export async function PATCH(req: NextRequest) {
       can_manage_catalog?: boolean;
       can_stock_tx?: boolean;
       can_transfer?: boolean;
+      can_stock_plan?: boolean;
+      can_dispatch?: boolean;
+      can_driver?: boolean;
+      can_external_carrier?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       visible_tabs?: string[] | null;
@@ -402,6 +425,10 @@ export async function PATCH(req: NextRequest) {
     if (body.can_manage_catalog !== undefined) patch.can_manage_catalog = Boolean(body.can_manage_catalog);
     if (body.can_stock_tx !== undefined) patch.can_stock_tx = Boolean(body.can_stock_tx);
     if (body.can_transfer !== undefined) patch.can_transfer = Boolean(body.can_transfer);
+    if (body.can_stock_plan !== undefined) patch.can_stock_plan = Boolean(body.can_stock_plan);
+    if (body.can_dispatch !== undefined) patch.can_dispatch = Boolean(body.can_dispatch);
+    if (body.can_driver !== undefined) patch.can_driver = Boolean(body.can_driver);
+    if (body.can_external_carrier !== undefined) patch.can_external_carrier = Boolean(body.can_external_carrier);
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
@@ -415,8 +442,19 @@ export async function PATCH(req: NextRequest) {
       .select()
       .single();
 
-    if (error && error.message.includes("can_transfer")) {
+    if (
+      error &&
+      (error.message.includes("can_transfer") ||
+        error.message.includes("can_stock_plan") ||
+        error.message.includes("can_dispatch") ||
+        error.message.includes("can_driver") ||
+        error.message.includes("can_external_carrier"))
+    ) {
       delete patch.can_transfer;
+      delete patch.can_stock_plan;
+      delete patch.can_dispatch;
+      delete patch.can_driver;
+      delete patch.can_external_carrier;
       const retry = await supabase
         .from("staff_members")
         .update(patch)
