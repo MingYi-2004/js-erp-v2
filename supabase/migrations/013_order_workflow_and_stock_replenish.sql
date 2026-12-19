@@ -1,9 +1,3 @@
--- ============================================================================
--- Migration 013: 訂單排程新流程、備庫排程、外務配送、外車配送（預留拍照對單）
--- 涵蓋三批次完整資料庫結構，執行一次即可
--- ============================================================================
-
--- 1. 權限管理新增 4 項獨立開關（備庫排程 / 派單權限 / 外務配送 / 外車配送）
 ALTER TABLE staff_members
   ADD COLUMN IF NOT EXISTS can_stock_plan       BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS can_dispatch         BOOLEAN NOT NULL DEFAULT FALSE,
@@ -18,7 +12,6 @@ SET
   can_external_carrier = TRUE
 WHERE is_admin = TRUE OR display_name = '陳明義';
 
--- 2. production_schedules 擴充配送方式（外務配送 / 外車配送 / 客戶自取 / 補單製作，相容舊值 公司送貨）
 DO $$
 DECLARE
   cname TEXT;
@@ -45,20 +38,27 @@ ALTER TABLE production_schedules
   ADD CONSTRAINT production_schedules_delivery_method_check
   CHECK (delivery_method IN ('外務配送', '外車配送', '客戶自取', '補單製作', '公司送貨'));
 
--- 3. production_schedules 新增用途、出貨結單狀態、派單／外車／借調追蹤與自動入庫沖銷欄位
+DO $$
+DECLARE
+  cname TEXT;
+BEGIN
+  FOR cname IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'production_schedules'::regclass
+      AND contype = 'c'
+      AND (
+        pg_get_constraintdef(oid) ILIKE '%order_purpose%'
+        OR pg_get_constraintdef(oid) ILIKE '%shipping_status%'
+      )
+  LOOP
+    EXECUTE format('ALTER TABLE production_schedules DROP CONSTRAINT IF EXISTS %I', cname);
+  END LOOP;
+END $$;
+
 ALTER TABLE production_schedules
-  ADD COLUMN IF NOT EXISTS order_purpose             TEXT NOT NULL DEFAULT 'customer'
-    CHECK (order_purpose IN ('customer', 'restock', 'repay_customer')),
-  ADD COLUMN IF NOT EXISTS shipping_status           TEXT NOT NULL DEFAULT 'pending_prod'
-    CHECK (shipping_status IN (
-      'pending_prod',
-      'ready_pickup',
-      'ready_dispatch',
-      'dispatched',
-      'ready_carrier',
-      'shipped',
-      'closed_restock'
-    )),
+  ADD COLUMN IF NOT EXISTS order_purpose             TEXT NOT NULL DEFAULT 'customer',
+  ADD COLUMN IF NOT EXISTS shipping_status           TEXT NOT NULL DEFAULT 'pending_prod',
   ADD COLUMN IF NOT EXISTS shipped_at                TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS shipped_by                TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS assigned_driver           TEXT NOT NULL DEFAULT '',
@@ -74,7 +74,20 @@ ALTER TABLE production_schedules
   ADD COLUMN IF NOT EXISTS borrowed_qty              INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS auto_restock_tx_ids       JSONB NOT NULL DEFAULT '[]'::jsonb;
 
--- 既有已完工的歷史排程預設標為待對應出貨狀態（若超過 30 天則標已結單避免干擾新清單）
+ALTER TABLE production_schedules
+  ADD CONSTRAINT production_schedules_order_purpose_check
+    CHECK (order_purpose IN ('customer', 'restock', 'repay_customer')),
+  ADD CONSTRAINT production_schedules_shipping_status_check
+    CHECK (shipping_status IN (
+      'pending_prod',
+      'ready_pickup',
+      'ready_dispatch',
+      'dispatched',
+      'ready_carrier',
+      'shipped',
+      'closed_restock'
+    ));
+
 UPDATE production_schedules
 SET shipping_status = CASE
   WHEN is_voided THEN 'pending_prod'
@@ -99,7 +112,6 @@ CREATE INDEX IF NOT EXISTS idx_sched_borrowed_from
   ON production_schedules (borrowed_from_schedule_id)
   WHERE borrowed_from_schedule_id IS NOT NULL;
 
--- 4. 備庫排程固定清單表（僅存手動勾選加入之主體／彎頭）
 CREATE TABLE IF NOT EXISTS stock_replenish_rules (
   id                 UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   sku                TEXT NOT NULL UNIQUE REFERENCES product_catalog(sku) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -135,7 +147,6 @@ BEGIN
   END IF;
 END $$;
 
--- 5. 外車配送出貨單照片歸檔表（相容 001 既有表結構並擴充 Gemini API 掃描配單欄位）
 CREATE TABLE IF NOT EXISTS shipment_photos (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   storage_path  TEXT NOT NULL DEFAULT '',

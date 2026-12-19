@@ -106,56 +106,24 @@ export async function applyAutoRestockForSchedule(
   }）`;
 
   for (const t of targets) {
-    const { data: bal } = await supabase
-      .from("inventory_balances")
-      .select("id, on_hand_qty")
-      .eq("sku", t.sku)
-      .eq("site_code", site)
-      .eq("stock_condition", "成品")
-      .eq("color_code", "無")
-      .maybeSingle();
+    const rpcRes = await supabase.rpc("exec_stock_movement", {
+      p_sku: t.sku,
+      p_site_code: site,
+      p_action: "入庫",
+      p_delta_qty: t.qty,
+      p_operator_name: operatorName,
+      p_stock_condition: "成品",
+      p_color_code: "無",
+      p_ref_type: "SCHEDULE",
+      p_ref_id: schedule.id,
+      p_note: noteText,
+      p_idempotency_key: null,
+    });
 
-    const beforeQty = bal?.on_hand_qty ?? 0;
-    const afterQty = beforeQty + t.qty;
-
-    if (bal?.id) {
-      await supabase
-        .from("inventory_balances")
-        .update({ on_hand_qty: afterQty })
-        .eq("id", bal.id);
-    } else {
-      await supabase.from("inventory_balances").insert({
-        sku: t.sku,
-        site_code: site,
-        stock_condition: "成品",
-        color_code: "無",
-        storage_location: "",
-        on_hand_qty: afterQty,
-        safety_stock: 0,
-      });
+    if (!rpcRes.error) {
+      const txId = Array.isArray(rpcRes.data) ? rpcRes.data[0]?.tx_id : rpcRes.data?.tx_id;
+      if (txId) createdTxIds.push(String(txId));
     }
-
-    const { data: txRow } = await supabase
-      .from("inventory_transactions")
-      .insert({
-        sku: t.sku,
-        site_code: site,
-        target_site_code: null,
-        stock_condition: "成品",
-        color_code: "無",
-        action: "入庫",
-        delta_qty: t.qty,
-        before_qty: beforeQty,
-        after_qty: afterQty,
-        ref_type: "SCHEDULE",
-        ref_id: schedule.id,
-        operator_name: operatorName,
-        note: noteText,
-      })
-      .select("id")
-      .single();
-
-    if (txRow?.id) createdTxIds.push(String(txRow.id));
   }
 
   return {
@@ -177,7 +145,7 @@ export async function reverseAutoRestockForSchedule(
   if (txIds.length === 0) return { reversedCount: 0 };
 
   const { data: txRows } = await supabase
-    .from("inventory_transactions")
+    .from("transactions")
     .select("*")
     .in("id", txIds)
     .eq("is_reversed", false);
@@ -187,47 +155,28 @@ export async function reverseAutoRestockForSchedule(
     const reverseDelta = -Number(tx.delta_qty || 0);
     if (reverseDelta === 0) continue;
 
-    const { data: bal } = await supabase
-      .from("inventory_balances")
-      .select("id, on_hand_qty")
-      .eq("sku", tx.sku)
-      .eq("site_code", tx.site_code)
-      .eq("stock_condition", tx.stock_condition || "成品")
-      .eq("color_code", tx.color_code || "無")
-      .maybeSingle();
-
-    const beforeQty = bal?.on_hand_qty ?? 0;
-    const afterQty = beforeQty + reverseDelta;
-
-    if (bal?.id) {
-      await supabase
-        .from("inventory_balances")
-        .update({ on_hand_qty: afterQty })
-        .eq("id", bal.id);
-    }
-
-    await supabase
-      .from("inventory_transactions")
-      .update({ is_reversed: true })
-      .eq("id", tx.id);
-
-    await supabase.from("inventory_transactions").insert({
-      sku: tx.sku,
-      site_code: tx.site_code,
-      target_site_code: null,
-      stock_condition: tx.stock_condition || "成品",
-      color_code: tx.color_code || "無",
-      action: "沖銷",
-      delta_qty: reverseDelta,
-      before_qty: beforeQty,
-      after_qty: afterQty,
-      ref_type: "SCHEDULE",
-      ref_id: schedule.id,
-      operator_name: operatorName,
-      note: `${reason}（原入庫沖銷）`,
+    const revRes = await supabase.rpc("exec_stock_movement", {
+      p_sku: tx.sku,
+      p_site_code: tx.site_code,
+      p_action: "沖銷",
+      p_delta_qty: reverseDelta,
+      p_operator_name: operatorName,
+      p_stock_condition: tx.stock_condition || "成品",
+      p_color_code: tx.color_code || "無",
+      p_ref_type: "SCHEDULE",
+      p_ref_id: schedule.id,
+      p_note: `${reason}｜原紀錄 (+${tx.delta_qty})`,
+      p_idempotency_key: `rev_sched_${tx.id}`,
     });
 
-    reversedCount += 1;
+    if (!revRes.error) {
+      const newTxId = Array.isArray(revRes.data) ? revRes.data[0]?.tx_id : revRes.data?.tx_id;
+      await supabase
+        .from("transactions")
+        .update({ is_reversed: true, ...(newTxId ? { reversed_by_tx_id: newTxId } : {}) })
+        .eq("id", tx.id);
+      reversedCount += 1;
+    }
   }
 
   return { reversedCount };
