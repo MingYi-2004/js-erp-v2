@@ -1,0 +1,200 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import { recordAuditLogsBatch } from "@/lib/auditLog";
+import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
+import type { ProductionScheduleItem } from "@/types/erp";
+
+/**
+ * 外車配送（回頭車）查詢與併車裝車結單 API（預留第二階段 Gemini API 拍照對單關聯）
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ items: [] });
+  }
+
+  try {
+    const supabase = getSupabaseServerClient();
+    const { data, error } = await supabase
+      .from("production_schedules")
+      .select("*")
+      .eq("is_voided", false)
+      .eq("status", "已完成")
+      .eq("order_purpose", "customer")
+      .eq("delivery_method", "外車配送")
+      .gte("ship_date", getTaiwanDateOffsetIso(-90))
+      .order("ship_date", { ascending: true })
+      .order("created_at", { ascending: true })
+      .limit(400);
+
+    if (error) {
+      return NextResponse.json({ error: error.message, items: [] }, { status: 500 });
+    }
+
+    const rawRows = (data ?? []) as ProductionScheduleItem[];
+    const skus = Array.from(new Set(rawRows.map((r) => String(r.sku || "").trim()).filter(Boolean)));
+    const ids = rawRows.map((r) => r.id);
+
+    const catMap = new Map<string, { spec_summary: string; unit: string }>();
+    const photoCountMap = new Map<string, number>();
+
+    const [catRes, photoRes] = await Promise.all([
+      skus.length > 0
+        ? supabase.from("product_catalog").select("sku, spec_summary, unit").in("sku", skus)
+        : Promise.resolve({ data: [] }),
+      ids.length > 0
+        ? supabase.from("shipment_photos").select("id, schedule_id").in("schedule_id", ids)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    for (const c of catRes.data ?? []) {
+      catMap.set(c.sku, { spec_summary: c.spec_summary || c.sku, unit: c.unit || "支" });
+    }
+    for (const p of photoRes.data ?? []) {
+      if (p.schedule_id) {
+        photoCountMap.set(p.schedule_id, (photoCountMap.get(p.schedule_id) ?? 0) + 1);
+      }
+    }
+
+    const enriched = rawRows.map((r) => {
+      const cat = catMap.get(String(r.sku || "").trim());
+      return {
+        ...r,
+        shipping_status:
+          r.shipping_status === "shipped"
+            ? ("shipped" as const)
+            : ("ready_carrier" as const),
+        spec_summary: cat?.spec_summary || r.spec_note || r.sku,
+        unit: cat?.unit || "支",
+        photo_count: photoCountMap.get(r.id) ?? 0,
+      };
+    });
+
+    return NextResponse.json({ items: enriched });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "讀取外車配送清單失敗", items: [] },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => Boolean(s.can_external_carrier || s.can_ship_kiosk || s.can_dispatch),
+    "您的帳號無外車配送操作權限"
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      action?: "ship_batch" | "switch_method";
+      ids?: string[];
+      carrier_name?: string;
+      carrier_plate?: string;
+      dispatch_note?: string;
+      target_method?: "外務配送" | "客戶自取";
+    };
+
+    const ids = Array.isArray(body.ids)
+      ? body.ids.map((x) => String(x || "").trim()).filter(Boolean)
+      : [];
+    if (ids.length === 0) {
+      return NextResponse.json({ error: "請選擇至少一筆外車配送單" }, { status: 400 });
+    }
+
+    const supabase = getSupabaseServerClient();
+
+    // 1. 多單併車裝車出貨結單
+    if (body.action === "ship_batch") {
+      const carrierName = (body.carrier_name || "").trim();
+      const carrierPlate = (body.carrier_plate || "").trim();
+      const note = (body.dispatch_note || "").trim();
+      const batchId = `CAR-${Date.now().toString().slice(-6)}`;
+      const nowIso = new Date().toISOString();
+
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({
+          shipping_status: "shipped",
+          shipped_at: nowIso,
+          shipped_by: session.display_name,
+          carrier_name: carrierName,
+          carrier_plate: carrierPlate,
+          carrier_batch_id: batchId,
+          ...(note ? { dispatch_note: note } : {}),
+        })
+        .in("id", ids)
+        .neq("shipping_status", "shipped");
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      const detail = [
+        carrierName ? `車行：${carrierName}` : "",
+        carrierPlate ? `車牌/聯絡：${carrierPlate}` : "",
+        ids.length > 1 ? `併車 ${ids.length} 單 (${batchId})` : "",
+        note ? `備註：${note}` : "",
+      ]
+        .filter(Boolean)
+        .join("｜");
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: "外車裝車出貨",
+          detail_text: detail || "已裝車結單",
+          operator_name: session.display_name,
+        }))
+      );
+
+      return NextResponse.json({ ok: true, count: ids.length, batchId });
+    }
+
+    // 2. 緊急改轉外務配送或客戶自取（臨時叫不到回頭車）
+    if (body.action === "switch_method") {
+      const target = body.target_method === "客戶自取" ? "客戶自取" : "外務配送";
+      const nextShipping = target === "客戶自取" ? "ready_pickup" : "ready_dispatch";
+
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({
+          delivery_method: target,
+          shipping_status: nextShipping,
+        })
+        .in("id", ids)
+        .neq("shipping_status", "shipped");
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: `改轉${target}`,
+          detail_text: `外車配送 → ${target}`,
+          operator_name: session.display_name,
+        }))
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    return NextResponse.json({ error: "不支援的操作" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "外車配送操作失敗" },
+      { status: 500 }
+    );
+  }
+}

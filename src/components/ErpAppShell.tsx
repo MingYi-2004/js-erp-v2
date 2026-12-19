@@ -37,6 +37,8 @@ import {
   Maximize2,
   Minimize2,
   Layers,
+  Navigation,
+  PackageCheck,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import {
@@ -89,6 +91,8 @@ import { StockActionModal } from "@/components/StockActionModal";
 import { SkuRecurringPoCard } from "@/components/SkuRecurringPoCard";
 import { SkuStockPlanCard } from "@/components/SkuStockPlanCard";
 import { StockReplenishPanel } from "@/components/StockReplenishPanel";
+import { DriverDeliveryPanel } from "@/components/DriverDeliveryPanel";
+import { CarrierDeliveryPanel } from "@/components/CarrierDeliveryPanel";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -150,6 +154,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: "stock_plan", label: "備庫排程", mobileLabel: "備庫", icon: Layers },
   { id: "reservations", label: "客戶預扣", mobileLabel: "預扣", icon: ClipboardList },
   { id: "kiosk", label: "客戶取貨", mobileLabel: "取貨", icon: Tablet },
+  { id: "driver_delivery", label: "外務配送", mobileLabel: "外務", icon: Navigation },
+  { id: "carrier_delivery", label: "外車配送", mobileLabel: "外車", icon: PackageCheck },
   { id: "suppliers", label: "協力廠下訂", mobileLabel: "協力", icon: Truck },
   { id: "comms", label: "通聯與備忘", mobileLabel: "通聯", icon: MessageSquare, showInMobileBar: true },
   { id: "admin", label: "權限管理", mobileLabel: "權限", icon: ShieldCheck },
@@ -281,6 +287,11 @@ export function ErpAppShell() {
   );
   const canReserve = Boolean(sessionUser?.is_admin || sessionUser?.can_reserve);
   const canShipKiosk = Boolean(sessionUser?.is_admin || sessionUser?.can_ship_kiosk);
+  const canDispatch = Boolean(sessionUser?.is_admin || sessionUser?.can_dispatch);
+  const canDriver = Boolean(sessionUser?.is_admin || sessionUser?.can_driver);
+  const canExternalCarrier = Boolean(
+    sessionUser?.is_admin || sessionUser?.can_external_carrier || sessionUser?.can_ship_kiosk
+  );
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (item.id === "admin") return false;
@@ -373,6 +384,8 @@ export function ErpAppShell() {
   const [scheduleRefreshSignal, setScheduleRefreshSignal] = useState(0);
   const [stockPlanRefreshSignal, setStockPlanRefreshSignal] = useState(0);
   const [kioskRefreshSignal, setKioskRefreshSignal] = useState(0);
+  const [driverRefreshSignal, setDriverRefreshSignal] = useState(0);
+  const [carrierRefreshSignal, setCarrierRefreshSignal] = useState(0);
   const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
   const handleGlobalRefresh = () => {
@@ -386,6 +399,8 @@ export function ErpAppShell() {
     else if (activeTab === "stock_plan") setStockPlanRefreshSignal((n) => n + 1);
     else if (activeTab === "reservations") setReservationRefreshSignal((n) => n + 1);
     else if (activeTab === "kiosk") setKioskRefreshSignal((n) => n + 1);
+    else if (activeTab === "driver_delivery") setDriverRefreshSignal((n) => n + 1);
+    else if (activeTab === "carrier_delivery") setCarrierRefreshSignal((n) => n + 1);
     else if (activeTab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
     else if (activeTab === "comms") setCommsRefreshSignal((n) => n + 1);
     window.setTimeout(() => setGlobalRefreshing(false), 600);
@@ -3621,6 +3636,31 @@ export function ErpAppShell() {
                   if (updatedRes) setSelectedReservation(updatedRes);
                   setInventoryRefreshSignal((n) => n + 1);
                   setReservationRefreshSignal((n) => n + 1);
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "driver_delivery" ? (
+              <DriverDeliveryPanel
+                sites={activeSites}
+                canDispatch={canDispatch}
+                canDriver={canDriver}
+                operatorName={currentUserName}
+                isOnline={isOnline}
+                refreshSignal={driverRefreshSignal + scheduleRefreshSignal}
+                onChanged={() => {
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setInventoryRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
+                }}
+              />
+            ) : activeTab === "carrier_delivery" ? (
+              <CarrierDeliveryPanel
+                sites={activeSites}
+                canOperateCarrier={canExternalCarrier}
+                isOnline={isOnline}
+                refreshSignal={carrierRefreshSignal + scheduleRefreshSignal}
+                onChanged={() => {
                   setScheduleRefreshSignal((n) => n + 1);
                   setCalendarRefreshSignal((n) => n + 1);
                 }}

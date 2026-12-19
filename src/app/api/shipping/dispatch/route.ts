@@ -1,0 +1,310 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
+import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import { recordAuditLog, recordAuditLogsBatch } from "@/lib/auditLog";
+import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
+import type { ProductionScheduleItem } from "@/types/erp";
+
+/**
+ * 外務配送查詢與派單 API
+ * - GET: 取得已完工之「外務配送」清單（分：未派單 ready_dispatch / 已派單 dispatched / 已送達 shipped）＋ 可派外務名單
+ * - PATCH: 行政批次派單(assign)、外務自行認領(claim)、退回未派(unassign)、配送異常(report_issue / clear_issue)
+ */
+export async function GET(req: NextRequest) {
+  const auth = await requireStaff(req);
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ items: [], drivers: [] });
+  }
+
+  try {
+    const supabase = getSupabaseServerClient();
+    const canDispatch = Boolean(session.is_admin || session.can_dispatch);
+
+    const [schedRes, staffRes, deptRes] = await Promise.all([
+      supabase
+        .from("production_schedules")
+        .select("*")
+        .eq("is_voided", false)
+        .eq("status", "已完成")
+        .eq("order_purpose", "customer")
+        .in("delivery_method", ["外務配送", "公司送貨"])
+        .gte("ship_date", getTaiwanDateOffsetIso(-90))
+        .order("ship_date", { ascending: true })
+        .order("dispatch_order", { ascending: true })
+        .limit(400),
+      supabase
+        .from("staff_members")
+        .select("id, display_name, department_id, is_admin, can_driver, is_active, sort_order")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+      supabase.from("departments").select("id, name"),
+    ]);
+
+    if (schedRes.error) {
+      return NextResponse.json({ error: schedRes.error.message, items: [], drivers: [] }, { status: 500 });
+    }
+
+    const deptMap = new Map<string, string>();
+    for (const d of deptRes.data ?? []) {
+      deptMap.set(d.id, d.name);
+    }
+
+    // 可派單外務名單：凡勾選「外務配送」權限，或所屬單位為「外務」之在職同事自動入列
+    const drivers = (staffRes.data ?? [])
+      .filter((m) => {
+        const deptName = m.department_id ? deptMap.get(m.department_id) || "" : "";
+        return Boolean(m.can_driver) || deptName === "外務";
+      })
+      .map((m) => m.display_name as string);
+
+    const rawRows = (schedRes.data ?? []) as ProductionScheduleItem[];
+    const skus = Array.from(new Set(rawRows.map((r) => String(r.sku || "").trim()).filter(Boolean)));
+    const catMap = new Map<string, { spec_summary: string; unit: string; nature: string; attribute: string }>();
+
+    if (skus.length > 0) {
+      const { data: cats } = await supabase
+        .from("product_catalog")
+        .select("sku, spec_summary, unit, nature, attribute")
+        .in("sku", skus);
+      for (const c of cats ?? []) {
+        catMap.set(c.sku, {
+          spec_summary: c.spec_summary || c.sku,
+          unit: c.unit || "支",
+          nature: c.nature || "",
+          attribute: c.attribute || "",
+        });
+      }
+    }
+
+    const enriched = rawRows
+      .map((r) => {
+        const cat = catMap.get(String(r.sku || "").trim());
+        const normalizedShipping =
+          r.shipping_status === "shipped"
+            ? "shipped"
+            : r.assigned_driver
+            ? "dispatched"
+            : "ready_dispatch";
+        return {
+          ...r,
+          delivery_method: "外務配送" as const,
+          shipping_status: normalizedShipping as ProductionScheduleItem["shipping_status"],
+          spec_summary: cat?.spec_summary || r.spec_note || r.sku,
+          unit: cat?.unit || "支",
+          nature: cat?.nature || "",
+          attribute: cat?.attribute || "",
+        };
+      })
+      .filter((r) => {
+        // 非派單人員（純外務司機）：「未派單」全部可見以便認領；「已派單／已送達」僅看自己的單
+        if (canDispatch) return true;
+        if (r.shipping_status === "ready_dispatch") return true;
+        return r.assigned_driver === session.display_name || r.shipped_by === session.display_name;
+      });
+
+    return NextResponse.json({
+      items: enriched,
+      drivers,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "讀取外務配送清單失敗", items: [], drivers: [] },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const auth = await requireStaffPerm(
+    req,
+    (s) => Boolean(s.can_dispatch || s.can_driver),
+    "您的帳號無外務配送或派單權限"
+  );
+  if (!auth.ok) return auth.response;
+  const session = auth.session;
+
+  if (!isSupabaseConfigured()) {
+    return NextResponse.json({ error: "尚未設定 Supabase" }, { status: 503 });
+  }
+
+  try {
+    const body = (await req.json()) as {
+      action?: "assign" | "claim" | "unassign" | "report_issue" | "clear_issue";
+      ids?: string[];
+      id?: string;
+      driver_name?: string;
+      dispatch_note?: string;
+      dispatch_order?: number;
+      delivery_issue?: string;
+    };
+
+    const supabase = getSupabaseServerClient();
+    const canDispatch = Boolean(session.is_admin || session.can_dispatch);
+    const ids = Array.isArray(body.ids)
+      ? body.ids.map((x) => String(x || "").trim()).filter(Boolean)
+      : body.id
+      ? [String(body.id).trim()]
+      : [];
+
+    if (ids.length === 0) {
+      return NextResponse.json({ error: "請選擇至少一筆配送單" }, { status: 400 });
+    }
+
+    // 1. 行政／生管批次派單
+    if (body.action === "assign") {
+      if (!canDispatch) {
+        return NextResponse.json({ error: "僅具備「派單權限」的同事可指派外務" }, { status: 403 });
+      }
+      const driverName = (body.driver_name || "").trim();
+      if (!driverName) {
+        return NextResponse.json({ error: "請選擇要指派的外務同事" }, { status: 400 });
+      }
+      const note = (body.dispatch_note || "").trim();
+      const nowIso = new Date().toISOString();
+
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({
+          shipping_status: "dispatched",
+          assigned_driver: driverName,
+          assigned_at: nowIso,
+          assigned_by: session.display_name,
+          ...(note ? { dispatch_note: note } : {}),
+          ...(typeof body.dispatch_order === "number" ? { dispatch_order: body.dispatch_order } : {}),
+          delivery_issue: "",
+        })
+        .in("id", ids)
+        .neq("shipping_status", "shipped");
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: "行政派單",
+          detail_text: `指派外務：${driverName}${note ? `｜備註：${note}` : ""}`,
+          operator_name: session.display_name,
+        }))
+      );
+      return NextResponse.json({ ok: true, count: ids.length });
+    }
+
+    // 2. 外務從「未派單」自行認領
+    if (body.action === "claim") {
+      const nowIso = new Date().toISOString();
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({
+          shipping_status: "dispatched",
+          assigned_driver: session.display_name,
+          assigned_at: nowIso,
+          assigned_by: session.display_name,
+          delivery_issue: "",
+        })
+        .in("id", ids)
+        .eq("shipping_status", "ready_dispatch");
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: "外務自行認領",
+          detail_text: `由 ${session.display_name} 從未派單認領配送`,
+          operator_name: session.display_name,
+        }))
+      );
+      return NextResponse.json({ ok: true, count: ids.length });
+    }
+
+    // 3. 退回未派單
+    if (body.action === "unassign") {
+      let query = supabase
+        .from("production_schedules")
+        .update({
+          shipping_status: "ready_dispatch",
+          assigned_driver: "",
+          assigned_at: null,
+          assigned_by: "",
+          dispatch_order: 0,
+        })
+        .in("id", ids)
+        .neq("shipping_status", "shipped");
+
+      if (!canDispatch) {
+        query = query.eq("assigned_driver", session.display_name);
+      }
+      const { error } = await query;
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: "退回未派單",
+          detail_text: "取消派單，恢復待派狀態",
+          operator_name: session.display_name,
+        }))
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    // 4. 外務現場回報配送異常（如工地無人收貨／拒收）
+    if (body.action === "report_issue") {
+      const reason = (body.delivery_issue || "").trim();
+      if (!reason) {
+        return NextResponse.json({ error: "請填寫配送異常原因" }, { status: 400 });
+      }
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({ delivery_issue: reason })
+        .in("id", ids);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: ids[0],
+        action_label: "配送異常回報",
+        detail_text: reason,
+        operator_name: session.display_name,
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    // 5. 行政解除配送異常
+    if (body.action === "clear_issue") {
+      if (!canDispatch) {
+        return NextResponse.json({ error: "僅具派單權限可解除異常" }, { status: 403 });
+      }
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({ delivery_issue: "" })
+        .in("id", ids);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: ids[0],
+        action_label: "解除配送異常",
+        detail_text: "已處理完畢",
+        operator_name: session.display_name,
+      });
+      return NextResponse.json({ ok: true });
+    }
+
+    return NextResponse.json({ error: "不支援的操作" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "外務配送操作失敗" },
+      { status: 500 }
+    );
+  }
+}
