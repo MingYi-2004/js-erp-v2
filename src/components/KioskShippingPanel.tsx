@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { QuantityInput } from "@/components/QuantityInput";
 import { SafeFormModal } from "@/components/SafeFormModal";
+import { ShippingFulfillModal, type FulfillTarget } from "@/components/ShippingFulfillModal";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -185,6 +186,7 @@ export function KioskShippingPanel({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [successBanner, setSuccessBanner] = useState<string>("");
+  const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
   // 置中浮窗左右滑動關閉支援（與全站浮窗一致）
   const [modalSwipeX, setModalSwipeX] = useState(0);
@@ -519,13 +521,24 @@ export function KioskShippingPanel({
   };
 
   const toggleSelectPickup = (s: PickupSchedule) => {
-    if (pickedPickup?.id === s.id) {
-      setPickedPickup(null);
-      setPickedRes(null);
-      onSelectPickup(null);
-      return;
+    onSelectPickup(s);
+    onSelectReservation(null);
+    setPickedRes(null);
+    setPickedPickup(null);
+    if (canShipKiosk) {
+      setFulfillTarget({
+        sourceType: "schedule",
+        sourceId: s.id,
+        customerName: s.customer_name,
+        moNo: s.shanghua_mo_no || undefined,
+        sku: s.sku || "",
+        specSummary: s.spec_summary || s.spec_note || s.sku || "",
+        unit: s.unit || "支",
+        orderedQty: Math.max(1, s.main_qty + s.part_qty),
+        siteCode: s.factory_code,
+        dueDate: s.ship_date,
+      });
     }
-    selectPickup(s);
   };
 
   const renderShippingModalContent = () => (
@@ -703,15 +716,41 @@ export function KioskShippingPanel({
 
       {/* 送出按鈕 */}
       {canShipKiosk ? (
-        <button
-          type="button"
-          disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
-          onClick={() => void handleConfirmShip()}
-          className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
-        >
-          {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-          {isOnline ? "確認出貨扣帳" : "離線暫停"}
-        </button>
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={submitting || !isOnline || !activeSku || !siteCode || !operator || qty <= 0}
+            onClick={() => void handleConfirmShip()}
+            className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm disabled:opacity-35 transition-opacity whitespace-nowrap"
+          >
+            {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+            {isOnline ? "確認正常出貨扣帳" : "離線暫停"}
+          </button>
+          {pickedRes && (
+            <button
+              type="button"
+              onClick={() => {
+                const r = pickedRes;
+                closeShippingModal();
+                setFulfillTarget({
+                  sourceType: "reservation",
+                  sourceId: r.id,
+                  customerName: r.customer_project,
+                  moNo: r.mo_no || r.sales_order_no || undefined,
+                  sku: r.sku,
+                  specSummary: r.spec_summary || r.sku,
+                  unit: r.unit || "支",
+                  orderedQty: r.remaining_qty,
+                  siteCode: r.site_code,
+                  dueDate: r.due_date,
+                });
+              }}
+              className="w-full rounded-lg border border-amber-500/70 bg-amber-50/70 px-3 py-2 text-[11px] font-bold text-amber-900 hover:bg-amber-100/80 transition-colors"
+            >
+              現場臨時追加減 / 無庫存開排程 / 借調他客補單 →
+            </button>
+          )}
+        </div>
       ) : (
         <div className="w-full min-h-[42px] flex items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--secondary)] px-3 text-xs font-medium text-[var(--muted-foreground)] whitespace-nowrap">
           僅供檢視（無出貨權限）
@@ -1413,6 +1452,25 @@ export function KioskShippingPanel({
           </div>
         </div>
       )}
+
+      <ShippingFulfillModal
+        open={Boolean(fulfillTarget)}
+        channel="pickup"
+        target={fulfillTarget}
+        sites={activeSites}
+        operators={operatorChoices}
+        defaultOperator={operator}
+        isOnline={isOnline}
+        onClose={() => setFulfillTarget(null)}
+        onSuccess={(summary) => {
+          setSuccessBanner(summary);
+          setFulfillTarget(null);
+          onSelectPickup(null);
+          onSelectReservation(null);
+          void loadLists();
+          onShipped(null);
+        }}
+      />
 
       {/* 貼心提醒：當日誤點取貨退回視窗（強制選操作人員 + 填退回原因） */}
       <SafeFormModal

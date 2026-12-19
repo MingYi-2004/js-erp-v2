@@ -28,10 +28,13 @@ export async function GET(req: NextRequest) {
       .limit(pickupOnly ? 200 : 80);
 
     if (pickupOnly) {
-      // 客戶自取僅顯示近 30 天與未來單據，避免歷史舊單塞滿上限導致新單消失
+      // 僅顯示「已製作完成」且尚未出貨結單之客戶自取排程（近 60 天與未來）
       query = query
         .eq("delivery_method", "客戶自取")
-        .gte("ship_date", getTaiwanDateOffsetIso(-30));
+        .eq("status", "已完成")
+        .neq("shipping_status", "shipped")
+        .neq("shipping_status", "closed_restock")
+        .gte("ship_date", getTaiwanDateOffsetIso(-60));
     } else if (sku) {
       query = query.eq("sku", sku).neq("status", "已完成");
     } else {

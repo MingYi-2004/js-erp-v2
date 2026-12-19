@@ -3621,6 +3621,8 @@ export function ErpAppShell() {
                   if (updatedRes) setSelectedReservation(updatedRes);
                   setInventoryRefreshSignal((n) => n + 1);
                   setReservationRefreshSignal((n) => n + 1);
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
                 }}
               />
             ) : activeTab === "calendar" ? (
