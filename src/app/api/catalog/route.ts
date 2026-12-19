@@ -8,6 +8,22 @@ const SELECT_COLUMNS =
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
+function getSurfacePriority(
+  item: Pick<CatalogItem, "surface_treatment" | "spec_summary">
+): number {
+  const s = `${item.surface_treatment || ""} ${item.spec_summary || ""}`;
+  if (s.includes("粉體") || s.includes("烤漆")) return 2;
+  if (s.includes("陽極") || s.includes("原色")) return 0;
+  return 1;
+}
+
+function compareCatalogBySurface(a: CatalogItem, b: CatalogItem): number {
+  const pa = getSurfacePriority(a);
+  const pb = getSurfacePriority(b);
+  if (pa !== pb) return pa - pb;
+  return a.sku.localeCompare(b.sku);
+}
+
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
   if (!auth.ok) return auth.response;
@@ -53,10 +69,12 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabaseServerClient();
 
-    // 智慧前綴模式（供預扣單／入出庫品項下拉搜尋）：先撈編號開頭完全相符的料號，再補模糊結果
+    // 智慧前綴模式（供預扣單／入出庫／排程品項下拉搜尋）：先撈編號開頭完全相符的料號，再補模糊結果
+    // 排序規則：陽極處理／原色優先，其餘無烤漆次之，粉體烤漆排最後
     if (smartPrefix && q) {
       const firstToken = q.split(/\s+/)[0] || "";
       const isCodeLike = /^[A-Za-z0-9\-+]+$/.test(firstToken);
+      const fetchPool = Math.max(pageSize * 5, 250);
       const merged: CatalogItem[] = [];
       const seen = new Set<string>();
 
@@ -67,7 +85,7 @@ export async function GET(req: NextRequest) {
           .eq("is_disabled", false)
           .ilike("sku", `${firstToken}%`)
           .order("sku", { ascending: true })
-          .limit(pageSize);
+          .limit(fetchPool);
 
         if (stockableOnly) prefixQ = prefixQ.eq("is_stockable", true);
         if (nature && nature !== "ALL") prefixQ = prefixQ.eq("nature", nature);
@@ -79,8 +97,11 @@ export async function GET(req: NextRequest) {
         }
 
         const { data: prefixRows } = await prefixQ;
-        for (const row of (prefixRows ?? []) as CatalogItem[]) {
-          if (!seen.has(row.sku)) {
+        const sortedPrefix = [...((prefixRows ?? []) as CatalogItem[])].sort(
+          compareCatalogBySurface
+        );
+        for (const row of sortedPrefix) {
+          if (!seen.has(row.sku) && merged.length < pageSize) {
             seen.add(row.sku);
             merged.push(row);
           }
@@ -93,7 +114,7 @@ export async function GET(req: NextRequest) {
           .select(SELECT_COLUMNS)
           .eq("is_disabled", false)
           .order("sku", { ascending: true })
-          .limit(pageSize);
+          .limit(fetchPool);
 
         if (stockableOnly) fuzzyQ = fuzzyQ.eq("is_stockable", true);
         if (nature && nature !== "ALL") fuzzyQ = fuzzyQ.eq("nature", nature);
@@ -103,7 +124,10 @@ export async function GET(req: NextRequest) {
         }
 
         const { data: fuzzyRows } = await fuzzyQ;
-        for (const row of (fuzzyRows ?? []) as CatalogItem[]) {
+        const sortedFuzzy = [...((fuzzyRows ?? []) as CatalogItem[])].sort(
+          compareCatalogBySurface
+        );
+        for (const row of sortedFuzzy) {
           if (!seen.has(row.sku) && merged.length < pageSize) {
             seen.add(row.sku);
             merged.push(row);
@@ -180,6 +204,40 @@ export async function GET(req: NextRequest) {
     if (nature) {
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
+      if (q) {
+        const { data, count, error } = await applyCommonFilters(
+          supabase.from("product_catalog").select(SELECT_COLUMNS, { count: "exact" })
+        )
+          .eq("nature", nature)
+          .order("sku", { ascending: true })
+          .limit(500);
+
+        if (error) {
+          return NextResponse.json(
+            {
+              configured: true,
+              items: [],
+              total: 0,
+              page,
+              pageSize,
+              elapsedMs: Date.now() - startedAt,
+              error: error.message,
+            } satisfies CatalogSearchResponse,
+            { status: 500 }
+          );
+        }
+
+        const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+        return NextResponse.json({
+          configured: true,
+          items: sorted.slice(from, to + 1),
+          total: count ?? sorted.length,
+          page,
+          pageSize,
+          elapsedMs: Date.now() - startedAt,
+        } satisfies CatalogSearchResponse);
+      }
+
       const { data, count, error } = await applyCommonFilters(
         supabase.from("product_catalog").select(SELECT_COLUMNS, { count: "exact" })
       )
@@ -202,9 +260,10 @@ export async function GET(req: NextRequest) {
         );
       }
 
+      const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
       return NextResponse.json({
         configured: true,
-        items: (data ?? []) as CatalogItem[],
+        items: sorted,
         total: count ?? 0,
         page,
         pageSize,
@@ -231,6 +290,34 @@ export async function GET(req: NextRequest) {
 
     const total = countResults.reduce((acc, c) => acc + c.count, 0);
     const globalOffset = (page - 1) * pageSize;
+
+    // 有輸入關鍵字或產編且總筆數適中時，跨頁統一將陽極處理／原色排前、粉體烤漆排最後
+    if (q && total > 0 && total <= 800) {
+      const allBuckets = await Promise.all(
+        countResults
+          .filter((b) => b.count > 0)
+          .map(async (b) => {
+            const { data, error } = await applyCommonFilters(
+              supabase.from("product_catalog").select(SELECT_COLUMNS)
+            )
+              .eq("nature", b.nature)
+              .order("sku", { ascending: true })
+              .limit(800);
+            if (error) throw error;
+            return [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+          })
+      );
+      const combined = allBuckets.flat();
+      return NextResponse.json({
+        configured: true,
+        items: combined.slice(globalOffset, globalOffset + pageSize),
+        total,
+        page,
+        pageSize,
+        elapsedMs: Date.now() - startedAt,
+      } satisfies CatalogSearchResponse);
+    }
+
     let remainingToTake = pageSize;
     let cursor = 0;
 
@@ -261,7 +348,7 @@ export async function GET(req: NextRequest) {
           .order("sku", { ascending: true })
           .range(task.from, task.to);
         if (error) throw error;
-        return (data ?? []) as CatalogItem[];
+        return [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
       })
     );
 
