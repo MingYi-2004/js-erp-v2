@@ -135,20 +135,22 @@ BEGIN
   END IF;
 END $$;
 
--- 5. 外車配送出貨單照片歸檔表（預留第二階段 Gemini API 掃描配單與 Supabase Storage 資料夾）
+-- 5. 外車配送出貨單照片歸檔表（相容 001 既有表結構並擴充 Gemini API 掃描配單欄位）
 CREATE TABLE IF NOT EXISTS shipment_photos (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  schedule_id   UUID REFERENCES production_schedules(id) ON DELETE SET NULL,
-  mo_no         TEXT NOT NULL DEFAULT '',
-  customer_name TEXT NOT NULL DEFAULT '',
-  ship_date     DATE,
   storage_path  TEXT NOT NULL DEFAULT '',
-  folder_label  TEXT NOT NULL DEFAULT '',
-  matched_by    TEXT NOT NULL DEFAULT 'manual' CHECK (matched_by IN ('ai', 'manual')),
-  ai_raw_json   JSONB,
-  uploaded_by   TEXT NOT NULL DEFAULT '',
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE shipment_photos
+  ADD COLUMN IF NOT EXISTS schedule_id   UUID REFERENCES production_schedules(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS mo_no         TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS customer_name TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS ship_date     DATE,
+  ADD COLUMN IF NOT EXISTS folder_label  TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS matched_by    TEXT NOT NULL DEFAULT 'manual',
+  ADD COLUMN IF NOT EXISTS ai_raw_json   JSONB,
+  ADD COLUMN IF NOT EXISTS uploaded_by   TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_shipment_photos_sched
   ON shipment_photos (schedule_id, created_at DESC);
