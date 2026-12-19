@@ -137,7 +137,6 @@ export function StocktakePanel({
   const [addAttr, setAddAttr] = useState("");
   const [addUnit, setAddUnit] = useState("只");
   const [addQty, setAddQty] = useState(1);
-  const [boxCalcOpen, setBoxCalcOpen] = useState(false);
   const [boxPerUnit, setBoxPerUnit] = useState("");
   const [boxCount, setBoxCount] = useState("");
   const [boxLoose, setBoxLoose] = useState("");
@@ -281,7 +280,6 @@ export function StocktakePanel({
     setAddAttr("");
     setAddUnit("只");
     setAddQty(1);
-    setBoxCalcOpen(false);
     setBoxPerUnit("");
     setBoxCount("");
     setBoxLoose("");
@@ -345,7 +343,7 @@ export function StocktakePanel({
       const cntNum = parseInt(boxCount || "0", 10) || 0;
       const looseNum = parseInt(boxLoose || "0", 10) || 0;
       const formulaText =
-        boxCalcOpen && perNum > 0 && cntNum > 0
+        perNum > 0 && cntNum > 0
           ? `${perNum}×${cntNum}${looseNum > 0 ? `+${looseNum}` : ""}=${addQty}`
           : "";
       const finalNote = [formulaText, addNote.trim()].filter(Boolean).join("｜");
@@ -910,7 +908,7 @@ export function StocktakePanel({
               type="button"
               disabled={!isOnline || !activeSession}
               onClick={openAddModal}
-              className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+              className="hidden md:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
               新增盤點
@@ -1599,94 +1597,79 @@ export function StocktakePanel({
             </div>
           )}
 
-          {/* 盤點數量 ＋ 手機箱數快算（每箱數 × 箱數 ＋ 散裝） */}
+          {/* 盤點數量 ＋ 手機箱數快算（常駐展開：每箱數 × 箱數 ＋ 散裝） */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="font-semibold">盤點數量</label>
-              <button
-                type="button"
-                onClick={() => setBoxCalcOpen((v) => !v)}
-                className={`rounded-md border px-2 py-0.5 text-[11px] font-bold transition-colors ${
-                  boxCalcOpen
-                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "border-[var(--border)] bg-[var(--background)] text-[var(--primary)] hover:bg-[var(--secondary)]"
-                }`}
-              >
-                {boxCalcOpen ? "收合箱數快算" : "箱數快算 (×箱+散)"}
-              </button>
-            </div>
-            {boxCalcOpen && (
-              <div className="rounded-lg border border-[var(--primary)]/50 bg-[var(--site-js1-bg)]/45 p-2.5 space-y-1.5">
-                <div className="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-1.5">
-                  <div>
-                    <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
-                      每箱數
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={boxPerUnit}
-                      onChange={(e) => {
-                        const v = e.target.value.replace(/[^0-9]/g, "");
-                        setBoxPerUnit(v);
-                        const total =
-                          (parseInt(v || "0", 10) || 0) * (parseInt(boxCount || "0", 10) || 0) +
-                          (parseInt(boxLoose || "0", 10) || 0);
-                        setAddQty(total);
-                      }}
-                      placeholder="50"
-                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
-                    />
+            <label className="block font-semibold">盤點數量</label>
+            <div className="rounded-lg border border-[var(--primary)]/50 bg-[var(--site-js1-bg)]/45 p-2.5 space-y-1.5">
+              <div className="grid grid-cols-[1fr_auto_1fr_auto_1fr] items-center gap-1.5">
+                <div>
+                  <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
+                    每箱數
                   </div>
-                  <span className="pt-4 font-bold text-[var(--muted-foreground)]">×</span>
-                  <div>
-                    <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
-                      箱數
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={boxCount}
-                      onChange={(e) => {
-                        const v = e.target.value.replace(/[^0-9]/g, "");
-                        setBoxCount(v);
-                        const total =
-                          (parseInt(boxPerUnit || "0", 10) || 0) * (parseInt(v || "0", 10) || 0) +
-                          (parseInt(boxLoose || "0", 10) || 0);
-                        setAddQty(total);
-                      }}
-                      placeholder="8"
-                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
-                    />
-                  </div>
-                  <span className="pt-4 font-bold text-[var(--muted-foreground)]">＋</span>
-                  <div>
-                    <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
-                      散裝
-                    </div>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={boxLoose}
-                      onChange={(e) => {
-                        const v = e.target.value.replace(/[^0-9]/g, "");
-                        setBoxLoose(v);
-                        const total =
-                          (parseInt(boxPerUnit || "0", 10) || 0) *
-                            (parseInt(boxCount || "0", 10) || 0) +
-                          (parseInt(v || "0", 10) || 0);
-                        setAddQty(total);
-                      }}
-                      placeholder="12"
-                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
-                    />
-                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={boxPerUnit}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9]/g, "");
+                      setBoxPerUnit(v);
+                      const total =
+                        (parseInt(v || "0", 10) || 0) * (parseInt(boxCount || "0", 10) || 0) +
+                        (parseInt(boxLoose || "0", 10) || 0);
+                      setAddQty(total);
+                    }}
+                    placeholder="50"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
+                  />
                 </div>
-                <div className="text-right font-mono text-[11px] font-bold text-[var(--primary)]">
-                  自動加總 ＝ {addQty} {addUnit || "只"}（儲存時自動附記算式至備註）
+                <span className="pt-4 font-bold text-[var(--muted-foreground)]">×</span>
+                <div>
+                  <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
+                    箱數
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={boxCount}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9]/g, "");
+                      setBoxCount(v);
+                      const total =
+                        (parseInt(boxPerUnit || "0", 10) || 0) * (parseInt(v || "0", 10) || 0) +
+                        (parseInt(boxLoose || "0", 10) || 0);
+                      setAddQty(total);
+                    }}
+                    placeholder="8"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
+                  />
+                </div>
+                <span className="pt-4 font-bold text-[var(--muted-foreground)]">＋</span>
+                <div>
+                  <div className="mb-0.5 text-[10px] text-[var(--muted-foreground)] text-center">
+                    散裝
+                  </div>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={boxLoose}
+                    onChange={(e) => {
+                      const v = e.target.value.replace(/[^0-9]/g, "");
+                      setBoxLoose(v);
+                      const total =
+                        (parseInt(boxPerUnit || "0", 10) || 0) *
+                          (parseInt(boxCount || "0", 10) || 0) +
+                        (parseInt(v || "0", 10) || 0);
+                      setAddQty(total);
+                    }}
+                    placeholder="12"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-center font-mono text-sm font-bold"
+                  />
                 </div>
               </div>
-            )}
+              <div className="text-right font-mono text-[11px] font-bold text-[var(--primary)]">
+                自動加總 ＝ {addQty} {addUnit || "只"}（儲存時自動附記算式至備註）
+              </div>
+            </div>
             <QuantityInput
               size="md"
               min={0}
@@ -2334,6 +2317,18 @@ export function StocktakePanel({
         onConfirm={() => void handleDeleteGroup()}
         onCancel={() => setDeleteGroupTarget(null)}
       />
+      {/* 手機端右下角懸浮「新增盤點」按鈕（大拇指好按不擋內容） */}
+      {activeSession && (
+        <button
+          type="button"
+          disabled={!isOnline}
+          onClick={openAddModal}
+          className="md:hidden fixed right-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-40"
+        >
+          <Plus className="h-4 w-4" />
+          新增盤點
+        </button>
+      )}
     </div>
   );
 }
