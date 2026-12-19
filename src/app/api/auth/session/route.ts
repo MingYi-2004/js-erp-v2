@@ -144,7 +144,7 @@ export async function GET(req: NextRequest) {
       can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
       visible_tabs: isAdmin
         ? null
-        : Array.isArray(liveMember.visible_tabs) && liveMember.visible_tabs.length > 0
+        : Array.isArray(liveMember.visible_tabs)
         ? liveMember.visible_tabs
         : ["catalog", "calendar", "comms"],
     };
@@ -262,7 +262,7 @@ export async function POST(req: NextRequest) {
         can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
         visible_tabs: isAdmin
           ? null
-          : Array.isArray(member.visible_tabs) && member.visible_tabs.length > 0
+          : Array.isArray(member.visible_tabs)
           ? member.visible_tabs
           : ["catalog", "calendar", "comms"],
         iat: nowMs,

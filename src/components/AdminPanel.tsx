@@ -614,7 +614,7 @@ export function AdminPanel({
     });
     setStVisibleTabs(
       m
-        ? Array.isArray(m.visible_tabs) && m.visible_tabs.length > 0
+        ? Array.isArray(m.visible_tabs)
           ? m.visible_tabs
           : [...ALL_STANDARD_TABS]
         : [...BASIC_DEFAULT_TABS]
@@ -1979,6 +1979,31 @@ export function AdminPanel({
                     <button
                       type="button"
                       onClick={() => {
+                        setStVisibleTabs([]);
+                        setStPerms((prev) => ({
+                          ...prev,
+                          can_manage_catalog: false,
+                          can_stock_tx: false,
+                          can_transfer: false,
+                          can_schedule: false,
+                          can_confirm_mo: false,
+                          can_stock_plan: false,
+                          can_reserve: false,
+                          can_ship_kiosk: false,
+                          can_dispatch: false,
+                          can_driver: false,
+                          can_external_carrier: false,
+                          can_order_supplier: false,
+                        }));
+                      }}
+                      className="font-medium text-[var(--error)] hover:underline"
+                    >
+                      全部關閉
+                    </button>
+                    <span className="text-[var(--border)]">|</span>
+                    <button
+                      type="button"
+                      onClick={() => {
                         setStVisibleTabs([...BASIC_DEFAULT_TABS]);
                         setStPerms((prev) => ({
                           ...prev,
@@ -2018,9 +2043,7 @@ export function AdminPanel({
 
                     const setMode = (next: "hide" | "view" | "op") => {
                       if (next === "hide") {
-                        setStVisibleTabs((prev) =>
-                          prev.length > 1 ? prev.filter((x) => x !== cfg.id) : prev
-                        );
+                        setStVisibleTabs((prev) => prev.filter((x) => x !== cfg.id));
                         if (cfg.opKey) {
                           setStPerms((prev) => ({ ...prev, [String(cfg.opKey)]: false }));
                         }

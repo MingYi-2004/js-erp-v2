@@ -244,10 +244,9 @@ export async function POST(req: NextRequest) {
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
-      visible_tabs:
-        Array.isArray(body.visible_tabs) && body.visible_tabs.length > 0
-          ? body.visible_tabs
-          : [...DEFAULT_STAFF_VISIBLE_TABS],
+      visible_tabs: Array.isArray(body.visible_tabs)
+        ? body.visible_tabs
+        : [...DEFAULT_STAFF_VISIBLE_TABS],
       is_active: true,
     };
 

@@ -304,7 +304,7 @@ export function ErpAppShell() {
     if (item.id === "admin") return false;
     if (isAdminAccount) return true;
     const allowed = sessionUser?.visible_tabs;
-    if (!Array.isArray(allowed) || allowed.length === 0) {
+    if (!Array.isArray(allowed)) {
       return BASIC_VISIBLE_TABS.includes(item.id);
     }
     return allowed.includes(item.id);
@@ -3616,7 +3616,15 @@ export function ErpAppShell() {
             onClick={handleMainBlankClick}
             className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-20 md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
           >
-            {activeTab === "catalog" ? (
+            {!isAdminAccount && visibleNavItems.length === 0 ? (
+              <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--card)] py-16 px-4 text-center space-y-2 text-xs text-[var(--muted-foreground)]">
+                <ShieldCheck className="mx-auto h-8 w-8 opacity-40" />
+                <div className="font-bold text-sm text-[var(--foreground)]">
+                  目前帳號尚未開放任何功能頁面
+                </div>
+                <div>請聯繫管理者於「權限管理」為您開通所需頁面。</div>
+              </div>
+            ) : activeTab === "catalog" ? (
               <CatalogLookupPanel
                 selectedItem={selectedItem}
                 onSelectItem={handleSelectCatalogItem}
