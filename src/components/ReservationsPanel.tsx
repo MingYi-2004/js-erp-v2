@@ -155,6 +155,7 @@ export function ReservationsPanel({
   const siteCodes = activeSites.map((s) => s.code);
   const [items, setItems] = useState<ReservationItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [q, setQ] = useState("");
   const [resTab, setResTab] = useState<"active" | "history">("active");
@@ -184,7 +185,8 @@ export function ReservationsPanel({
   const today = useMemo(() => getTodayIso(), []);
 
   const fetchReservations = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
       const res = await fetch(`/api/reservations?includeVoided=${showVoided ? "true" : "false"}`, {
@@ -193,15 +195,16 @@ export function ReservationsPanel({
       const json = (await res.json()) as { items?: ReservationItem[]; error?: string };
       if (!res.ok) {
         setErrorMsg(json.error || "讀取預扣單失敗");
-        setItems([]);
+        if (isInitial) setItems([]);
         return;
       }
       setItems(json.items ?? []);
+      hasLoadedRef.current = true;
     } catch {
       setErrorMsg("連線失敗");
-      setItems([]);
+      if (isInitial) setItems([]);
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, [showVoided]);
 

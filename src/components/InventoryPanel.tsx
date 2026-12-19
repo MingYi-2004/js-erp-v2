@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Plus,
@@ -301,9 +301,11 @@ export function InventoryPanel({
   const [items, setItems] = useState<ActiveInventoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+  const hasLoadedInvRef = useRef(false);
 
   const fetchInventory = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedInvRef.current;
+    if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
       const params = new URLSearchParams();
@@ -315,15 +317,16 @@ export function InventoryPanel({
       const json = (await res.json()) as { items?: ActiveInventoryItem[]; error?: string };
       if (!res.ok) {
         setErrorMsg(json.error || "讀取庫存失敗");
-        setItems([]);
+        if (isInitial) setItems([]);
         return;
       }
       setItems(json.items ?? []);
+      hasLoadedInvRef.current = true;
     } catch {
       setErrorMsg("連線失敗");
-      setItems([]);
+      if (isInitial) setItems([]);
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, [q, siteFilter, alertOnly]);
 

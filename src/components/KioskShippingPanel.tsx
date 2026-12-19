@@ -150,6 +150,7 @@ export function KioskShippingPanel({
   const [pickupSchedules, setPickupSchedules] = useState<PickupSchedule[]>([]);
   const [pickupHistory, setPickupHistory] = useState<TransactionItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
+  const hasLoadedListRef = useRef(false);
   const [searchText, setSearchText] = useState("");
 
   // 退回（當日沖銷）彈窗狀態：強制選操作人員 + 填原因
@@ -213,7 +214,8 @@ export function KioskShippingPanel({
     pickedRes?.site_code ?? pickedPickup?.factory_code ?? null;
 
   const loadLists = useCallback(async () => {
-    setLoadingList(true);
+    const isInitial = !hasLoadedListRef.current;
+    if (isInitial) setLoadingList(true);
     try {
       const [resResp, pickupResp, histResp] = await Promise.all([
         fetch("/api/reservations?activeOnly=true&includeVoided=false", { cache: "no-store" }),
@@ -226,12 +228,15 @@ export function KioskShippingPanel({
       setReservations(resJson.items ?? []);
       setPickupSchedules(pickupJson.items ?? []);
       setPickupHistory(histJson.items ?? []);
+      hasLoadedListRef.current = true;
     } catch {
-      setReservations([]);
-      setPickupSchedules([]);
-      setPickupHistory([]);
+      if (isInitial) {
+        setReservations([]);
+        setPickupSchedules([]);
+        setPickupHistory([]);
+      }
     } finally {
-      setLoadingList(false);
+      if (isInitial) setLoadingList(false);
     }
   }, []);
 

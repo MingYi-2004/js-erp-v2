@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Truck,
@@ -57,6 +57,7 @@ export function CarrierDeliveryPanel({
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [items, setItems] = useState<CarrierScheduleItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
   const [q, setQ] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
@@ -70,19 +71,21 @@ export function CarrierDeliveryPanel({
   const [submitting, setSubmitting] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const showSpinner = !silent && !hasLoadedRef.current;
+    if (showSpinner) setLoading(true);
     try {
       const res = await fetch("/api/shipping/carrier", { cache: "no-store" });
       if (!res.ok) return;
       const json = (await res.json()) as { items?: CarrierScheduleItem[] };
       setItems(json.items ?? []);
+      hasLoadedRef.current = true;
     } finally {
-      if (!silent) setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadData(false);
+    void loadData(hasLoadedRef.current);
   }, [loadData, refreshSignal]);
 
   const filtered = useMemo(() => {

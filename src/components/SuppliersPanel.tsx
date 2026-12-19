@@ -137,8 +137,11 @@ export function SuppliersPanel({
 
   const today = useMemo(() => getTodayIso(), []);
 
+  const hasLoadedRef = useRef(false);
+
   const loadData = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
       const [poRes, supRes, recRes] = await Promise.all([
@@ -157,10 +160,11 @@ export function SuppliersPanel({
         const recJson = (await recRes.json()) as { dueCount?: number };
         setRecurringDueCount(recJson.dueCount ?? 0);
       }
+      hasLoadedRef.current = true;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "連線失敗");
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, []);
 

@@ -78,6 +78,7 @@ const PAGE_PERM_MATRIX: PagePermConfig[] = [
 ];
 
 const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
+  { key: "can_dispatch", label: "外務派單" },
   { key: "can_approve_audit", label: "盤點核准" },
   { key: "can_reverse_tx", label: "帳務沖銷" },
   { key: "can_void_docs", label: "作廢單據" },
@@ -1998,9 +1999,6 @@ export function AdminPanel({
                         if (cfg.id === "inventory") {
                           setStPerms((prev) => ({ ...prev, can_transfer: false }));
                         }
-                        if (cfg.id === "driver_delivery") {
-                          setStPerms((prev) => ({ ...prev, can_dispatch: false }));
-                        }
                       } else if (next === "view") {
                         setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
                         if (cfg.opKey) {
@@ -2054,21 +2052,6 @@ export function AdminPanel({
                               <span>組長接單</span>
                             </label>
                           )}
-                          {cfg.id === "driver_delivery" && isVisible && (
-                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(stPerms.can_dispatch)}
-                                onChange={(e) =>
-                                  setStPerms((prev) => ({
-                                    ...prev,
-                                    can_dispatch: e.target.checked,
-                                  }))
-                                }
-                              />
-                              <span>派單權限</span>
-                            </label>
-                          )}
                         </div>
                         <div className="grid w-[202px] sm:w-[224px] shrink-0 grid-cols-[42px_54px_1fr] sm:grid-cols-[46px_58px_1fr] rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[10.5px] sm:text-[11px]">
                           <button
@@ -2116,8 +2099,8 @@ export function AdminPanel({
               </div>
 
               <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-                <div className="font-semibold">跨頁高風險特權</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="font-semibold">獨立派單與高風險特權</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {HIGH_RISK_PERMS.map((p) => (
                     <label
                       key={String(p.key)}
@@ -2126,14 +2109,21 @@ export function AdminPanel({
                       <input
                         type="checkbox"
                         checked={Boolean(stPerms[String(p.key)])}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const checked = e.target.checked;
                           setStPerms((prev) => ({
                             ...prev,
-                            [String(p.key)]: e.target.checked,
-                          }))
-                        }
+                            [String(p.key)]: checked,
+                          }));
+                          // 開啟「外務派單」時，自動開放檢視「外務配送」頁面以便進行派單
+                          if (p.key === "can_dispatch" && checked) {
+                            setStVisibleTabs((prev) =>
+                              prev.includes("driver_delivery") ? prev : [...prev, "driver_delivery"]
+                            );
+                          }
+                        }}
                       />
-                      <span>{p.label}</span>
+                      <span className="whitespace-nowrap">{p.label}</span>
                     </label>
                   ))}
                 </div>

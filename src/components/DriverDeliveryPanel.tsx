@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Truck,
@@ -65,6 +65,7 @@ export function DriverDeliveryPanel({
   const [items, setItems] = useState<ProductionScheduleItem[]>([]);
   const [drivers, setDrivers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
   const [q, setQ] = useState("");
   const [driverFilter, setDriverFilter] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -85,7 +86,8 @@ export function DriverDeliveryPanel({
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
   const loadData = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
+    const showSpinner = !silent && !hasLoadedRef.current;
+    if (showSpinner) setLoading(true);
     try {
       const res = await fetch("/api/shipping/dispatch", { cache: "no-store" });
       if (!res.ok) return;
@@ -95,13 +97,14 @@ export function DriverDeliveryPanel({
       };
       setItems(json.items ?? []);
       setDrivers(json.drivers ?? []);
+      hasLoadedRef.current = true;
     } finally {
-      if (!silent) setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadData(false);
+    void loadData(hasLoadedRef.current);
   }, [loadData, refreshSignal]);
 
   const filteredAll = useMemo(() => {

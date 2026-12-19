@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -66,11 +66,13 @@ export function CalendarPanel({
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
 
   const monthParam = useMemo(() => formatMonthParam(year, monthIndex), [year, monthIndex]);
 
   const loadMonth = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     try {
       const res = await fetch(`/api/calendar?month=${monthParam}`, { cache: "no-store" });
       if (!res.ok) return;
@@ -82,8 +84,9 @@ export function CalendarPanel({
       setSchedules(canViewSchedules ? json.schedules ?? [] : []);
       setReservations(canViewReservations ? json.reservations ?? [] : []);
       setPurchaseOrders(canViewSuppliers ? json.purchaseOrders ?? [] : []);
+      hasLoadedRef.current = true;
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, [monthParam, canViewSchedules, canViewReservations, canViewSuppliers]);
 

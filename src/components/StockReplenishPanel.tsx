@@ -52,6 +52,9 @@ export function StockReplenishPanel({
     () => activeSites.filter((s) => s.is_active && s.site_type === "factory"),
     [activeSites]
   );
+  const activeFactoriesRef = useRef(activeFactories);
+  activeFactoriesRef.current = activeFactories;
+  const hasLoadedRef = useRef(false);
 
   const [rules, setRules] = useState<StockReplenishRuleItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -86,7 +89,8 @@ export function StockReplenishPanel({
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadRules = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     try {
       const res = await fetch("/api/stock-plan", { cache: "no-store" });
       if (!res.ok) return;
@@ -98,19 +102,27 @@ export function StockReplenishPanel({
       setRules(list);
       setMigrationRequired(Boolean(json.migrationRequired));
 
-      const nextQty: Record<string, number> = {};
-      const nextFac: Record<string, string> = {};
-      for (const r of list) {
-        nextQty[r.id] = r.effective_qty ?? r.default_qty;
-        nextFac[r.id] = r.suggested_factory || activeFactories[0]?.code || "JS1";
-      }
-      setQtyDrafts(nextQty);
-      setFactoryDrafts(nextFac);
+      const fallbackFactory = activeFactoriesRef.current[0]?.code || "JS1";
+      setQtyDrafts((prev) => {
+        const next: Record<string, number> = {};
+        for (const r of list) {
+          next[r.id] = prev[r.id] ?? r.effective_qty ?? r.default_qty;
+        }
+        return next;
+      });
+      setFactoryDrafts((prev) => {
+        const next: Record<string, string> = {};
+        for (const r of list) {
+          next[r.id] = prev[r.id] || r.suggested_factory || fallbackFactory;
+        }
+        return next;
+      });
       setCheckedIds((prev) => prev.filter((id) => list.some((r) => r.id === id)));
+      hasLoadedRef.current = true;
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
-  }, [activeFactories]);
+  }, []);
 
   useEffect(() => {
     void loadRules();
@@ -475,23 +487,22 @@ export function StockReplenishPanel({
                     </div>
 
                     {/* 即時水位對照列 */}
-                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-[var(--background)] p-1.5 text-center font-mono text-[10px]">
+                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--background)] p-1.5 text-center font-mono text-[10px]">
                       <div>
-                        <div className="text-[var(--muted-foreground)]">現有</div>
+                        <div className="text-[var(--muted-foreground)]">各廠庫存</div>
                         <div className="font-bold text-[var(--foreground)]">{r.total_on_hand ?? 0}</div>
-                      </div>
-                      <div>
-                        <div className="text-[var(--muted-foreground)]">可用</div>
-                        <div className={`font-bold ${avail < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"}`}>
-                          {avail}
-                        </div>
+                        {(r.reserved_qty ?? 0) > 0 && (
+                          <div className="text-[9px] text-[var(--muted-foreground)]">
+                            預扣 {r.reserved_qty}
+                          </div>
+                        )}
                       </div>
                       <div>
                         <div className="text-[var(--muted-foreground)]">製作中</div>
                         <div className="font-bold text-[var(--primary)]">{inProd}</div>
                       </div>
                       <div>
-                        <div className="text-[var(--muted-foreground)]">安全</div>
+                        <div className="text-[var(--muted-foreground)]">安全庫存</div>
                         <div className="font-bold text-[var(--muted-foreground)]">{safety}</div>
                       </div>
                     </div>
@@ -551,10 +562,9 @@ export function StockReplenishPanel({
                       />
                     </th>
                     <th className="px-3 py-2 font-semibold">主體／彎頭規格</th>
-                    <th className="w-[170px] px-2 py-2 font-semibold">各廠庫存</th>
-                    <th className="w-[74px] px-2 py-2 text-right font-semibold">可用</th>
+                    <th className="w-[180px] px-2 py-2 text-right font-semibold">各廠庫存</th>
                     <th className="w-[74px] px-2 py-2 text-right font-semibold">製作中</th>
-                    <th className="w-[74px] px-2 py-2 text-right font-semibold">安全水位</th>
+                    <th className="w-[82px] px-2 py-2 text-right font-semibold">安全庫存</th>
                     <th className="w-[100px] px-2 py-2 font-semibold">指派廠區</th>
                     <th className="w-[126px] px-2 py-2 text-right font-semibold">本次補產量</th>
                     <th className="w-[76px] px-2 py-2 text-center font-semibold">操作</th>
@@ -600,8 +610,8 @@ export function StockReplenishPanel({
                             )}
                           </div>
                         </td>
-                        <td className="px-2 py-2.5">
-                          <div className="flex flex-wrap gap-1 font-mono text-[10px]">
+                        <td className="px-2 py-2.5 text-right">
+                          <div className="flex flex-wrap justify-end gap-1 font-mono text-[10px]">
                             {activeSites.map((s) => (
                               <span
                                 key={s.code}
@@ -614,13 +624,11 @@ export function StockReplenishPanel({
                               </span>
                             ))}
                           </div>
-                        </td>
-                        <td
-                          className={`px-2 py-2.5 text-right font-mono font-bold ${
-                            avail < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
-                          }`}
-                        >
-                          {avail}
+                          {(r.reserved_qty ?? 0) > 0 && (
+                            <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                              預扣 {r.reserved_qty}
+                            </div>
+                          )}
                         </td>
                         <td className="px-2 py-2.5 text-right font-mono font-bold text-[var(--primary)]">
                           {inProd}

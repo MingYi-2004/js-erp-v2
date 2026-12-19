@@ -333,6 +333,7 @@ export function ErpAppShell() {
   const [selectedReservation, setSelectedReservation] = useState<ReservationItem | null>(null);
   const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
   const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
+  const [scheduleSubTab, setScheduleSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
   const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
   const [poPrefillItem, setPoPrefillItem] = useState<{
     sku: string;
@@ -785,7 +786,10 @@ export function ErpAppShell() {
         user?: SessionPayload | null;
         hasPassword?: boolean;
       };
-      setSessionUser(json.authenticated && json.user ? json.user : null);
+      const nextUser = json.authenticated && json.user ? json.user : null;
+      setSessionUser((prev) =>
+        JSON.stringify(prev) === JSON.stringify(nextUser) ? prev : nextUser
+      );
       setCurrentAccountHasPassword(Boolean(json.hasPassword));
     } catch {
       // ignore
@@ -798,9 +802,12 @@ export function ErpAppShell() {
     void refreshAuthSession();
   }, [refreshAuthSession, orgRefreshSignal]);
 
+  const sessionUserId = sessionUser?.id ?? null;
+  const sessionUserKind = sessionUser?.kind ?? null;
+
   // 視窗切回前景與每 30 秒輕量檢查登入狀態，確保管理者執行「全員強制登出」或停用帳號時即時踢回登入畫面
   useEffect(() => {
-    if (!sessionUser) return;
+    if (!sessionUserId) return;
     const onFocusOrVisible = () => {
       if (document.visibilityState === "visible") {
         void refreshAuthSession();
@@ -818,7 +825,7 @@ export function ErpAppShell() {
       document.removeEventListener("visibilitychange", onFocusOrVisible);
       window.clearInterval(interval);
     };
-  }, [sessionUser, refreshAuthSession]);
+  }, [sessionUserId, refreshAuthSession]);
 
   const handleLogout = async () => {
     await fetch("/api/auth/session", { method: "DELETE" });
@@ -860,7 +867,7 @@ export function ErpAppShell() {
   }, []);
 
   useEffect(() => {
-    if (!sessionUser || sessionUser.kind !== "staff") return;
+    if (!sessionUserId || sessionUserKind !== "staff") return;
     refreshSummaryCounts();
     fetch("/api/admin/org", { cache: "no-store" })
       .then((r) => r.json())
@@ -870,23 +877,42 @@ export function ErpAppShell() {
           staff?: StaffMemberItem[];
           dispatchAssignments?: DispatchAssignmentItem[];
         }) => {
-          setLiveDepartments((j.departments ?? []).filter((d) => d.is_active));
-          setLiveStaff((j.staff ?? []).filter((s) => s.is_active));
-          setDispatchAssignments(j.dispatchAssignments ?? []);
+          const nextDepts = (j.departments ?? []).filter((d) => d.is_active);
+          const nextStaff = (j.staff ?? []).filter((s) => s.is_active);
+          const nextAssign = j.dispatchAssignments ?? [];
+          setLiveDepartments((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextDepts) ? prev : nextDepts
+          );
+          setLiveStaff((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextStaff) ? prev : nextStaff
+          );
+          setDispatchAssignments((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextAssign) ? prev : nextAssign
+          );
         }
       )
       .catch(() => {});
     fetch("/api/suppliers", { cache: "no-store" })
       .then((r) => r.json())
-      .then((j: { suppliers?: SupplierOption[] }) => setSuppliers(j.suppliers ?? []))
+      .then((j: { suppliers?: SupplierOption[] }) => {
+        const nextSup = j.suppliers ?? [];
+        setSuppliers((prev) =>
+          JSON.stringify(prev) === JSON.stringify(nextSup) ? prev : nextSup
+        );
+      })
       .catch(() => {});
     fetch("/api/admin/sites", { cache: "no-store" })
       .then((r) => r.json())
       .then((j: { sites?: SiteItem[] }) => {
-        if (Array.isArray(j.sites) && j.sites.length > 0) setLiveSites(j.sites);
+        if (Array.isArray(j.sites) && j.sites.length > 0) {
+          const nextSites = j.sites;
+          setLiveSites((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextSites) ? prev : nextSites
+          );
+        }
       })
       .catch(() => {});
-  }, [sessionUser, orgRefreshSignal, supplierRefreshSignal, refreshSummaryCounts]);
+  }, [sessionUserId, sessionUserKind, orgRefreshSignal, supplierRefreshSignal, refreshSummaryCounts]);
 
   const focusedSku =
     activeTab === "catalog"
@@ -2781,35 +2807,50 @@ export function ErpAppShell() {
             </div>
           )}
 
-          {/* 第四層：配送方式（外務配送 / 外車配送 / 客戶自取 / 補單製作，整張單同步切換） */}
-          {!allVoided && (
-            <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-              <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">配送 / 用途分流</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {ACTIVE_DELIVERY_METHODS.map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    disabled={!isAdminAccount && !canSchedule}
-                    onClick={() =>
-                      void handleQuickSchedulePatch(
-                        s,
-                        { action: "update", delivery_method: m },
-                        items
-                      )
-                    }
-                    className={`whitespace-nowrap rounded-lg border py-1.5 text-xs font-bold transition-colors disabled:opacity-70 ${
-                      normalizeDeliveryMethod(s.delivery_method) === m
-                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
+          {/* 第四層：配送方式（組長看板唯讀；生管週排程可同步切換） */}
+          {!allVoided && (() => {
+            const canEditDelivery =
+              scheduleSubTab !== "leader" && (isAdminAccount || canSchedule);
+            const currentMethod = normalizeDeliveryMethod(s.delivery_method);
+            return (
+              <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
+                    配送 / 用途分流
+                  </span>
+                  {!canEditDelivery && (
+                    <span className="rounded-md border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-xs font-bold text-[var(--foreground)]">
+                      {currentMethod}
+                    </span>
+                  )}
+                </div>
+                {canEditDelivery && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ACTIVE_DELIVERY_METHODS.map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() =>
+                          void handleQuickSchedulePatch(
+                            s,
+                            { action: "update", delivery_method: m },
+                            items
+                          )
+                        }
+                        className={`whitespace-nowrap rounded-lg border py-1.5 text-xs font-bold transition-colors ${
+                          currentMethod === m
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                            : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* 異常紀錄卡片 */}
@@ -3586,6 +3627,7 @@ export function ErpAppShell() {
                 }}
                 prefillItem={schedPrefillItem}
                 onConsumedPrefill={() => setSchedPrefillItem(null)}
+                onSubTabChange={setScheduleSubTab}
               />
             ) : activeTab === "stock_plan" ? (
               <StockReplenishPanel

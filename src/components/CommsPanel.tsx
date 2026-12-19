@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Search,
   Plus,
@@ -90,8 +90,11 @@ export function CommsPanel({
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  const hasLoadedRef = useRef(false);
+
   const loadData = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     try {
       const [commsRes, orgRes] = await Promise.all([
         fetch(`/api/comms?owner=${encodeURIComponent(operatorName)}`, { cache: "no-store" }),
@@ -112,8 +115,9 @@ export function CommsPanel({
       setDepartments((orgJson.departments ?? []).filter((d) => d.is_active));
       setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
       setMigrationRequired(Boolean(commsJson.migrationRequired || orgJson.migrationRequired));
+      hasLoadedRef.current = true;
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, [operatorName]);
 

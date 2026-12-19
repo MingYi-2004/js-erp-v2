@@ -290,9 +290,9 @@ export const SCHEDULE_STATUSES: ScheduleStatus[] = [
 export type DeliveryMethod = "外務配送" | "外車配送" | "客戶自取" | "補單製作" | "公司送貨";
 
 export const ACTIVE_DELIVERY_METHODS: Array<Exclude<DeliveryMethod, "公司送貨">> = [
+  "客戶自取",
   "外務配送",
   "外車配送",
-  "客戶自取",
   "補單製作",
 ];
 

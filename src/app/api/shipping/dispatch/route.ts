@@ -52,11 +52,13 @@ export async function GET(req: NextRequest) {
       deptMap.set(d.id, d.name);
     }
 
-    // 可派單外務名單：凡勾選「外務配送」權限，或所屬單位為「外務」之在職同事自動入列
+    // 可派單外務名單：嚴格僅列「外務人員」（所屬單位為「外務」或非管理者且開啟「外務配送」權限之同事，排除最高管理者）
     const drivers = (staffRes.data ?? [])
       .filter((m) => {
         const deptName = m.department_id ? deptMap.get(m.department_id) || "" : "";
-        return Boolean(m.can_driver) || deptName === "外務";
+        if (deptName === "外務") return true;
+        if (m.is_admin || String(m.display_name || "").trim() === "陳明義") return false;
+        return Boolean(m.can_driver);
       })
       .map((m) => m.display_name as string);
 

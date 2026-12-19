@@ -287,6 +287,7 @@ interface SchedulesPanelProps {
     nonce: number;
   } | null;
   onConsumedPrefill?: () => void;
+  onSubTabChange?: (tab: "weekly" | "pending_mo" | "leader") => void;
 }
 
 export function SchedulesPanel({
@@ -306,6 +307,7 @@ export function SchedulesPanel({
   onChanged,
   prefillItem = null,
   onConsumedPrefill,
+  onSubTabChange,
 }: SchedulesPanelProps) {
   const activeFactories = useMemo(() => {
     const list = (sites && sites.length > 0 ? sites : DEFAULT_SITES).filter(
@@ -315,6 +317,9 @@ export function SchedulesPanel({
   }, [sites]);
   const factoryCodes = useMemo(() => activeFactories.map((f) => f.code), [activeFactories]);
   const [subTab, setSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
+  useEffect(() => {
+    onSubTabChange?.(subTab);
+  }, [subTab, onSubTabChange]);
   const [weeklyViewMode, setWeeklyViewMode] = useState<"list" | "matrix">("list");
   const [matrixCollapsed, setMatrixCollapsed] = useState<Record<string, boolean>>({});
   const [matrixFocus, setMatrixFocus] = useState<{
@@ -504,7 +509,7 @@ export function SchedulesPanel({
   const [projectName, setProjectName] = useState("");
   const [shipDate, setShipDate] = useState(formatIso(new Date()));
   const [factoryCode, setFactoryCode] = useState<SiteCode>("JS1");
-  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("外務配送");
+  const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("客戶自取");
   const [moSuffix, setMoSuffix] = useState("");
   const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
   const [specNote, setSpecNote] = useState("");
@@ -554,7 +559,7 @@ export function SchedulesPanel({
     setProjectName("");
     setShipDate(formatIso(new Date()));
     setFactoryCode(firstFactory);
-    setDeliveryMethod("外務配送");
+    setDeliveryMethod("客戶自取");
     setMoSuffix("");
     setLines([createEmptyLine(firstFactory)]);
     setSpecNote("");
@@ -585,7 +590,7 @@ export function SchedulesPanel({
     setProjectName("");
     setShipDate(formatIso(new Date()));
     setFactoryCode(bestFactory);
-    setDeliveryMethod("外務配送");
+    setDeliveryMethod("客戶自取");
     setMoSuffix("");
     setLines([
       {
