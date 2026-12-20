@@ -26,7 +26,13 @@ import {
 } from "@/components/HistoryPeriodFilter";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
+  formatOrderMmDd,
+  groupReservationOrders,
+  type GroupedReservationOrder,
+} from "@/lib/orderGrouping";
+import {
   DEFAULT_SITES,
+  getSiteBadgeClass,
   getSiteLabel,
   SITE_LABELS,
   siteSupportsLine,
@@ -130,7 +136,7 @@ function createEmptyLine(defaultSite: SiteCode = "JS1"): ProductLine {
 
 interface ReservationsPanelProps {
   selectedReservationId: string | null;
-  onSelectReservation: (item: ReservationItem) => void;
+  onSelectReservation: (item: ReservationItem, groupItems?: ReservationItem[]) => void;
   isOnline: boolean;
   canReserve?: boolean;
   sites?: SiteItem[];
@@ -578,6 +584,142 @@ export function ReservationsPanel({
     [historyReservationsAll, historyPeriod]
   );
 
+  const activeGroups = useMemo(
+    () => groupReservationOrders(activeReservations),
+    [activeReservations]
+  );
+  const historyAllGroups = useMemo(
+    () => groupReservationOrders(historyReservationsAll),
+    [historyReservationsAll]
+  );
+  const historyGroups = useMemo(
+    () => groupReservationOrders(historyReservations),
+    [historyReservations]
+  );
+
+  const renderReservationOrderCards = (
+    groups: GroupedReservationOrder[],
+    isHistory: boolean
+  ) => (
+    <div className="space-y-2">
+      {groups.map((grp) => {
+        const primary = grp.items[0];
+        const allVoided = grp.items.every((x) => x.is_voided);
+        const isOverdue = !isHistory && !allVoided && grp.due_date < today;
+        const selected = grp.items.some((x) => x.id === selectedReservationId);
+        const docNo =
+          [grp.sales_order_no, grp.mo_no].filter(Boolean).join(" / ") || "未填單號";
+        const creator = grp.items.map((x) => x.created_by).find(Boolean) || "";
+        return (
+          <button
+            key={grp.groupKey}
+            type="button"
+            data-keep-selection="true"
+            onClick={() => onSelectReservation(primary, grp.items)}
+            className={`w-full rounded-xl border p-3 text-left transition-colors space-y-2 ${
+              selected
+                ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45 ring-1 ring-inset ring-[var(--primary)]"
+                : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/40"
+            }`}
+          >
+            {/* 上半層：左客戶端、右內部／確認端（人員姓名移至日期左邊） */}
+            <div
+              className={`space-y-1 border-b border-[var(--border)]/70 pb-2 ${
+                allVoided ? "doc-voided" : ""
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                  {grp.customer_project}
+                </span>
+                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                      grp.site_codes[0] || "JS1",
+                      activeSites
+                    )}`}
+                  >
+                    {grp.site_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-bold ${
+                      allVoided
+                        ? "text-[var(--muted-foreground)]"
+                        : isHistory
+                        ? "text-[var(--success)]"
+                        : isOverdue
+                        ? "text-[var(--error)]"
+                        : "text-[var(--primary)]"
+                    }`}
+                  >
+                    {allVoided
+                      ? "已作廢"
+                      : isHistory
+                      ? "已取貨"
+                      : isOverdue
+                      ? "逾期"
+                      : "進行中"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                <span className="truncate">單號：{docNo}</span>
+                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                  {creator && (
+                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--foreground)]">
+                      {creator}
+                    </span>
+                  )}
+                  <span className={isOverdue ? "font-bold text-[var(--error)]" : ""}>
+                    交期 {formatOrderMmDd(grp.due_date)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 下半層：同單產品明細（外部最多顯示 3 項，其餘點進詳情展開） */}
+            <div className="space-y-1">
+              {grp.items.slice(0, 3).map((r) => {
+                const avail = r.site_available_qty ?? -r.remaining_qty;
+                const isNeg = !isHistory && !r.is_voided && avail < 0;
+                return (
+                  <div
+                    key={r.id}
+                    className={`flex items-center justify-between gap-2 text-[11px] ${
+                      r.is_voided ? "doc-voided" : ""
+                    }`}
+                  >
+                    <span className="font-semibold text-[var(--foreground)] truncate">
+                      {r.spec_summary || r.sku}
+                    </span>
+                    <div className="shrink-0 flex items-center gap-1.5 font-mono whitespace-nowrap">
+                      {isNeg && (
+                        <span className="rounded bg-red-100 px-1 py-0.5 font-sans text-[9.5px] font-bold text-[var(--error)]">
+                          缺貨
+                        </span>
+                      )}
+                      <span className="font-bold text-[var(--foreground)]">
+                        {isHistory
+                          ? `${r.original_qty} ${r.unit || "支"}`
+                          : `剩 ${r.remaining_qty} / 原 ${r.original_qty}`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+              {grp.items.length > 3 && (
+                <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                  … 還有 {grp.items.length - 3} 項品項，點擊檢視全部
+                </div>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+
   const isDirty = Boolean(
     customerName.trim() ||
       moSuffix.trim() ||
@@ -626,8 +768,8 @@ export function ReservationsPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">進行中 ({activeReservations.length})</span>
-              <span className="hidden md:inline">進行中預扣單 ({activeReservations.length})</span>
+              <span className="md:hidden">進行中 ({activeGroups.length})</span>
+              <span className="hidden md:inline">進行中預扣單 ({activeGroups.length})</span>
             </button>
             <button
               type="button"
@@ -638,8 +780,8 @@ export function ReservationsPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">歷史 ({historyReservationsAll.length})</span>
-              <span className="hidden md:inline">已取貨 / 已作廢 ({historyReservationsAll.length})</span>
+              <span className="md:hidden">歷史 ({historyAllGroups.length})</span>
+              <span className="hidden md:inline">已取貨 / 已作廢 ({historyAllGroups.length})</span>
             </button>
           </div>
 
@@ -677,358 +819,30 @@ export function ReservationsPanel({
           載入中...
         </div>
       ) : resTab === "active" ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          {activeReservations.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-              <ClipboardList className="h-7 w-7 opacity-40" />
-              <span>目前無待取貨預扣單</span>
-            </div>
-          ) : (
-            <>
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full table-fixed text-left text-xs">
-                  <colgroup>
-                    <col className="w-[104px]" />
-                    <col className="w-[116px]" />
-                    <col className="w-[108px]" />
-                    <col className="w-[108px]" />
-                    <col />
-                    <col className="w-[82px]" />
-                    <col className="w-[124px]" />
-                    <col className="w-[68px]" />
-                  </colgroup>
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                        <th className="px-3 py-2 font-semibold">預定出貨日</th>
-                        <th className="px-3 py-2 font-semibold">客戶名稱</th>
-                        <th className="px-3 py-2 font-semibold">製造單號</th>
-                        <th className="px-3 py-2 font-semibold">銷貨單號</th>
-                        <th className="px-3 py-2 font-semibold">產品編號</th>
-                        <th className="px-2 py-2 text-center font-semibold">出貨廠區</th>
-                        <th className="px-2 py-2 font-semibold">
-                          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                            <span className="text-right">庫存</span>
-                            <span className="text-center">/</span>
-                            <span className="text-left">訂單量</span>
-                          </div>
-                        </th>
-                        <th className="px-2 py-2 text-center font-semibold">狀態</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border)]">
-                      {activeReservations.map((r) => {
-                        const isOverdue = r.due_date < today;
-                        const selected = selectedReservationId === r.id;
-                        const avail = r.site_available_qty ?? -r.remaining_qty;
-                        const isNeg = avail < 0;
-                        const isPartial = r.remaining_qty > 0 && r.remaining_qty < r.original_qty;
-                        return (
-                          <tr
-                            key={r.id}
-                            onClick={() => onSelectReservation(r)}
-                            className={`cursor-pointer transition-colors ${
-                              selected ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
-                            }`}
-                          >
-                            <td
-                              className={`px-3 py-2.5 font-mono whitespace-nowrap ${
-                                isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--foreground)]"
-                              }`}
-                            >
-                              {r.due_date}
-                            </td>
-                            <td className="px-3 py-2.5 font-semibold text-[var(--foreground)] truncate">
-                              {r.customer_project}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono whitespace-nowrap text-[var(--secondary-foreground)] truncate">
-                              {r.mo_no || "-"}
-                            </td>
-                            <td className="px-3 py-2.5 font-mono whitespace-nowrap text-[var(--secondary-foreground)] truncate">
-                              {r.sales_order_no || "-"}
-                            </td>
-                            <td className="px-3 py-2.5 min-w-0">
-                              <div className="font-mono font-bold text-[var(--foreground)] truncate">{r.sku}</div>
-                              {r.spec_summary && (
-                                <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                                  {r.spec_summary}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                              <span
-                                className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${
-                                  r.site_code === "JS1"
-                                    ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                    : r.site_code === "JSH"
-                                    ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                    : "border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] text-[var(--site-w3-text)]"
-                                }`}
-                              >
-                                {SITE_LABELS[r.site_code]}
-                              </span>
-                            </td>
-                            <td className="px-2 py-2.5 font-mono whitespace-nowrap">
-                              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                                <strong className={`text-right ${isNeg ? "text-[var(--error)]" : "text-[var(--success)]"}`}>
-                                  {avail}
-                                </strong>
-                                <span className="text-center text-[var(--muted-foreground)]">/</span>
-                                <span className="text-left text-[var(--muted-foreground)]">{r.original_qty}</span>
-                              </div>
-                              {isPartial && (
-                                <div className="text-center text-[10px] font-sans text-[var(--primary)]">
-                                  未出 {r.remaining_qty}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                              {isOverdue ? (
-                                <span className="text-[11px] font-bold text-[var(--error)]">逾期</span>
-                              ) : (
-                                <span className="text-[11px] font-bold text-[var(--primary)]">進行中</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-
-                {/* 手機端進行中卡片（統一左三層＋右三層） */}
-                <div className="md:hidden p-2.5 space-y-2">
-                  {activeReservations.map((r) => {
-                    const isOverdue = r.due_date < today;
-                    const selected = selectedReservationId === r.id;
-                    const docNo = [r.sales_order_no, r.mo_no].filter(Boolean).join(" / ") || "-";
-                    return (
-                      <div
-                        key={r.id}
-                        data-keep-selection="true"
-                        onClick={() => onSelectReservation(r)}
-                        className={`rounded-xl border-2 p-2.5 transition-colors ${
-                          selected
-                            ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
-                            : "border-[var(--border)] bg-[var(--background)]"
-                        }`}
-                      >
-                        <div className="flex items-stretch justify-between gap-2.5">
-                          <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="text-xs font-bold text-[var(--foreground)] truncate">
-                                {r.customer_project}
-                              </span>
-                              {isOverdue && (
-                                <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">逾期</span>
-                              )}
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <span className="font-semibold text-[var(--foreground)] truncate">
-                                {r.spec_summary || r.sku}
-                              </span>
-                              <span className="shrink-0 font-mono font-bold">
-                                <span className={(r.site_available_qty ?? 0) < 0 ? "text-[var(--error)]" : ""}>
-                                  {r.site_available_qty ?? -r.remaining_qty}
-                                </span>
-                                /{r.original_qty}
-                              </span>
-                            </div>
-                            <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
-                              單號：{docNo}
-                            </div>
-                          </div>
-                          <div className="shrink-0 flex flex-col items-end justify-between gap-1 border-l border-[var(--border)]/70 pl-2 text-right">
-                            <span className="whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10px] font-bold">
-                              出貨廠區：{SITE_LABELS[r.site_code]}
-                            </span>
-                            <span className={`font-mono text-[10px] ${isOverdue ? "font-bold text-[var(--error)]" : "text-[var(--muted-foreground)]"}`}>
-                              {r.due_date}
-                            </span>
-                            <span className="text-[10px] font-bold text-[var(--primary)]">進行中</span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-        </div>
+        activeGroups.length === 0 ? (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+            <ClipboardList className="h-7 w-7 opacity-40" />
+            <span>目前無待取貨預扣單</span>
+          </div>
+        ) : (
+          renderReservationOrderCards(activeGroups, false)
+        )
       ) : (
         <div className="space-y-2.5">
-        <HistoryPeriodFilter
-          value={historyPeriod}
-          onChange={setHistoryPeriod}
-          totalCount={historyReservationsAll.length}
-          visibleCount={historyReservations.length}
-        />
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          {historyReservations.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={historyAllGroups.length}
+            visibleCount={historyGroups.length}
+          />
+          {historyGroups.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
               <ClipboardList className="h-7 w-7 opacity-40" />
               <span>尚無已取貨或已作廢紀錄</span>
             </div>
           ) : (
-            <>
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full table-fixed text-left text-xs">
-                  <colgroup>
-                    <col className="w-[104px]" />
-                    <col className="w-[116px]" />
-                    <col className="w-[108px]" />
-                    <col className="w-[108px]" />
-                    <col />
-                    <col className="w-[82px]" />
-                    <col className="w-[124px]" />
-                    <col className="w-[68px]" />
-                  </colgroup>
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                      <th className="px-3 py-2 font-semibold">預定出貨日</th>
-                      <th className="px-3 py-2 font-semibold">客戶名稱</th>
-                      <th className="px-3 py-2 font-semibold">製造單號</th>
-                      <th className="px-3 py-2 font-semibold">銷貨單號</th>
-                      <th className="px-3 py-2 font-semibold">產品編號</th>
-                      <th className="px-2 py-2 text-center font-semibold">出貨廠區</th>
-                      <th className="px-2 py-2 font-semibold">
-                        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                          <span className="text-right">庫存</span>
-                          <span className="text-center">/</span>
-                          <span className="text-left">訂單量</span>
-                        </div>
-                      </th>
-                      <th className="px-2 py-2 text-center font-semibold">狀態</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {historyReservations.map((r) => {
-                      const selected = selectedReservationId === r.id;
-                      const avail = r.site_available_qty ?? -r.remaining_qty;
-                      const isNeg = avail < 0;
-                      return (
-                        <tr
-                          key={r.id}
-                          onClick={() => onSelectReservation(r)}
-                          className={`cursor-pointer transition-colors ${
-                            selected ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
-                          }`}
-                        >
-                          <td className={`px-3 py-2.5 font-mono whitespace-nowrap ${r.is_voided ? "doc-voided" : "text-[var(--foreground)]"}`}>
-                            {r.due_date}
-                          </td>
-                          <td className={`px-3 py-2.5 font-semibold truncate ${r.is_voided ? "doc-voided" : "text-[var(--foreground)]"}`}>
-                            {r.customer_project}
-                          </td>
-                          <td className={`px-3 py-2.5 font-mono whitespace-nowrap truncate ${r.is_voided ? "doc-voided" : "text-[var(--secondary-foreground)]"}`}>
-                            {r.mo_no || "-"}
-                          </td>
-                          <td className={`px-3 py-2.5 font-mono whitespace-nowrap truncate ${r.is_voided ? "doc-voided" : "text-[var(--secondary-foreground)]"}`}>
-                            {r.sales_order_no || "-"}
-                          </td>
-                          <td className={`px-3 py-2.5 min-w-0 ${r.is_voided ? "doc-voided" : ""}`}>
-                            <div className="font-mono font-bold text-[var(--foreground)] truncate">{r.sku}</div>
-                            {r.spec_summary && (
-                              <div className="truncate text-[11px] text-[var(--muted-foreground)]">
-                                {r.spec_summary}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                            <span
-                              className={`inline-block rounded border px-2 py-0.5 text-[11px] font-medium ${
-                                r.site_code === "JS1"
-                                  ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                  : r.site_code === "JSH"
-                                  ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
-                                  : "border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] text-[var(--site-w3-text)]"
-                              }`}
-                            >
-                              {SITE_LABELS[r.site_code]}
-                            </span>
-                          </td>
-                          <td className={`px-2 py-2.5 font-mono whitespace-nowrap ${r.is_voided ? "doc-voided" : ""}`}>
-                            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1">
-                              <strong className={`text-right ${r.is_voided ? "text-[var(--muted-foreground)]" : isNeg ? "text-[var(--error)]" : "text-[var(--success)]"}`}>
-                                {avail}
-                              </strong>
-                              <span className="text-center text-[var(--muted-foreground)]">/</span>
-                              <span className="text-left text-[var(--muted-foreground)]">{r.original_qty}</span>
-                            </div>
-                          </td>
-                          <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                            {r.is_voided ? (
-                              <span className="text-[11px] font-semibold text-[var(--muted-foreground)]">
-                                已作廢
-                              </span>
-                            ) : (
-                              <span className="text-[11px] font-bold text-[var(--success)]">
-                                已取貨
-                              </span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* 手機端歷史卡片 */}
-              <div className="md:hidden p-2.5 space-y-2">
-                {historyReservations.map((r) => {
-                  const selected = selectedReservationId === r.id;
-                  const docNo = [r.sales_order_no, r.mo_no].filter(Boolean).join(" / ") || "-";
-                  return (
-                    <div
-                      key={r.id}
-                      data-keep-selection="true"
-                      onClick={() => onSelectReservation(r)}
-                      className={`rounded-xl border-2 p-2.5 transition-colors ${
-                        selected
-                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
-                          : "border-[var(--border)] bg-[var(--background)]"
-                      }`}
-                    >
-                      <div className="flex items-stretch justify-between gap-2.5">
-                        <div className={`min-w-0 flex-1 flex flex-col justify-between gap-1 ${r.is_voided ? "doc-voided" : ""}`}>
-                          <span className="text-xs font-bold text-[var(--foreground)] truncate">
-                            {r.customer_project}
-                          </span>
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-semibold text-[var(--foreground)] truncate">
-                              {r.spec_summary || r.sku}
-                            </span>
-                            <span className="shrink-0 font-mono font-bold">
-                              {r.original_qty}
-                            </span>
-                          </div>
-                          <div className="font-mono text-[10px] text-[var(--muted-foreground)] truncate">
-                            單號：{docNo}
-                          </div>
-                        </div>
-                        <div className="shrink-0 flex flex-col items-end justify-between gap-1 border-l border-[var(--border)]/70 pl-2 text-right">
-                          <span className="whitespace-nowrap rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 font-mono text-[10px] font-bold">
-                            出貨廠區：{SITE_LABELS[r.site_code]}
-                          </span>
-                          <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                            {r.due_date}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold ${
-                              r.is_voided ? "text-[var(--muted-foreground)]" : "text-[var(--success)]"
-                            }`}
-                          >
-                            {r.is_voided ? "已作廢" : "已取貨"}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
+            renderReservationOrderCards(historyGroups, true)
           )}
-        </div>
         </div>
       )}
 

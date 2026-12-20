@@ -127,7 +127,7 @@ export function ShippingFulfillModal({
     if (initializedKeyRef.current === key) return;
     initializedKeyRef.current = key;
 
-    setOperator(defaultOperator || operators?.[0] || "");
+    setOperator(operators && operators.length > 0 ? "" : defaultOperator || "");
     setActualQty(Math.max(1, target.orderedQty));
     setRestockReduced(true);
     setAdjMode("none");
@@ -230,7 +230,12 @@ export function ShippingFulfillModal({
 
   const isSchedule = target.sourceType === "schedule";
   const reducedDiff = isSchedule ? Math.max(0, target.orderedQty - actualQty) : 0;
-  const channelTitle = channel === "driver" ? "外務配送結單" : "客戶自取出貨";
+  const channelTitle =
+    channel === "driver"
+      ? "外務配送結單"
+      : isSchedule
+      ? "客戶自取出貨"
+      : "臨單自取出貨";
 
   const handleSubmit = async () => {
     setErrorMsg("");
@@ -375,22 +380,29 @@ export function ShippingFulfillModal({
           </div>
         </div>
 
-        {/* 經手人員（平板共用場景） */}
+        {/* 經手人員（僅「靖聖金屬」公用平板登入時顯示方案 A 名單；個人帳號自動對應本人） */}
         {operators && operators.length > 0 && (
-          <div>
-            <label className="mb-1 block font-semibold">經手人員</label>
-            <select
-              value={operator}
-              onChange={(e) => setOperator(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5 text-xs"
-            >
-              <option value="">請選擇經手人</option>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between font-semibold">
+              <span>選擇操作人員</span>
+              {!operator && <span className="text-[var(--warning)]">必選</span>}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
               {operators.map((op) => (
-                <option key={op} value={op}>
+                <button
+                  key={op}
+                  type="button"
+                  onClick={() => setOperator(op)}
+                  className={`min-h-[34px] rounded-lg border px-2 text-xs font-bold transition-colors truncate ${
+                    operator === op
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
+                  }`}
+                >
                   {op}
-                </option>
+                </button>
               ))}
-            </select>
+            </div>
           </div>
         )}
 

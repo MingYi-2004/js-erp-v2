@@ -1867,9 +1867,9 @@ export function SchedulesPanel({
                                 </div>
                               </div>
 
-                              {/* 第二排起：該單每項產品名稱 / 數量 / 完成進度 */}
+                              {/* 第二排起：該單產品明細（外部最多 3 項，其餘點進詳情展開） */}
                               <div className="space-y-1">
-                                {grp.items.map((r) => {
+                                {grp.items.slice(0, 3).map((r) => {
                                   const { cleanSpec } = parseProjectAndSpec(r.spec_note, r.spec_summary);
                                   return (
                                     <div
@@ -1905,6 +1905,11 @@ export function SchedulesPanel({
                                     </div>
                                   );
                                 })}
+                                {grp.items.length > 3 && (
+                                  <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                                    … 還有 {grp.items.length - 3} 項品項，點擊檢視全部
+                                  </div>
+                                )}
                               </div>
                             </button>
                           );
@@ -2098,9 +2103,9 @@ export function SchedulesPanel({
                                     </div>
                                   </div>
 
-                                  {/* 第二排起：同張製造單所有品項（產品名稱 / 數量 / 完成進度） */}
+                                  {/* 第二排起：同張製造單品項（外部最多 3 項，其餘點進詳情展開） */}
                                   <div className="space-y-1">
-                                    {grp.items.map((r) => {
+                                    {grp.items.slice(0, 3).map((r) => {
                                       const { cleanSpec } = parseProjectAndSpec(r.spec_note, r.spec_summary);
                                       return (
                                         <div
@@ -2137,6 +2142,11 @@ export function SchedulesPanel({
                                         </div>
                                       );
                                     })}
+                                    {grp.items.length > 3 && (
+                                      <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                                        … 還有 {grp.items.length - 3} 項品項，點擊檢視全部
+                                      </div>
+                                    )}
                                   </div>
                                 </button>
                               );

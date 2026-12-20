@@ -338,6 +338,7 @@ export function ErpAppShell() {
   const [selectedItem, setSelectedItem] = useState<CatalogItem | null>(null);
   const [selectedInvItem, setSelectedInvItem] = useState<ActiveInventoryItem | null>(null);
   const [selectedReservation, setSelectedReservation] = useState<ReservationItem | null>(null);
+  const [selectedReservationGroup, setSelectedReservationGroup] = useState<ReservationItem[]>([]);
   const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
   const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
   const [scheduleSubTab, setScheduleSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
@@ -1068,6 +1069,7 @@ export function ErpAppShell() {
     setSelectedItem(null);
     setSelectedInvItem(null);
     setSelectedReservation(null);
+    setSelectedReservationGroup([]);
     setSelectedSchedule(null);
     setSelectedScheduleGroup([]);
     setSelectedPickup(null);
@@ -1075,11 +1077,13 @@ export function ErpAppShell() {
   };
 
   const handleJumpToReservation = (resItem: ReservationItem, specSummary: string, unit: string) => {
-    setSelectedReservation({
+    const hydrated: ReservationItem = {
       ...resItem,
       spec_summary: resItem.spec_summary || specSummary,
       unit: resItem.unit || unit,
-    });
+    };
+    setSelectedReservation(hydrated);
+    setSelectedReservationGroup([hydrated]);
     setActiveTab("reservations");
     setRightPanelOpen(true);
     setMobileSheetOpen(true);
@@ -1106,13 +1110,20 @@ export function ErpAppShell() {
     setMobileSheetOpen(true);
   };
 
-  const handleSelectReservation = (item: ReservationItem) => {
-    if (selectedReservation?.id === item.id) {
+  const handleSelectReservation = (item: ReservationItem, groupItems?: ReservationItem[]) => {
+    const nextGroup = groupItems && groupItems.length > 0 ? groupItems : [item];
+    if (
+      selectedReservation &&
+      (selectedReservation.id === item.id ||
+        selectedReservationGroup.some((x) => x.id === item.id))
+    ) {
       setSelectedReservation(null);
+      setSelectedReservationGroup([]);
       setMobileSheetOpen(false);
       return;
     }
     setSelectedReservation(item);
+    setSelectedReservationGroup(nextGroup);
     setMobileSheetOpen(true);
   };
 
@@ -1517,6 +1528,7 @@ export function ErpAppShell() {
   };
 
   const openEditReservationModal = (r: ReservationItem) => {
+    setSelectedReservation(r);
     setEditResQty(r.original_qty);
     setEditResDueDate(r.due_date);
     setEditResSite(r.site_code);
@@ -1551,10 +1563,14 @@ export function ErpAppShell() {
         setEditResError(json.error || "修改失敗");
         return;
       }
-      setSelectedReservation({
+      const updated = {
         ...selectedReservation,
         ...json.item,
-      });
+      };
+      setSelectedReservation(updated);
+      setSelectedReservationGroup((prev) =>
+        prev.map((x) => (x.id === updated.id ? { ...x, ...updated } : x))
+      );
       setEditResOpen(false);
       setReservationRefreshSignal((n) => n + 1);
       setInventoryRefreshSignal((n) => n + 1);
@@ -1597,10 +1613,14 @@ export function ErpAppShell() {
             });
             return;
           }
-          setSelectedReservation({
+          const voidedItem = {
             ...r,
             ...json.item,
-          });
+          };
+          setSelectedReservation((prev) => (prev?.id === r.id ? voidedItem : prev));
+          setSelectedReservationGroup((prev) =>
+            prev.map((x) => (x.id === r.id ? voidedItem : x))
+          );
           setReservationRefreshSignal((n) => n + 1);
           setInventoryRefreshSignal((n) => n + 1);
         } catch {
@@ -1798,26 +1818,45 @@ export function ErpAppShell() {
     commsDraft.trim().length > 0 || commsRecipients.length > 0 || commsDueDate !== "";
 
   const renderReservationInfoPanel = (r: ReservationItem, isKioskContext = false) => {
+    const groupItems =
+      selectedReservationGroup.length > 0 &&
+      selectedReservationGroup.some((x) => x.id === r.id)
+        ? selectedReservationGroup
+        : [r];
+    const isMulti = groupItems.length > 1;
     const shippedTotal = Math.max(0, r.original_qty - r.remaining_qty);
+    const allVoided = groupItems.every((x) => x.is_voided);
     return (
     <div className="space-y-3.5 text-xs">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
-          <div>
-            <p className={`text-sm font-bold text-[var(--foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
-              {r.customer_project}
-            </p>
-            <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
-              {r.spec_summary || r.sku}
-            </p>
-            <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
-              {r.sku}
-            </p>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className={`text-sm font-bold text-[var(--foreground)] ${allVoided ? "doc-voided" : ""}`}>
+                {r.customer_project}
+              </p>
+              {isMulti && (
+                <span className="rounded border border-[var(--primary)]/30 bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                  共 {groupItems.length} 項
+                </span>
+              )}
+            </div>
+            {!isMulti && (
+              <>
+                <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
+                  {r.spec_summary || r.sku}
+                </p>
+                <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${r.is_voided ? "doc-voided" : ""}`}>
+                  {r.sku}
+                </p>
+              </>
+            )}
           </div>
           <button
             type="button"
             onClick={() => {
               setSelectedReservation(null);
+              setSelectedReservationGroup([]);
               setMobileSheetOpen(false);
             }}
             aria-label="取消選取"
@@ -1830,28 +1869,30 @@ export function ErpAppShell() {
         <dl className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[var(--border)] pt-2.5">
           <div>
             <dt className="text-[var(--muted-foreground)]">出貨廠區</dt>
-            <dd className="font-semibold text-[var(--foreground)]">{SITE_LABELS[r.site_code]}</dd>
+            <dd className="font-semibold text-[var(--foreground)]">{SITE_LABELS[r.site_code] || r.site_code}</dd>
           </div>
           <div>
             <dt className="text-[var(--muted-foreground)]">預定出貨日</dt>
             <dd className="font-mono font-semibold text-[var(--foreground)]">{r.due_date}</dd>
           </div>
+          {!isMulti && (
+            <div>
+              <dt className="text-[var(--muted-foreground)]">原訂 / 已出 / 剩餘</dt>
+              <dd className="font-mono font-bold text-[var(--foreground)]">
+                {r.original_qty} / {shippedTotal} / {r.remaining_qty}
+              </dd>
+            </div>
+          )}
           <div>
-            <dt className="text-[var(--muted-foreground)]">原訂 / 已出 / 剩餘</dt>
-            <dd className="font-mono font-bold text-[var(--foreground)]">
-              {r.original_qty} / {shippedTotal} / {r.remaining_qty}
+            <dt className="text-[var(--muted-foreground)]">銷貨單號</dt>
+            <dd className="font-mono font-medium text-[var(--foreground)]">
+              {r.sales_order_no || "-"}
             </dd>
           </div>
           <div>
             <dt className="text-[var(--muted-foreground)]">製造單號</dt>
             <dd className="font-mono font-medium text-[var(--foreground)]">
               {r.mo_no || "-"}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-[var(--muted-foreground)]">銷貨單號</dt>
-            <dd className="font-mono font-medium text-[var(--foreground)]">
-              {r.sales_order_no || "-"}
             </dd>
           </div>
           <div className="col-span-2">
@@ -1864,11 +1905,117 @@ export function ErpAppShell() {
         </dl>
       </div>
 
+      {/* 多品項同單明細（可點擊切換下方庫存與出貨歷史，並針對單項修改數量／出貨／作廢） */}
+      {isMulti && (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-[var(--foreground)]">
+              本單品項明細（點選可檢視庫存與異動）
+            </span>
+            <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+              共 {groupItems.length} 項
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            {groupItems.map((it) => {
+              const isFocused = it.id === r.id;
+              return (
+                <div
+                  key={it.id}
+                  onClick={() => setSelectedReservation(it)}
+                  className={`cursor-pointer rounded-lg border p-2.5 space-y-1.5 transition-colors ${
+                    isFocused
+                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/50"
+                      : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]/50"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div
+                        className={`text-xs font-semibold text-[var(--foreground)] leading-snug break-words ${
+                          it.is_voided ? "doc-voided" : ""
+                        }`}
+                      >
+                        {it.spec_summary || it.sku}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                        <span>{it.sku}</span>
+                        <span>· {SITE_LABELS[it.site_code] || it.site_code}</span>
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-mono">
+                      <div
+                        className={`text-xs font-bold ${
+                          it.is_voided
+                            ? "text-[var(--muted-foreground)] line-through"
+                            : it.remaining_qty > 0
+                            ? "text-[var(--error)]"
+                            : "text-[var(--success)]"
+                        }`}
+                      >
+                        剩 {it.remaining_qty} / 原 {it.original_qty}
+                      </div>
+                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                        {it.unit || "支"}
+                      </div>
+                    </div>
+                  </div>
+
+                  {it.is_voided ? (
+                    <div className="text-[10px] font-semibold text-[var(--error)]">
+                      已作廢（{it.voided_by || "-"} · {it.void_reason || "手動取消"}）
+                    </div>
+                  ) : !isKioskContext ? (
+                    <div
+                      className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-[var(--border)]/60"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {canReserve && it.remaining_qty > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openEditReservationModal(it)}
+                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                        >
+                          <Pencil className="h-3 w-3 text-[var(--primary)]" />
+                          修改數量
+                        </button>
+                      )}
+                      {it.remaining_qty > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openStockActionModal(it.sku, it.spec_summary || "", "出貨")}
+                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded bg-[var(--primary)] px-2 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                        >
+                          <ArrowRightLeft className="h-3 w-3" />
+                          出貨扣除
+                        </button>
+                      )}
+                      {canVoidDocs && (
+                        <button
+                          type="button"
+                          onClick={() => handleVoidReservation(it)}
+                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--card)] px-2 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
+                        >
+                          <Ban className="h-3 w-3" />
+                          作廢
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 出貨異動歷史（原訂量與歷次分批／追加紀錄） */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-[var(--foreground)]">出貨異動歷史</span>
-          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-[var(--foreground)] truncate">
+            出貨異動歷史{isMulti ? `（${r.sku}）` : ""}
+          </span>
+          <span className="shrink-0 font-mono text-[11px] text-[var(--muted-foreground)]">
             {reservationHistory.length} 筆
           </span>
         </div>
@@ -1920,7 +2067,7 @@ export function ErpAppShell() {
       {/* 單據操作異動歷史 */}
       <DocumentAuditHistoryCard
         refType="reservation"
-        refIds={[r.id]}
+        refIds={groupItems.map((x) => x.id)}
         refreshKey={reservationRefreshSignal}
       />
 
@@ -1941,14 +2088,16 @@ export function ErpAppShell() {
                 : "border-[var(--border)] bg-[var(--card)]"
             }`}
           >
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[var(--foreground)]">現有庫存</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--foreground)] truncate">
+                現有庫存{isMulti ? `（${r.sku}）` : ""}
+              </span>
               {isShort ? (
-                <span className="font-bold text-[var(--error)]">
+                <span className="shrink-0 font-bold text-[var(--error)]">
                   {SITE_LABELS[r.site_code]} 庫存不足（缺 {r.remaining_qty - siteQty}）
                 </span>
               ) : (
-                <span className="font-semibold text-[var(--success)]">庫存充足</span>
+                <span className="shrink-0 font-semibold text-[var(--success)]">庫存充足</span>
               )}
             </div>
             <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
@@ -1997,53 +2146,55 @@ export function ErpAppShell() {
         );
       })()}
 
-      {/* 若已作廢：顯示作廢資訊與作廢人 */}
-      {r.is_voided ? (
-        <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
-          <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
-            <Ban className="h-3.5 w-3.5" />
-            此單已作廢
-          </div>
-          <div className="text-[var(--foreground)]">作廢人：{r.voided_by || "-"}</div>
-          <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
-            作廢時間：{formatDateTimeShort(r.voided_at)}
-          </div>
-          <div className="text-[var(--foreground)]">原因：{r.void_reason || "-"}</div>
-        </div>
-      ) : !isKioskContext ? (
-        <div className="space-y-2">
-          {r.remaining_qty > 0 && (
-            <button
-              type="button"
-              onClick={() => openStockActionModal(r.sku, r.spec_summary || "", "出貨")}
-              className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2.5 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              出貨扣除
-            </button>
-          )}
-          {canReserve && r.remaining_qty > 0 && (
-            <button
-              type="button"
-              onClick={() => openEditReservationModal(r)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
-            >
-              <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
-              修改預扣單
-            </button>
-          )}
-          {canVoidDocs && (
-            <button
-              type="button"
-              onClick={() => handleVoidReservation(r)}
-              className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
-            >
+      {/* 單品項作廢資訊或操作鈕（多品項時改於上方各品項獨立操作） */}
+      {!isMulti && (
+        r.is_voided ? (
+          <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
               <Ban className="h-3.5 w-3.5" />
-              作廢此單
-            </button>
-          )}
-        </div>
-      ) : null}
+              此單已作廢
+            </div>
+            <div className="text-[var(--foreground)]">作廢人：{r.voided_by || "-"}</div>
+            <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
+              作廢時間：{formatDateTimeShort(r.voided_at)}
+            </div>
+            <div className="text-[var(--foreground)]">原因：{r.void_reason || "-"}</div>
+          </div>
+        ) : !isKioskContext ? (
+          <div className="space-y-2">
+            {r.remaining_qty > 0 && (
+              <button
+                type="button"
+                onClick={() => openStockActionModal(r.sku, r.spec_summary || "", "出貨")}
+                className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2.5 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                出貨扣除
+              </button>
+            )}
+            {canReserve && r.remaining_qty > 0 && (
+              <button
+                type="button"
+                onClick={() => openEditReservationModal(r)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] flex items-center justify-center gap-1.5"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[var(--primary)]" />
+                修改預扣單
+              </button>
+            )}
+            {canVoidDocs && (
+              <button
+                type="button"
+                onClick={() => handleVoidReservation(r)}
+                className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
+              >
+                <Ban className="h-3.5 w-3.5" />
+                作廢此單
+              </button>
+            )}
+          </div>
+        ) : null
+      )}
     </div>
     );
   };
@@ -3715,19 +3866,34 @@ export function ErpAppShell() {
                 isOnline={isOnline}
                 canShipKiosk={canShipKiosk}
                 sites={activeSites}
+                operatorName={currentUserName}
+                isPublicKiosk={currentUserName.trim() === "靖聖金屬"}
+                kioskOperators={liveStaff
+                  .filter(
+                    (s) =>
+                      s.is_active &&
+                      s.display_name.trim() !== "靖聖金屬" &&
+                      (Boolean(s.can_ship_kiosk) || s.display_name.trim() === "陳明義")
+                  )
+                  .map((s) => s.display_name)}
                 refreshSignal={kioskRefreshSignal}
-                operators={liveStaff.length > 0 ? liveStaff.map((s) => s.display_name) : undefined}
                 selectedReservationId={selectedReservation?.id ?? null}
                 selectedPickupId={selectedPickup?.id ?? null}
-                onSelectReservation={(r) => {
+                onSelectReservation={(r, grp) => {
                   setSelectedReservation(r);
+                  setSelectedReservationGroup(grp && grp.length > 0 ? grp : r ? [r] : []);
                   if (r) setMobileSheetOpen(false);
                 }}
                 onSelectPickup={(s) => {
                   setSelectedPickup(s);
                 }}
                 onShipped={(updatedRes) => {
-                  if (updatedRes) setSelectedReservation(updatedRes);
+                  if (updatedRes) {
+                    setSelectedReservation(updatedRes);
+                    setSelectedReservationGroup((prev) =>
+                      prev.map((x) => (x.id === updatedRes.id ? { ...x, ...updatedRes } : x))
+                    );
+                  }
                   setInventoryRefreshSignal((n) => n + 1);
                   setReservationRefreshSignal((n) => n + 1);
                   setScheduleRefreshSignal((n) => n + 1);
@@ -3776,10 +3942,12 @@ export function ErpAppShell() {
                 onJumpToReservation={(r) => {
                   if (canViewReservations) {
                     setSelectedReservation(r);
+                    setSelectedReservationGroup([r]);
                     setActiveTab("reservations");
                     setMobileSheetOpen(true);
                   } else if (canViewKiosk) {
                     setSelectedReservation(r);
+                    setSelectedReservationGroup([r]);
                     setActiveTab("kiosk");
                   }
                 }}

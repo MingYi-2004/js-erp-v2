@@ -357,6 +357,14 @@ export function CarrierDeliveryPanel({
                       className="shrink-0 flex items-center gap-1.5"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                          ord.factory_codes[0] || "JS1",
+                          activeSites
+                        )}`}
+                      >
+                        {ord.factory_codes.join("/")}
+                      </span>
                       {subTab === "pending" && canOperateCarrier ? (
                         <button
                           type="button"
@@ -376,33 +384,30 @@ export function CarrierDeliveryPanel({
                   </div>
 
                   <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
-                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                      <span>單號：{ord.shanghua_mo_no || "待補單號"}</span>
-                      <span
-                        className={`rounded border px-1 py-0 text-[9.5px] font-bold ${getSiteBadgeClass(
-                          ord.factory_codes[0] || "JS1",
-                          activeSites
-                        )}`}
-                      >
-                        {ord.factory_codes.join("/")}
-                      </span>
+                    <span className="truncate">單號：{ord.shanghua_mo_no || "待補單號"}</span>
+                    <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                      {ord.shipped_by && subTab === "shipped" && (
+                        <span className="rounded bg-[var(--primary)]/12 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[var(--primary)]">
+                          {ord.shipped_by}
+                        </span>
+                      )}
                       {ord.carrier_batch_id && (
                         <span className="rounded bg-[var(--secondary)] px-1 py-0 text-[9.5px] font-semibold">
                           {ord.carrier_batch_id}
                         </span>
                       )}
+                      <span>
+                        {subTab === "shipped" && ord.shipped_at
+                          ? `出廠 ${formatDateTimeShort(ord.shipped_at)}`
+                          : `交期 ${formatOrderMmDd(ord.ship_date)}`}
+                      </span>
                     </div>
-                    <span className="shrink-0 whitespace-nowrap">
-                      {subTab === "shipped" && ord.shipped_at
-                        ? `出廠 ${formatDateTimeShort(ord.shipped_at)}`
-                        : `交期 ${formatOrderMmDd(ord.ship_date)}`}
-                    </span>
                   </div>
                 </div>
 
-                {/* 下半層：同單全品項明細 */}
+                {/* 下半層：同單產品明細（外部最多顯示 3 項，其餘點擊展開） */}
                 <div className="space-y-1">
-                  {ord.items.map((it) => {
+                  {ord.items.slice(0, 3).map((it) => {
                     const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
                     return (
                       <div
@@ -418,6 +423,11 @@ export function CarrierDeliveryPanel({
                       </div>
                     );
                   })}
+                  {ord.items.length > 3 && (
+                    <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                      … 還有 {ord.items.length - 3} 項品項，點擊檢視全部
+                    </div>
+                  )}
                 </div>
 
                 {(ord.carrier_name || ord.carrier_plate) && (
