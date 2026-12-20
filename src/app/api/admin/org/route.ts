@@ -295,8 +295,15 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      target?: "department" | "job_title" | "staff" | "staff_reorder" | "dispatch_assignment";
+      target?:
+        | "department"
+        | "job_title"
+        | "staff"
+        | "staff_reorder"
+        | "staff_factory_batch"
+        | "dispatch_assignment";
       id?: string;
+      ids?: string[];
       orderedIds?: string[];
       factory_code?: string;
       line_type?: "線槽" | "線架" | "燈槽" | "配件";
@@ -344,6 +351,20 @@ export async function PATCH(req: NextRequest) {
       const firstErr = results.find((r) => r.error)?.error;
       if (firstErr) return NextResponse.json({ error: firstErr.message }, { status: 500 });
       return NextResponse.json({ ok: true });
+    }
+
+    if (body.target === "staff_factory_batch") {
+      const ids = Array.isArray(body.ids) ? body.ids.filter(Boolean) : [];
+      const targetScope = (body.factory_scope || "ALL").trim() || "ALL";
+      if (ids.length === 0) {
+        return NextResponse.json({ error: "請至少勾選一位同事" }, { status: 400 });
+      }
+      const { error } = await supabase
+        .from("staff_members")
+        .update({ factory_scope: targetScope })
+        .in("id", ids);
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true, count: ids.length });
     }
 
     if (body.target === "dispatch_assignment") {
