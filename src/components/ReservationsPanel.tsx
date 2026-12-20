@@ -37,6 +37,7 @@ import {
   SITE_LABELS,
   siteSupportsLine,
   type CatalogItem,
+  type NegativeStockAlertItem,
   type ProductionLineType,
   type ReservationItem,
   type SiteCode,
@@ -49,6 +50,7 @@ interface LineStockInfo {
   js1_qty: number;
   jsh_qty: number;
   w3_qty: number;
+  site_available_quantities?: Record<string, number>;
   available_qty: number;
   reserved_qty: number;
 }
@@ -144,6 +146,7 @@ interface ReservationsPanelProps {
   refreshSignal: number;
   onChanged: () => void;
   onScheduleCreated?: () => void;
+  onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
 }
 
 export function ReservationsPanel({
@@ -156,6 +159,7 @@ export function ReservationsPanel({
   refreshSignal,
   onChanged,
   onScheduleCreated,
+  onNegativeStockDetected,
 }: ReservationsPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const siteCodes = activeSites.map((s) => s.code);
@@ -367,6 +371,7 @@ export function ReservationsPanel({
                       js1_qty: invJson.js1_qty ?? 0,
                       jsh_qty: invJson.jsh_qty ?? 0,
                       w3_qty: invJson.w3_qty ?? 0,
+                      site_available_quantities: invJson.site_available_quantities ?? undefined,
                       available_qty: invJson.available_qty ?? 0,
                       reserved_qty: invJson.reserved_qty ?? 0,
                     }
@@ -521,6 +526,40 @@ export function ReservationsPanel({
       setModalOpen(false);
       onChanged();
       void fetchReservations();
+
+      // 偵測本次預扣送出後是否有負數庫存品項 → 跳出「是否建立排程？」提醒浮窗
+      if (reserveLines.length > 0 && onNegativeStockDetected) {
+        const negAlerts: NegativeStockAlertItem[] = [];
+        for (const l of reserveLines) {
+          const si = l.stockInfo;
+          const siteAvailBefore = si
+            ? si.site_available_quantities?.[l.site_code] ??
+              (l.site_code === "JS1"
+                ? si.js1_qty
+                : l.site_code === "JSH"
+                ? si.jsh_qty
+                : si.w3_qty)
+            : 0;
+          const afterQty = siteAvailBefore - l.qty;
+          if (afterQty < 0) {
+            negAlerts.push({
+              sku: l.sku,
+              spec_summary: l.specSummary || l.sku,
+              unit: l.unit || "支",
+              nature: l.nature,
+              attribute: l.attribute,
+              site_code: l.site_code,
+              current_qty: afterQty,
+              shortage_qty: Math.abs(afterQty),
+              customer_name: customerName.trim(),
+              mo_no: fullMoNo,
+            });
+          }
+        }
+        if (negAlerts.length > 0) {
+          onNegativeStockDetected(negAlerts);
+        }
+      }
     } catch {
       setFormError("連線失敗");
     } finally {
@@ -1175,14 +1214,20 @@ export function ReservationsPanel({
                           查詢庫存中...
                         </div>
                       ) : line.stockInfo ? (() => {
+                        const siteAvailMap = line.stockInfo.site_available_quantities;
+                        const js1Disp = siteAvailMap?.JS1 ?? line.stockInfo.js1_qty;
+                        const jshDisp = siteAvailMap?.JSH ?? line.stockInfo.jsh_qty;
+                        const w3Disp = siteAvailMap?.W3 ?? line.stockInfo.w3_qty;
                         const siteQty =
-                          line.site_code === "JS1"
+                          siteAvailMap?.[line.site_code] ??
+                          (line.site_code === "JS1"
                             ? line.stockInfo.js1_qty
                             : line.site_code === "JSH"
                             ? line.stockInfo.jsh_qty
-                            : line.stockInfo.w3_qty;
-                        const isShort = line.qty > siteQty;
-                        const shortage = line.qty - siteQty;
+                            : line.stockInfo.w3_qty);
+                        const afterQty = siteQty - line.qty;
+                        const isShort = afterQty < 0;
+                        const shortage = Math.abs(afterQty);
                         return (
                           <div className="space-y-1.5">
                             <div
@@ -1193,13 +1238,18 @@ export function ReservationsPanel({
                               }`}
                             >
                               <span className="font-mono">
-                                JS1:{line.stockInfo.js1_qty} · JSH:{line.stockInfo.jsh_qty} · 倉庫:
-                                {line.stockInfo.w3_qty}（可用 {line.stockInfo.available_qty}）
+                                JS1:<strong className={js1Disp < 0 ? "text-[var(--error)]" : ""}>{js1Disp}</strong> · JSH:
+                                <strong className={jshDisp < 0 ? "text-[var(--error)]" : ""}>{jshDisp}</strong> · 倉庫:
+                                <strong className={w3Disp < 0 ? "text-[var(--error)]" : ""}>{w3Disp}</strong>（總可用{" "}
+                                <strong className={line.stockInfo.available_qty < 0 ? "text-[var(--error)]" : ""}>
+                                  {line.stockInfo.available_qty}
+                                </strong>
+                                ）
                               </span>
                               {isShort ? (
                                 <strong className="inline-flex items-center gap-1 font-bold">
                                   <AlertCircle className="h-3 w-3" />
-                                  {SITE_LABELS[line.site_code]} 庫存不足（缺 {shortage}）
+                                  {SITE_LABELS[line.site_code] || line.site_code} 預扣後為負數（-{shortage}）
                                 </strong>
                               ) : (
                                 <span className="font-semibold text-[var(--success)]">庫存充足</span>
@@ -1297,7 +1347,7 @@ export function ReservationsPanel({
         <button
           type="button"
           onClick={openCreateModal}
-          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
           新增預扣

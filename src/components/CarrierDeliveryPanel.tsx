@@ -6,11 +6,15 @@ import {
   Truck,
   CheckCircle2,
   Loader2,
-  Camera,
   ArrowRightLeft,
+  Pencil,
   X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
+import {
+  ShippingFulfillModal,
+  type FulfillTarget,
+} from "@/components/ShippingFulfillModal";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -37,6 +41,7 @@ interface CarrierScheduleItem extends ProductionScheduleItem {
 interface CarrierDeliveryPanelProps {
   sites: SiteItem[];
   canOperateCarrier: boolean;
+  operatorName?: string;
   isOnline: boolean;
   refreshSignal: number;
   onChanged: () => void;
@@ -55,6 +60,7 @@ function formatDateTimeShort(iso?: string | null): string {
 export function CarrierDeliveryPanel({
   sites,
   canOperateCarrier,
+  operatorName = "",
   isOnline,
   refreshSignal,
   onChanged,
@@ -69,8 +75,10 @@ export function CarrierDeliveryPanel({
   const [selectedOrderKeys, setSelectedOrderKeys] = useState<string[]>([]);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  // 單據核對浮窗
+  // 單據核對浮窗（支援逐項勾選 ＋ 修改數量追加減／缺貨通知生管課長）
   const [activeOrderKey, setActiveOrderKey] = useState<string | null>(null);
+  const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
+  const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
   // 併車裝車出貨彈窗
   const [shipModalOpen, setShipModalOpen] = useState(false);
@@ -323,7 +331,10 @@ export function CarrierDeliveryPanel({
             return (
               <div
                 key={ord.groupKey}
-                onClick={() => setActiveOrderKey(ord.groupKey)}
+                onClick={() => {
+                  setActiveOrderKey(ord.groupKey);
+                  setCheckedItemIds(ord.items.map((x) => x.id));
+                }}
                 className={`cursor-pointer rounded-xl border p-3 space-y-2 transition-colors ${
                   checked
                     ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45"
@@ -485,12 +496,12 @@ export function CarrierDeliveryPanel({
                 {subTab === "pending" && canOperateCarrier ? (
                   <button
                     type="button"
-                    disabled={!isOnline}
-                    onClick={() => openShipModal(activeOrder.items.map((x) => x.id))}
-                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3.5 text-xs font-bold text-white"
+                    disabled={!isOnline || checkedItemIds.length === 0}
+                    onClick={() => openShipModal(checkedItemIds)}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3.5 text-xs font-bold text-white disabled:opacity-40"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    裝車出貨
+                    裝車出貨 ({checkedItemIds.length})
                   </button>
                 ) : (
                   <button
@@ -511,31 +522,89 @@ export function CarrierDeliveryPanel({
             <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--card)]">
               {activeOrder.items.map((it) => {
                 const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                const isChecked = checkedItemIds.includes(it.id);
+                const qty = it.main_qty + it.part_qty;
                 return (
                   <div key={it.id} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[var(--foreground)] break-words">
-                        {cleanSpec || it.sku || "-"}
-                      </div>
-                      <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                        {it.factory_code} · 交期 {it.ship_date}
+                    <div className="flex items-start gap-2 min-w-0 flex-1">
+                      {subTab === "pending" && canOperateCarrier && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() =>
+                            setCheckedItemIds((prev) =>
+                              prev.includes(it.id)
+                                ? prev.filter((id) => id !== it.id)
+                                : [...prev, it.id]
+                            )
+                          }
+                          className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--foreground)] break-words">
+                          {cleanSpec || it.sku || "-"}
+                        </div>
+                        <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {it.factory_code} · 交期 {it.ship_date} ·{" "}
+                          <strong className="text-[var(--foreground)]">
+                            {qty} {it.unit || "支"}
+                          </strong>
+                        </div>
                       </div>
                     </div>
-                    <span className="shrink-0 font-mono font-bold">
-                      {it.main_qty + it.part_qty} {it.unit || "支"}
-                    </span>
+                    {subTab === "pending" && canOperateCarrier ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFulfillTarget({
+                            sourceType: "schedule",
+                            sourceId: it.id,
+                            customerName: activeOrder.customer_name,
+                            moNo: activeOrder.shanghua_mo_no || undefined,
+                            sku: it.sku || "",
+                            specSummary: cleanSpec || it.sku || "",
+                            unit: it.unit || "支",
+                            orderedQty: qty,
+                            siteCode: it.factory_code,
+                            dueDate: it.ship_date,
+                          })
+                        }
+                        className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-semibold hover:bg-[var(--secondary)]"
+                      >
+                        <Pencil className="h-3 w-3 text-[var(--primary)]" />
+                        修改數量
+                      </button>
+                    ) : (
+                      <span className="shrink-0 font-mono font-bold">
+                        {qty} {it.unit || "支"}
+                      </span>
+                    )}
                   </div>
                 );
               })}
             </div>
-
-            <div className="flex items-center gap-2 rounded-lg border border-dashed border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
-              <Camera className="h-3.5 w-3.5 shrink-0" />
-              <span>出貨單拍照與 AI 自動歸檔功能已預留接口，將於後續階段啟用。</span>
-            </div>
           </div>
         )}
       </SafeFormModal>
+
+      {/* === 外車單項修改數量（減量入庫／有庫存追加扣庫／庫存不足自動通聯通知生管課長） === */}
+      <ShippingFulfillModal
+        open={Boolean(fulfillTarget)}
+        channel="carrier"
+        target={fulfillTarget}
+        sites={activeSites}
+        defaultOperator={operatorName}
+        isOnline={isOnline}
+        onClose={() => setFulfillTarget(null)}
+        onSuccess={(summary) => {
+          setBanner({ kind: "ok", text: summary });
+          setFulfillTarget(null);
+          setActiveOrderKey(null);
+          void loadData(true);
+          onChanged();
+        }}
+      />
 
       {/* 外車裝車出貨彈窗 */}
       <SafeFormModal

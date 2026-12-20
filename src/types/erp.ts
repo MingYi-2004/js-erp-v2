@@ -121,6 +121,7 @@ export interface BomComponentInfo {
   body_structure?: string;
   cover_option?: string;
   site_quantities?: Record<string, number>;
+  site_available_quantities?: Record<string, number>;
   total_on_hand?: number;
   reserved_qty?: number;
   available_qty?: number;
@@ -201,6 +202,7 @@ export interface ActiveInventoryItem {
   jsh_qty: number;
   w3_qty: number;
   site_quantities?: Record<string, number>;
+  site_available_quantities?: Record<string, number>;
   js1_sched_qty?: number;
   jsh_sched_qty?: number;
   in_transit_qty?: number;
@@ -473,6 +475,7 @@ export interface StockReplenishRuleItem {
   attribute?: string;
   unit?: string;
   site_quantities?: Record<string, number>;
+  site_available_quantities?: Record<string, number>;
   total_on_hand?: number;
   reserved_qty?: number;
   available_qty?: number;
@@ -480,6 +483,19 @@ export interface StockReplenishRuleItem {
   in_production_qty?: number;
   effective_qty?: number;
   suggested_factory?: string;
+}
+
+export interface NegativeStockAlertItem {
+  sku: string;
+  spec_summary: string;
+  unit?: string;
+  nature?: string;
+  attribute?: string;
+  site_code?: SiteCode;
+  current_qty: number;
+  shortage_qty: number;
+  customer_name?: string;
+  mo_no?: string;
 }
 
 export interface RecurringPoRuleItem {

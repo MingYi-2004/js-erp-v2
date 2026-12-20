@@ -488,8 +488,14 @@ export function StockReplenishPanel({
                     {/* 即時水位對照列 */}
                     <div className="grid grid-cols-3 gap-1 rounded-lg bg-[var(--background)] p-1.5 text-center font-mono text-[10px]">
                       <div>
-                        <div className="text-[var(--muted-foreground)]">各廠庫存</div>
-                        <div className="font-bold text-[var(--foreground)]">{r.total_on_hand ?? 0}</div>
+                        <div className="text-[var(--muted-foreground)]">各廠可用</div>
+                        <div
+                          className={`font-bold ${
+                            avail < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                          }`}
+                        >
+                          {avail}
+                        </div>
                         {(r.reserved_qty ?? 0) > 0 && (
                           <div className="text-[9px] text-[var(--muted-foreground)]">
                             預扣 {r.reserved_qty}
@@ -611,17 +617,26 @@ export function StockReplenishPanel({
                         </td>
                         <td className="px-2 py-2.5 text-right">
                           <div className="flex flex-wrap justify-end gap-1 font-mono text-[10px]">
-                            {activeSites.map((s) => (
-                              <span
-                                key={s.code}
-                                className={`rounded border px-1.5 py-0.5 font-semibold ${getSiteBadgeClass(
-                                  s.code,
-                                  activeSites
-                                )}`}
-                              >
-                                {s.name} {r.site_quantities?.[s.code] ?? 0}
-                              </span>
-                            ))}
+                            {activeSites.map((s) => {
+                              const sq =
+                                r.site_available_quantities?.[s.code] ??
+                                r.site_quantities?.[s.code] ??
+                                0;
+                              return (
+                                <span
+                                  key={s.code}
+                                  className={`rounded border px-1.5 py-0.5 font-semibold ${getSiteBadgeClass(
+                                    s.code,
+                                    activeSites
+                                  )}`}
+                                >
+                                  {s.name}{" "}
+                                  <strong className={sq < 0 ? "text-[var(--error)]" : ""}>
+                                    {sq}
+                                  </strong>
+                                </span>
+                              );
+                            })}
                           </div>
                           {(r.reserved_qty ?? 0) > 0 && (
                             <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
@@ -862,7 +877,7 @@ export function StockReplenishPanel({
         <button
           type="button"
           onClick={() => openModal()}
-          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
           加入備庫

@@ -284,6 +284,19 @@ interface SchedulesPanelProps {
     nature?: string;
     attribute?: string;
     unit?: string;
+    qty?: number;
+    site_code?: SiteCode;
+    customer_name?: string;
+    mo_no?: string;
+    items?: Array<{
+      sku: string;
+      spec_summary: string;
+      nature?: string;
+      attribute?: string;
+      unit?: string;
+      qty?: number;
+      site_code?: SiteCode;
+    }>;
     nonce: number;
   } | null;
   onConsumedPrefill?: () => void;
@@ -509,6 +522,7 @@ export function SchedulesPanel({
   const [projectName, setProjectName] = useState("");
   const [shipDate, setShipDate] = useState(formatIso(new Date()));
   const [factoryCode, setFactoryCode] = useState<SiteCode>("JS1");
+  const [orderPurpose, setOrderPurpose] = useState<"customer" | "stock">("customer");
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("客戶自取");
   const [moSuffix, setMoSuffix] = useState("");
   const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
@@ -559,6 +573,7 @@ export function SchedulesPanel({
     setProjectName("");
     setShipDate(formatIso(new Date()));
     setFactoryCode(firstFactory);
+    setOrderPurpose("customer");
     setDeliveryMethod("客戶自取");
     setMoSuffix("");
     setLines([createEmptyLine(firstFactory)]);
@@ -570,7 +585,7 @@ export function SchedulesPanel({
     setCreateOpen(true);
   };
 
-  // 從「產編查詢／廠房庫存」一鍵加入排程（自動依廠區支援產線帶入最適廠區）
+  // 從「產編查詢／廠房庫存／負數庫存提醒」一鍵加入排程（支援單項或多項帶入，並可選製造單或庫存單）
   const consumedPrefillNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!prefillItem || !canSchedule) return;
@@ -578,36 +593,56 @@ export function SchedulesPanel({
     consumedPrefillNonceRef.current = prefillItem.nonce;
 
     const firstFactory = factoryCodes[0] || "JS1";
-    const inferredLine = inferProductLineType(
-      prefillItem.nature,
-      prefillItem.attribute,
-      prefillItem.spec_summary
-    );
-    const bestFactory = resolveDefaultFactoryForLine(inferredLine, firstFactory, activeFactories);
+    const batch =
+      prefillItem.items && prefillItem.items.length > 0
+        ? prefillItem.items
+        : [
+            {
+              sku: prefillItem.sku,
+              spec_summary: prefillItem.spec_summary,
+              nature: prefillItem.nature,
+              attribute: prefillItem.attribute,
+              unit: prefillItem.unit,
+              qty: prefillItem.qty,
+              site_code: prefillItem.site_code,
+            },
+          ];
 
-    setSubTab("weekly");
-    setCustomerName("");
-    setProjectName("");
-    setShipDate(formatIso(new Date()));
-    setFactoryCode(bestFactory);
-    setDeliveryMethod("客戶自取");
-    setMoSuffix("");
-    setLines([
-      {
-        key: `sl_${Date.now()}_prefill`,
-        factoryCode: bestFactory,
+    const builtLines: ScheduleProductLine[] = batch.map((item, idx) => {
+      const inferredLine = inferProductLineType(
+        item.nature,
+        item.attribute,
+        item.spec_summary
+      );
+      const preferredFac =
+        item.site_code && factoryCodes.includes(item.site_code)
+          ? item.site_code
+          : resolveDefaultFactoryForLine(inferredLine, firstFactory, activeFactories);
+      return {
+        key: `sl_${Date.now()}_prefill_${idx}`,
+        factoryCode: preferredFac,
         category: "全部",
-        sku: prefillItem.sku,
-        specSummary: prefillItem.spec_summary || prefillItem.sku,
-        nature: prefillItem.nature || "",
-        attribute: prefillItem.attribute || "",
-        unit: prefillItem.unit || "支",
-        qty: 1,
+        sku: item.sku,
+        specSummary: item.spec_summary || item.sku,
+        nature: item.nature || "",
+        attribute: item.attribute || "",
+        unit: item.unit || "支",
+        qty: Math.max(1, Math.floor(item.qty || 1)),
         query: "",
         results: [],
         searching: false,
-      },
-    ]);
+      };
+    });
+
+    setSubTab("weekly");
+    setOrderPurpose("customer");
+    setCustomerName(prefillItem.customer_name || "");
+    setProjectName("");
+    setShipDate(formatIso(new Date()));
+    setFactoryCode(builtLines[0]?.factoryCode || firstFactory);
+    setDeliveryMethod("客戶自取");
+    setMoSuffix((prefillItem.mo_no || "").replace(/^OO/i, ""));
+    setLines(builtLines.length > 0 ? builtLines : [createEmptyLine(firstFactory)]);
     setSpecNote("");
     setMoConflict({ exists: false, schedules: [], reservations: [] });
     setMoConfirmOpen(false);
@@ -681,10 +716,18 @@ export function SchedulesPanel({
       setFormError("目前離線，無法建立排程");
       return;
     }
-    if (!customerName.trim() || !shipDate || validLines.length === 0) {
-      setFormError("請填寫客戶名稱、預定出貨日，並選擇至少一項產品與數量");
+    if (!shipDate || validLines.length === 0 || (orderPurpose === "customer" && !customerName.trim())) {
+      setFormError(
+        orderPurpose === "stock"
+          ? "請選擇預定交期與至少一項產品與數量"
+          : "請填寫客戶名稱、預定出貨日，並選擇至少一項產品與數量"
+      );
       return;
     }
+    const effectiveCustomer =
+      orderPurpose === "stock" ? customerName.trim() || "廠內備庫" : customerName.trim();
+    const effectiveDelivery: DeliveryMethod =
+      orderPurpose === "stock" ? "補單製作" : deliveryMethod;
     setSubmitting(true);
     try {
       const res = await fetch("/api/schedules", {
@@ -693,8 +736,9 @@ export function SchedulesPanel({
         body: JSON.stringify({
           factory_code: factoryCode,
           ship_date: shipDate,
-          customer_name: customerName.trim(),
+          customer_name: effectiveCustomer,
           shanghua_mo_no: fullMoNo,
+          order_purpose: orderPurpose,
           items: validLines.map((l) => ({
             sku: l.sku,
             qty: l.qty,
@@ -705,7 +749,7 @@ export function SchedulesPanel({
           spec_note: [projectName.trim() ? `工程:${projectName.trim()}` : "", specNote.trim()]
             .filter(Boolean)
             .join("｜"),
-          delivery_method: deliveryMethod,
+          delivery_method: effectiveDelivery,
           created_by: operatorName,
           idempotency_key: idempotencyKey,
         }),
@@ -2704,26 +2748,61 @@ export function SchedulesPanel({
         open={createOpen}
         title="新增排程"
         headerExtra={
-          <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-            {ACTIVE_DELIVERY_METHODS.map((m) => (
+          <div className="inline-flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
               <button
-                key={m}
                 type="button"
                 onClick={() => {
-                  setDeliveryMethod(m);
-                  if (m === "補單製作" && !customerName.trim()) {
-                    setCustomerName("廠內備庫");
-                  }
+                  setOrderPurpose("customer");
+                  if (customerName === "廠內備庫") setCustomerName("");
                 }}
                 className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
-                  deliveryMethod === m
+                  orderPurpose === "customer"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                {m}
+                製造單
               </button>
-            ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderPurpose("stock");
+                  setDeliveryMethod("補單製作");
+                  if (!customerName.trim()) setCustomerName("廠內備庫");
+                }}
+                className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
+                  orderPurpose === "stock"
+                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                }`}
+              >
+                庫存單
+              </button>
+            </div>
+            {orderPurpose === "customer" && (
+              <div className="inline-flex flex-wrap rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                {ACTIVE_DELIVERY_METHODS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setDeliveryMethod(m);
+                      if (m === "補單製作" && !customerName.trim()) {
+                        setCustomerName("廠內備庫");
+                      }
+                    }}
+                    className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
+                      deliveryMethod === m
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         }
         isDirty={isCreateDirty}
@@ -2748,7 +2827,12 @@ export function SchedulesPanel({
               </button>
               <button
                 type="button"
-                disabled={submitting || !isOnline || !customerName.trim() || validLines.length === 0}
+                disabled={
+                  submitting ||
+                  !isOnline ||
+                  (orderPurpose === "customer" && !customerName.trim()) ||
+                  validLines.length === 0
+                }
                 onClick={() => {
                   if (moConflict.exists) {
                     setMoConfirmOpen(true);
@@ -3089,7 +3173,7 @@ export function SchedulesPanel({
         <button
           type="button"
           onClick={openCreateModal}
-          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
           新增排程

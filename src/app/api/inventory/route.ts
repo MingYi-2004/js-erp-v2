@@ -66,31 +66,51 @@ export async function GET(req: NextRequest) {
 
         const allSiteKeys = new Set<string>(["JS1", "JSH", "W3"]);
         for (const b of allChildBals) allSiteKeys.add(b.site_code);
+        for (const r of allChildRes) if (r.site_code) allSiteKeys.add(r.site_code);
 
         const enrichedBom: BomComponentInfo[] = bomList.map((comp) => {
           const bals = allChildBals.filter((b) => b.sku === comp.child_sku);
           const ress = allChildRes.filter((r) => r.sku === comp.child_sku);
           const siteQ: Record<string, number> = {};
+          const siteResQ: Record<string, number> = {};
           let totalOh = 0;
           for (const b of bals) {
             siteQ[b.site_code] = (siteQ[b.site_code] ?? 0) + b.on_hand_qty;
             totalOh += b.on_hand_qty;
           }
+          for (const r of ress) {
+            if (r.site_code) {
+              siteResQ[r.site_code] = (siteResQ[r.site_code] ?? 0) + (r.remaining_qty || 0);
+            }
+          }
+          const siteAvailQ: Record<string, number> = {};
+          for (const sc of allSiteKeys) {
+            siteAvailQ[sc] = (siteQ[sc] ?? 0) - (siteResQ[sc] ?? 0);
+          }
           const resQ = ress.reduce((s, r) => s + (r.remaining_qty || 0), 0);
           return {
             ...comp,
             site_quantities: siteQ,
+            site_available_quantities: siteAvailQ,
             total_on_hand: totalOh,
             reserved_qty: resQ,
             available_qty: totalOh - resQ,
-          };
+          } as BomComponentInfo & { site_available_quantities: Record<string, number> };
         });
 
         // 成套可配數 = min(各子件可用數 / qty_per_unit)
         const siteQuantities: Record<string, number> = {};
+        const siteAvailableQuantities: Record<string, number> = {};
         for (const sc of allSiteKeys) {
           siteQuantities[sc] = Math.min(
             ...enrichedBom.map((c) => Math.floor((c.site_quantities?.[sc] ?? 0) / c.qty_per_unit))
+          );
+          siteAvailableQuantities[sc] = Math.min(
+            ...enrichedBom.map((c) => {
+              const av = (c as { site_available_quantities?: Record<string, number> })
+                .site_available_quantities?.[sc] ?? 0;
+              return Math.floor(av / c.qty_per_unit);
+            })
           );
         }
         const totalOnHand = Math.min(
@@ -113,6 +133,7 @@ export async function GET(req: NextRequest) {
           jsh_qty: siteQuantities.JSH ?? 0,
           w3_qty: siteQuantities.W3 ?? 0,
           site_quantities: siteQuantities,
+          site_available_quantities: siteAvailableQuantities,
           total_on_hand: totalOnHand,
           safety_stock: 0,
           reserved_qty: reservedQty,
@@ -148,12 +169,31 @@ export async function GET(req: NextRequest) {
         (p) => (p.received_qty ?? 0) < (p.ordered_qty ?? 0)
       );
       const siteQuantities: Record<string, number> = {};
+      const siteReservedQuantities: Record<string, number> = {};
       let safety = 0;
       let totalOnHand = 0;
       for (const b of balances) {
         siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
         totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
+      }
+      for (const r of activeReservations) {
+        if (r.site_code) {
+          siteReservedQuantities[r.site_code] =
+            (siteReservedQuantities[r.site_code] ?? 0) + (r.remaining_qty || 0);
+        }
+      }
+      const siteAvailableQuantities: Record<string, number> = {};
+      const singleSiteKeys = new Set<string>([
+        "JS1",
+        "JSH",
+        "W3",
+        ...Object.keys(siteQuantities),
+        ...Object.keys(siteReservedQuantities),
+      ]);
+      for (const sc of singleSiteKeys) {
+        siteAvailableQuantities[sc] =
+          (siteQuantities[sc] ?? 0) - (siteReservedQuantities[sc] ?? 0);
       }
       const js1 = siteQuantities.JS1 ?? 0;
       const jsh = siteQuantities.JSH ?? 0;
@@ -170,6 +210,7 @@ export async function GET(req: NextRequest) {
         jsh_qty: jsh,
         w3_qty: w3,
         site_quantities: siteQuantities,
+        site_available_quantities: siteAvailableQuantities,
         total_on_hand: totalOnHand,
         safety_stock: safety,
         reserved_qty: reservedQty,
@@ -274,8 +315,15 @@ export async function GET(req: NextRequest) {
     }
 
     const resBySku = new Map<string, number>();
+    const resBySkuSite = new Map<string, Record<string, number>>();
     for (const r of activeReservations) {
-      resBySku.set(r.sku, (resBySku.get(r.sku) ?? 0) + (r.remaining_qty || 0));
+      const rem = r.remaining_qty || 0;
+      resBySku.set(r.sku, (resBySku.get(r.sku) ?? 0) + rem);
+      if (r.site_code) {
+        const mapSite = resBySkuSite.get(r.sku) ?? {};
+        mapSite[r.site_code] = (mapSite[r.site_code] ?? 0) + rem;
+        resBySkuSite.set(r.sku, mapSite);
+      }
     }
 
     const poBySku = new Map<string, number>();
@@ -312,11 +360,29 @@ export async function GET(req: NextRequest) {
         totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
       }
+      const siteResMap = resBySkuSite.get(sku) ?? {};
+      const siteAvailableQuantities: Record<string, number> = {};
+      const allRowSites = new Set<string>([
+        "JS1",
+        "JSH",
+        "W3",
+        ...Object.keys(siteQuantities),
+        ...Object.keys(siteResMap),
+      ]);
+      for (const sc of allRowSites) {
+        siteAvailableQuantities[sc] = (siteQuantities[sc] ?? 0) - (siteResMap[sc] ?? 0);
+      }
       const js1 = siteQuantities.JS1 ?? 0;
       const jsh = siteQuantities.JSH ?? 0;
       const w3 = siteQuantities.W3 ?? 0;
 
-      if (siteFilter && (siteQuantities[siteFilter] ?? 0) === 0) continue;
+      if (
+        siteFilter &&
+        (siteQuantities[siteFilter] ?? 0) === 0 &&
+        (siteAvailableQuantities[siteFilter] ?? 0) === 0
+      ) {
+        continue;
+      }
 
       const reservedQty = resBySku.get(sku) ?? 0;
       const availableQty = totalOnHand - reservedQty;
@@ -358,6 +424,7 @@ export async function GET(req: NextRequest) {
         jsh_qty: jsh,
         w3_qty: w3,
         site_quantities: siteQuantities,
+        site_available_quantities: siteAvailableQuantities,
         js1_sched_qty: js1SchedBySku.get(sku) ?? 0,
         jsh_sched_qty: jshSchedBySku.get(sku) ?? 0,
         in_transit_qty: poBySku.get(sku) ?? 0,

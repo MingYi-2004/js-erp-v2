@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
           can_stock_tx: Boolean(s.can_stock_tx),
           can_reserve: Boolean(s.can_reserve),
           can_ship_kiosk: Boolean(s.can_ship_kiosk),
-          job_title: s.job_title || "行政",
+          job_title: typeof s.job_title === "string" ? s.job_title.trim() : "",
           department_name: deptName,
         };
       })
@@ -224,7 +224,7 @@ export async function POST(req: NextRequest) {
     const insertRow: Record<string, unknown> = {
       display_name: displayName,
       department_id: body.department_id || null,
-      job_title: (body.job_title || "行政").trim(),
+      job_title: (body.job_title || "").trim(),
       factory_scope: body.factory_scope || "ALL",
       line_scope: body.line_scope || "ALL",
       supplier_name: body.supplier_name || null,

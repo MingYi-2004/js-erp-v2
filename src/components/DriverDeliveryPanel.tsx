@@ -34,6 +34,7 @@ import {
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
+  type NegativeStockAlertItem,
   type ProductionScheduleItem,
   type SiteItem,
 } from "@/types/erp";
@@ -46,6 +47,7 @@ interface DriverDeliveryPanelProps {
   isOnline: boolean;
   refreshSignal: number;
   onChanged: () => void;
+  onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
 }
 
 type DriverSubTab = "assigned" | "unassigned" | "shipped";
@@ -68,6 +70,7 @@ export function DriverDeliveryPanel({
   isOnline,
   refreshSignal,
   onChanged,
+  onNegativeStockDetected,
 }: DriverDeliveryPanelProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
   const [subTab, setSubTab] = useState<DriverSubTab>("assigned");
@@ -998,6 +1001,7 @@ export function DriverDeliveryPanel({
           void loadData(true);
           onChanged();
         }}
+        onNegativeStockDetected={onNegativeStockDetected}
       />
 
       {/* === 完成配送二次確認 === */}

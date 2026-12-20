@@ -120,7 +120,7 @@ export async function GET(req: NextRequest) {
           .in("sku", skus),
         supabase
           .from("reservations")
-          .select("sku, remaining_qty")
+          .select("sku, site_code, remaining_qty")
           .in("sku", skus)
           .eq("is_voided", false)
           .gt("remaining_qty", 0),
@@ -150,46 +150,74 @@ export async function GET(req: NextRequest) {
         safetyMap.set(b.sku, Math.max(safetyMap.get(b.sku) ?? 0, Number(b.safety_stock ?? 0)));
       }
 
+      const siteResMap = new Map<string, Record<string, number>>();
       for (const rv of resvRes.data ?? []) {
-        reservedMap.set(rv.sku, (reservedMap.get(rv.sku) ?? 0) + Number(rv.remaining_qty ?? 0));
+        const rem = Number(rv.remaining_qty ?? 0);
+        reservedMap.set(rv.sku, (reservedMap.get(rv.sku) ?? 0) + rem);
+        if (rv.site_code) {
+          const cur = siteResMap.get(rv.sku) || {};
+          cur[rv.site_code] = (cur[rv.site_code] ?? 0) + rem;
+          siteResMap.set(rv.sku, cur);
+        }
       }
 
       for (const sc of schedRes.data ?? []) {
         const q = Number(sc.main_qty ?? 0) + Number(sc.part_qty ?? 0);
         inProdMap.set(sc.sku, (inProdMap.get(sc.sku) ?? 0) + q);
       }
+
+      const enriched: StockReplenishRuleItem[] = rows.map((r) => {
+        const cat = catMap.get(r.sku);
+        const totalOnHand = totalOnHandMap.get(r.sku) ?? 0;
+        const reservedQty = reservedMap.get(r.sku) ?? 0;
+        const availableQty = totalOnHand - reservedQty;
+        const inProductionQty = inProdMap.get(r.sku) ?? 0;
+        const rawSites = siteQtyMap.get(r.sku) || {};
+        const rawSiteRes = siteResMap.get(r.sku) || {};
+        const siteAvailable: Record<string, number> = {};
+        const sKeys = new Set<string>([
+          "JS1",
+          "JSH",
+          "W3",
+          ...Object.keys(rawSites),
+          ...Object.keys(rawSiteRes),
+        ]);
+        for (const sc of sKeys) {
+          siteAvailable[sc] = (rawSites[sc] ?? 0) - (rawSiteRes[sc] ?? 0);
+        }
+        const effectiveQty =
+          r.override_ym === currentYm && r.month_override_qty && r.month_override_qty > 0
+            ? r.month_override_qty
+            : r.default_qty;
+        const line = inferLineType(cat?.nature, cat?.spec_summary);
+        return {
+          ...r,
+          spec_summary: cat?.spec_summary || r.sku,
+          nature: cat?.nature || "",
+          attribute: cat?.attribute || "",
+          unit: cat?.unit || "支",
+          site_quantities: rawSites,
+          site_available_quantities: siteAvailable,
+          total_on_hand: totalOnHand,
+          reserved_qty: reservedQty,
+          available_qty: availableQty,
+          safety_stock: safetyMap.get(r.sku) ?? 0,
+          in_production_qty: inProductionQty,
+          effective_qty: effectiveQty,
+          suggested_factory: pickFactory(r.preferred_factory || "", line, activeFactories),
+        };
+      });
+
+      return NextResponse.json({
+        items: enriched,
+        currentYm,
+        todayIso,
+        migrationRequired: false,
+      });
     }
 
-    const enriched: StockReplenishRuleItem[] = rows.map((r) => {
-      const cat = catMap.get(r.sku);
-      const totalOnHand = totalOnHandMap.get(r.sku) ?? 0;
-      const reservedQty = reservedMap.get(r.sku) ?? 0;
-      const availableQty = totalOnHand - reservedQty;
-      const inProductionQty = inProdMap.get(r.sku) ?? 0;
-      const effectiveQty =
-        r.override_ym === currentYm && r.month_override_qty && r.month_override_qty > 0
-          ? r.month_override_qty
-          : r.default_qty;
-      const line = inferLineType(cat?.nature, cat?.spec_summary);
-      return {
-        ...r,
-        spec_summary: cat?.spec_summary || r.sku,
-        nature: cat?.nature || "",
-        attribute: cat?.attribute || "",
-        unit: cat?.unit || "支",
-        site_quantities: siteQtyMap.get(r.sku) || {},
-        total_on_hand: totalOnHand,
-        reserved_qty: reservedQty,
-        available_qty: availableQty,
-        safety_stock: safetyMap.get(r.sku) ?? 0,
-        in_production_qty: inProductionQty,
-        effective_qty: effectiveQty,
-        suggested_factory: pickFactory(r.preferred_factory || "", line, activeFactories),
-      };
-    });
-
     return NextResponse.json({
-      items: enriched,
+      items: [],
       currentYm,
       todayIso,
       migrationRequired: false,

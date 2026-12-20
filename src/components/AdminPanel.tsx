@@ -32,6 +32,7 @@ import {
   type DepartmentItem,
   type DispatchAssignmentItem,
   type DispatchLineType,
+  type JobTitleItem,
   type ProductionLineType,
   type SiteColorTheme,
   type SiteItem,
@@ -168,6 +169,7 @@ export function AdminPanel({
   const [subTab, setSubTab] = useState<AdminTab>("staff");
   const [oldDataCount, setOldDataCount] = useState(0);
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
+  const [jobTitles, setJobTitles] = useState<JobTitleItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
@@ -191,6 +193,7 @@ export function AdminPanel({
   const [siteSaving, setSiteSaving] = useState(false);
   const [siteError, setSiteError] = useState("");
   const [siteAlertMsg, setSiteAlertMsg] = useState("");
+  const [siteInitialSnap, setSiteInitialSnap] = useState("");
 
   // 同事拖曳排序狀態（滑鼠＋手指觸控通用）
   const [draggingStaffId, setDraggingStaffId] = useState<string | null>(null);
@@ -209,6 +212,7 @@ export function AdminPanel({
   const [supNote, setSupNote] = useState("");
   const [supSaving, setSupSaving] = useState(false);
   const [supError, setSupError] = useState("");
+  const [supInitialSnap, setSupInitialSnap] = useState("");
 
   // 重設密碼確認（方案 A：管理端一律只顯示 **** 避嫌，重設即清除密碼回免密碼登入）
   const [resetPwdTarget, setResetPwdTarget] = useState<{
@@ -231,6 +235,7 @@ export function AdminPanel({
   const [dictSort, setDictSort] = useState("10");
   const [dictSaving, setDictSaving] = useState(false);
   const [dictError, setDictError] = useState("");
+  const [dictInitialSnap, setDictInitialSnap] = useState("");
 
   // 刪除確認
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -244,10 +249,12 @@ export function AdminPanel({
   const [editingStaff, setEditingStaff] = useState<StaffMemberItem | null>(null);
   const [stName, setStName] = useState("");
   const [stDeptId, setStDeptId] = useState<string>("");
+  const [stJobTitle, setStJobTitle] = useState<string>("");
   const [stPerms, setStPerms] = useState<Record<string, boolean>>({});
   const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(BASIC_DEFAULT_TABS);
   const [stSaving, setStSaving] = useState(false);
   const [stError, setStError] = useState("");
+  const [staffInitialSnap, setStaffInitialSnap] = useState("");
 
   // 產編單筆修正
   const [skuQuery, setSkuQuery] = useState("");
@@ -273,12 +280,14 @@ export function AdminPanel({
       ]);
       const json = (await orgRes.json()) as {
         departments?: DepartmentItem[];
+        jobTitles?: JobTitleItem[];
         staff?: StaffMemberItem[];
         dispatchAssignments?: DispatchAssignmentItem[];
         migrationRequired?: boolean;
         migration007Required?: boolean;
       };
       setDepartments(json.departments ?? []);
+      setJobTitles(json.jobTitles ?? []);
       setStaff(json.staff ?? []);
       setDispatchAssignments(json.dispatchAssignments ?? []);
       setMigrationRequired(Boolean(json.migrationRequired));
@@ -308,16 +317,28 @@ export function AdminPanel({
   }, []);
 
   const openSiteModal = (s?: SiteItem) => {
-    setEditingSite(s ?? null);
-    setSiteCodeInput(s?.code || "");
-    setSiteNameInput(s?.name || "");
+    const nextCode = s?.code || "";
+    const nextName = s?.name || "";
     const nextType: SiteType = s?.site_type || "factory";
-    setSiteTypeInput(nextType);
-    setSiteColorInput(s?.color_theme || "teal");
-    setSiteLinesInput(
+    const nextColor: SiteColorTheme = s?.color_theme || "teal";
+    const nextLines: ProductionLineType[] =
       s && s.site_type === "factory"
         ? getSiteProductionLines(s)
-        : [...ALL_PRODUCTION_LINES]
+        : [...ALL_PRODUCTION_LINES];
+    setEditingSite(s ?? null);
+    setSiteCodeInput(nextCode);
+    setSiteNameInput(nextName);
+    setSiteTypeInput(nextType);
+    setSiteColorInput(nextColor);
+    setSiteLinesInput(nextLines);
+    setSiteInitialSnap(
+      JSON.stringify({
+        code: nextCode.trim(),
+        name: nextName.trim(),
+        type: nextType,
+        color: nextColor,
+        lines: [...nextLines].sort(),
+      })
     );
     setSiteError("");
     setSiteModalOpen(true);
@@ -411,12 +432,26 @@ export function AdminPanel({
   };
 
   const openSupplierModal = (sup?: SupplierItem) => {
+    const nextName = sup?.name || "";
+    const nextType = sup?.supplier_type || "配件廠";
+    const nextContact = sup?.contact_name || "";
+    const nextPhone = sup?.phone || "";
+    const nextNote = sup?.note || "";
     setEditingSup(sup ?? null);
-    setSupName(sup?.name || "");
-    setSupType(sup?.supplier_type || "配件廠");
-    setSupContact(sup?.contact_name || "");
-    setSupPhone(sup?.phone || "");
-    setSupNote(sup?.note || "");
+    setSupName(nextName);
+    setSupType(nextType);
+    setSupContact(nextContact);
+    setSupPhone(nextPhone);
+    setSupNote(nextNote);
+    setSupInitialSnap(
+      JSON.stringify({
+        name: nextName.trim(),
+        type: nextType,
+        contact: nextContact.trim(),
+        phone: nextPhone.trim(),
+        note: nextNote.trim(),
+      })
+    );
     setSupError("");
     setSupModalOpen(true);
   };
@@ -540,10 +575,13 @@ export function AdminPanel({
     kind: "department" | "job_title",
     item?: { id: string; name: string; sort_order: number }
   ) => {
+    const listLen = kind === "department" ? departments.length : jobTitles.length;
+    const nextName = item?.name || "";
     setDictKind(kind);
     setEditingDict(item ?? null);
-    setDictName(item?.name || "");
-    setDictSort(String(item?.sort_order ?? (departments.length + 1) * 10));
+    setDictName(nextName);
+    setDictSort(String(item?.sort_order ?? (listLen + 1) * 10));
+    setDictInitialSnap(nextName.trim());
     setDictError("");
     setDictModalOpen(true);
   };
@@ -594,7 +632,7 @@ export function AdminPanel({
     index: number,
     direction: -1 | 1
   ) => {
-    const list = departments;
+    const list = kind === "department" ? departments : jobTitles;
     const targetIdx = index + direction;
     if (targetIdx < 0 || targetIdx >= list.length) return;
     const a = list[index];
@@ -638,10 +676,10 @@ export function AdminPanel({
   };
 
   const openStaffModal = (m?: StaffMemberItem) => {
-    setEditingStaff(m ?? null);
-    setStName(m?.display_name || "");
-    setStDeptId(m?.department_id || departments[0]?.id || "");
-    setStPerms({
+    const nextName = m?.display_name || "";
+    const nextDept = m?.department_id || departments[0]?.id || "";
+    const nextTitle = (m?.job_title || "").trim();
+    const nextPerms: Record<string, boolean> = {
       can_schedule: Boolean(m?.can_schedule),
       can_confirm_mo: Boolean(m?.can_confirm_mo),
       can_order_supplier: Boolean(m?.can_order_supplier),
@@ -657,17 +695,69 @@ export function AdminPanel({
       can_external_carrier: Boolean(m?.can_external_carrier),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
-    });
-    setStVisibleTabs(
-      m
-        ? Array.isArray(m.visible_tabs)
-          ? m.visible_tabs
-          : [...ALL_STANDARD_TABS]
-        : [...BASIC_DEFAULT_TABS]
+    };
+    const nextTabs = m
+      ? Array.isArray(m.visible_tabs)
+        ? m.visible_tabs
+        : [...ALL_STANDARD_TABS]
+      : [...BASIC_DEFAULT_TABS];
+
+    setEditingStaff(m ?? null);
+    setStName(nextName);
+    setStDeptId(nextDept);
+    setStJobTitle(nextTitle);
+    setStPerms(nextPerms);
+    setStVisibleTabs(nextTabs);
+    setStaffInitialSnap(
+      JSON.stringify({
+        name: nextName.trim(),
+        dept: nextDept,
+        jobTitle: nextTitle,
+        perms: nextPerms,
+        tabs: [...nextTabs].sort(),
+      })
     );
     setStError("");
     setStaffModalOpen(true);
   };
+
+  const isStaffDirty = useMemo(() => {
+    if (!staffModalOpen) return false;
+    const currentSnap = JSON.stringify({
+      name: stName.trim(),
+      dept: stDeptId,
+      jobTitle: stJobTitle.trim(),
+      perms: stPerms,
+      tabs: [...stVisibleTabs].sort(),
+    });
+    return currentSnap !== staffInitialSnap;
+  }, [staffModalOpen, stName, stDeptId, stJobTitle, stPerms, stVisibleTabs, staffInitialSnap]);
+
+  const isDictDirty = dictModalOpen && dictName.trim() !== dictInitialSnap;
+
+  const isSupDirty = useMemo(() => {
+    if (!supModalOpen) return false;
+    const cur = JSON.stringify({
+      name: supName.trim(),
+      type: supType,
+      contact: supContact.trim(),
+      phone: supPhone.trim(),
+      note: supNote.trim(),
+    });
+    return cur !== supInitialSnap;
+  }, [supModalOpen, supName, supType, supContact, supPhone, supNote, supInitialSnap]);
+
+  const isSiteDirty = useMemo(() => {
+    if (!siteModalOpen) return false;
+    const cur = JSON.stringify({
+      code: siteCodeInput.trim(),
+      name: siteNameInput.trim(),
+      type: siteTypeInput,
+      color: siteColorInput,
+      lines: [...siteLinesInput].sort(),
+    });
+    return cur !== siteInitialSnap;
+  }, [siteModalOpen, siteCodeInput, siteNameInput, siteTypeInput, siteColorInput, siteLinesInput, siteInitialSnap]);
 
   const handleSaveStaff = async () => {
     setStError("");
@@ -691,6 +781,7 @@ export function AdminPanel({
         ...(editingStaff ? { id: editingStaff.id } : { sort_order: (staff.length + 1) * 10 }),
         display_name: stName.trim(),
         department_id: stDeptId || null,
+        job_title: stJobTitle.trim(),
         visible_tabs: stVisibleTabs,
         ...cleanedPerms,
       };
@@ -1319,6 +1410,87 @@ export function AdminPanel({
                 </tbody>
               </table>
             </div>
+
+            {/* 職位管理（所屬職位，供外車缺貨自動通聯「生管課長」等角色動態連動） */}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-bold">所屬職位 ({jobTitles.length})</span>
+                  <span className="hidden sm:inline ml-2 text-[11px] text-[var(--muted-foreground)]">
+                    可自由增減職位（例：生管課長、廠務組長、行政、外務）
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openDictModal("job_title")}
+                  className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新增職位
+                </button>
+              </div>
+              {jobTitles.length === 0 ? (
+                <div className="py-5 text-center text-xs text-[var(--muted-foreground)]">
+                  尚無職位設定，請點右上角「+ 新增職位」建立（如：生管課長）
+                </div>
+              ) : (
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[74px]" />
+                    <col />
+                    <col className="w-[104px]" />
+                  </colgroup>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {jobTitles.map((jt, idx) => (
+                      <tr key={jt.id}>
+                        <td className="px-2 py-2 whitespace-nowrap space-x-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void handleMoveDict("job_title", idx, -1)}
+                            title="上移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === jobTitles.length - 1}
+                            onClick={() => void handleMoveDict("job_title", idx, 1)}
+                            title="下移"
+                            className="inline-flex items-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-25"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </td>
+                        <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
+                          {jt.name}
+                        </td>
+                        <td className="px-2 py-2 text-center whitespace-nowrap space-x-1">
+                          <button
+                            type="button"
+                            onClick={() => openDictModal("job_title", jt)}
+                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                          >
+                            修改
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({ kind: "job_title", id: jt.id, name: jt.name })
+                            }
+                            className="inline-flex items-center rounded border border-[var(--error)]/50 bg-[var(--background)] px-1.5 py-0.5 text-[11px] text-[var(--error)] hover:bg-red-50"
+                            title="刪除職位"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         )
       )}
@@ -1575,7 +1747,12 @@ export function AdminPanel({
                                         </button>
                                       </td>
                                       <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
-                                        {m.display_name}
+                                        <span>{m.display_name}</span>
+                                        {m.job_title && (
+                                          <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
+                                            {m.job_title}
+                                          </span>
+                                        )}
                                       </td>
                                       <td className="px-3 py-2">
                                         {m.display_name.trim() === "陳明義" ? (
@@ -1667,6 +1844,11 @@ export function AdminPanel({
                                       <div className="flex items-center justify-between gap-2">
                                         <span className="font-bold text-[var(--foreground)] truncate">
                                           {m.display_name}
+                                          {m.job_title && (
+                                            <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
+                                              {m.job_title}
+                                            </span>
+                                          )}
                                         </span>
                                         <div className="flex items-center gap-1 shrink-0">
                                           <button
@@ -1889,7 +2071,7 @@ export function AdminPanel({
             ? "修改職位別"
             : "新增職位別"
         }
-        isDirty={Boolean(dictName.trim())}
+        isDirty={isDictDirty}
         onClose={() => setDictModalOpen(false)}
         footer={
           <>
@@ -1939,7 +2121,7 @@ export function AdminPanel({
       <SafeFormModal
         open={staffModalOpen}
         title={editingStaff ? "編輯同事權限" : "新增同事"}
-        isDirty={Boolean(stName.trim())}
+        isDirty={isStaffDirty}
         onClose={() => setStaffModalOpen(false)}
         footer={
           <div className="flex w-full items-center justify-between gap-2">
@@ -1984,7 +2166,7 @@ export function AdminPanel({
         }
       >
         <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="mb-1 block font-semibold">姓名 / 顯示名稱</label>
               <input
@@ -2008,6 +2190,24 @@ export function AdminPanel({
                     {d.name}
                   </option>
                 ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">所屬職位</label>
+              <select
+                value={stJobTitle}
+                onChange={(e) => setStJobTitle(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                <option value="">未設定</option>
+                {jobTitles.map((jt) => (
+                  <option key={jt.id} value={jt.name}>
+                    {jt.name}
+                  </option>
+                ))}
+                {stJobTitle && !jobTitles.some((jt) => jt.name === stJobTitle) && (
+                  <option value={stJobTitle}>{stJobTitle}</option>
+                )}
               </select>
             </div>
           </div>
@@ -2474,7 +2674,7 @@ export function AdminPanel({
       <SafeFormModal
         open={supModalOpen}
         title={editingSup ? "編輯協力廠" : "新增協力廠"}
-        isDirty={Boolean(supName.trim())}
+        isDirty={isSupDirty}
         onClose={() => setSupModalOpen(false)}
         footer={
           <>
@@ -2611,7 +2811,7 @@ export function AdminPanel({
       <SafeFormModal
         open={siteModalOpen}
         title={editingSite ? `編輯廠房 · ${editingSite.code}` : "新增租賃廠房 / 倉庫"}
-        isDirty={Boolean(siteCodeInput.trim() || siteNameInput.trim())}
+        isDirty={isSiteDirty}
         onClose={() => setSiteModalOpen(false)}
         footer={
           <>

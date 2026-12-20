@@ -555,6 +555,15 @@ export function InventoryPanel({
     return 0;
   };
 
+  // 方案 A：矩陣與單廠淨量顯示「該廠實物在庫 − 該廠預扣」，負數直接顯示紅字
+  const getMatrixSiteQty = (item: ActiveInventoryItem, site: SiteCode | "") => {
+    if (!site) return item.available_qty;
+    if (item.site_available_quantities && site in item.site_available_quantities) {
+      return item.site_available_quantities[site] ?? 0;
+    }
+    return getSiteQty(item, site);
+  };
+
   const renderSectionCard = (sectionKey: string, title: string, rows: ActiveInventoryItem[]) => {
     const isCollapsed = Boolean(collapsedSections[sectionKey]);
     return (
@@ -1462,7 +1471,7 @@ export function InventoryPanel({
                                   >
                                     <div className="space-y-1">
                                       {sortedByThick.map((it) => {
-                                        const qtyVal = getSiteQty(it, matrixSite);
+                                        const qtyVal = getMatrixSiteQty(it, matrixSite);
                                         const isSelected = selectedSku === it.sku;
                                         const isNeg = qtyVal < 0;
                                         const thickLabel = it.body_thickness || "-";
@@ -1617,7 +1626,7 @@ export function InventoryPanel({
         <button
           type="button"
           onClick={() => onOpenStockAction()}
-          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
           入出庫

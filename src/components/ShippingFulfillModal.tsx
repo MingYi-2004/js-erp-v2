@@ -10,6 +10,7 @@ import {
   PackagePlus,
   Factory,
   Users,
+  MessageSquare,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -18,11 +19,12 @@ import {
   DEFAULT_SITES,
   getSiteLabel,
   type CatalogItem,
+  type NegativeStockAlertItem,
   type SiteCode,
   type SiteItem,
 } from "@/types/erp";
 
-type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer";
+type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer" | "notify_planner";
 
 interface BorrowCandidate {
   id: string;
@@ -54,7 +56,7 @@ export interface FulfillTarget {
 
 interface ShippingFulfillModalProps {
   open: boolean;
-  channel: "pickup" | "driver";
+  channel: "pickup" | "driver" | "carrier";
   target: FulfillTarget | null;
   sites: SiteItem[];
   operators?: string[];
@@ -62,6 +64,7 @@ interface ShippingFulfillModalProps {
   isOnline: boolean;
   onClose: () => void;
   onSuccess: (summary: string) => void;
+  onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
 }
 
 function getTodayIso(): string {
@@ -81,6 +84,7 @@ export function ShippingFulfillModal({
   isOnline,
   onClose,
   onSuccess,
+  onNegativeStockDetected,
 }: ShippingFulfillModalProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
   const activeFactories = useMemo(
@@ -145,9 +149,9 @@ export function ShippingFulfillModal({
     setErrorMsg("");
   }, [open, target, defaultOperator, operators, activeSites]);
 
-  // 查詢追加品項各廠庫存
+  // 查詢追加品項各廠可用淨量（方案 A：實物在庫 − 該廠預扣，負數直接顯示紅字）
   useEffect(() => {
-    if (!open || !adjSku || adjMode !== "stock_add") return;
+    if (!open || !adjSku || (adjMode !== "stock_add" && adjMode !== "notify_planner")) return;
     let cancelled = false;
     fetch(`/api/inventory?sku=${encodeURIComponent(adjSku)}`, { cache: "no-store" })
       .then((r) => r.json())
@@ -157,13 +161,15 @@ export function ShippingFulfillModal({
           jsh_qty?: number;
           w3_qty?: number;
           site_quantities?: Record<string, number>;
+          site_available_quantities?: Record<string, number>;
         }) => {
           if (cancelled) return;
           setAdjStock({
-            JS1: j.js1_qty ?? 0,
-            JSH: j.jsh_qty ?? 0,
-            W3: j.w3_qty ?? 0,
+            JS1: j.site_available_quantities?.JS1 ?? j.js1_qty ?? 0,
+            JSH: j.site_available_quantities?.JSH ?? j.jsh_qty ?? 0,
+            W3: j.site_available_quantities?.W3 ?? j.w3_qty ?? 0,
             ...(j.site_quantities ?? {}),
+            ...(j.site_available_quantities ?? {}),
           });
         }
       )
@@ -233,9 +239,14 @@ export function ShippingFulfillModal({
   const channelTitle =
     channel === "driver"
       ? "外務配送結單"
+      : channel === "carrier"
+      ? "外車配送改量與結單"
       : isSchedule
       ? "客戶自取出貨"
       : "臨單自取出貨";
+  const selectedSiteAvail = adjStock[adjSite] ?? 0;
+  const carrierStockInsufficient =
+    channel === "carrier" && adjMode === "stock_add" && selectedSiteAvail < adjQty;
 
   const handleSubmit = async () => {
     setErrorMsg("");
@@ -274,13 +285,21 @@ export function ShippingFulfillModal({
           borrow_from_schedule_id: selectedBorrowId || undefined,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; summary?: string; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        summary?: string;
+        error?: string;
+        negative_stock_alert?: NegativeStockAlertItem | null;
+      };
       if (!res.ok || !json.ok) {
         setErrorMsg(json.error || "出貨結單失敗");
         return;
       }
       onSuccess(json.summary || `${channelTitle}完成`);
       onClose();
+      if (json.negative_stock_alert && onNegativeStockDetected) {
+        onNegativeStockDetected([json.negative_stock_alert]);
+      }
     } catch {
       setErrorMsg("連線失敗，請稍後重試");
     } finally {
@@ -432,19 +451,28 @@ export function ShippingFulfillModal({
           )}
         </div>
 
-        {/* 4 種現場追加減分支 */}
+        {/* 現場追加減分支（外車配送庫存不足改自動發送通聯給生管課長，不開放直接建排程） */}
         <div className="space-y-2 border-t border-[var(--border)] pt-3">
           <div className="font-semibold text-[var(--foreground)]">
-            {channel === "driver" ? "配送時是否臨時追加減？" : "取貨時是否臨時追加減？"}
+            {channel === "driver"
+              ? "配送時是否臨時追加減？"
+              : channel === "carrier"
+              ? "裝車時是否臨時追加減？"
+              : "取貨時是否臨時追加減？"}
           </div>
           <div className="grid grid-cols-2 gap-1.5">
-            {(
-              [
-                { id: "none", label: "否（正常出貨）", icon: CheckCircle2 },
-                { id: "stock_add", label: "是・有庫存追加", icon: PackagePlus },
-                { id: "new_schedule", label: "是・無庫存開排程", icon: Factory },
-                { id: "borrow_customer", label: "是・借調他客並補單", icon: Users },
-              ] as const
+            {(channel === "carrier"
+              ? ([
+                  { id: "none", label: "否（正常／減量）", icon: CheckCircle2 },
+                  { id: "stock_add", label: "是・有庫存追加", icon: PackagePlus },
+                  { id: "notify_planner", label: "是・缺貨通知生管", icon: MessageSquare },
+                ] as const)
+              : ([
+                  { id: "none", label: "否（正常出貨）", icon: CheckCircle2 },
+                  { id: "stock_add", label: "是・有庫存追加", icon: PackagePlus },
+                  { id: "new_schedule", label: "是・無庫存開排程", icon: Factory },
+                  { id: "borrow_customer", label: "是・借調他客並補單", icon: Users },
+                ] as const)
             ).map((opt) => {
               const Icon = opt.icon;
               const active = adjMode === opt.id;
@@ -455,7 +483,7 @@ export function ShippingFulfillModal({
                   onClick={() => setAdjMode(opt.id)}
                   className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-[11px] font-bold transition-colors ${
                     active
-                      ? opt.id === "borrow_customer"
+                      ? opt.id === "borrow_customer" || opt.id === "notify_planner"
                         ? "border-amber-600 bg-amber-600 text-white"
                         : "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
@@ -541,27 +569,111 @@ export function ShippingFulfillModal({
 
             {/* 分支 2：有庫存追加 → 選擇扣帳廠區 */}
             {adjMode === "stock_add" && (
-              <div className="space-y-1">
-                <span className="block text-[11px] font-semibold">扣庫存廠區</span>
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-semibold">扣庫存廠區（顯示各廠可用淨量）</span>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {activeSites.map((s) => (
-                    <button
-                      key={s.code}
-                      type="button"
-                      onClick={() => setAdjSite(s.code)}
-                      className={`rounded-lg border py-1.5 text-center text-[11px] font-bold ${
-                        adjSite === s.code
-                          ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                          : "border-[var(--border)] bg-[var(--card)]"
-                      }`}
-                    >
-                      <div>{s.name}</div>
-                      <div className="font-mono text-[10px] opacity-85">
-                        現有 {adjStock[s.code] ?? 0}
-                      </div>
-                    </button>
-                  ))}
+                  {activeSites.map((s) => {
+                    const availVal = adjStock[s.code] ?? 0;
+                    const isSelected = adjSite === s.code;
+                    return (
+                      <button
+                        key={s.code}
+                        type="button"
+                        onClick={() => setAdjSite(s.code)}
+                        className={`rounded-lg border py-1.5 text-center text-[11px] font-bold ${
+                          isSelected
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                            : "border-[var(--border)] bg-[var(--card)]"
+                        }`}
+                      >
+                        <div>{s.name}</div>
+                        <div
+                          className={`font-mono text-[10px] ${
+                            availVal < 0
+                              ? isSelected
+                                ? "text-red-200 font-bold"
+                                : "text-[var(--error)] font-bold"
+                              : "opacity-85"
+                          }`}
+                        >
+                          可用 {availVal}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
+                {carrierStockInsufficient && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--error)] bg-red-50 px-2.5 py-1.5 text-[11px] text-[var(--error)]">
+                    <span>
+                      {getSiteLabel(adjSite, activeSites)} 可用庫存不足（現有 {selectedSiteAvail}），外車配送請改通知生管課長
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAdjMode("notify_planner")}
+                      className="shrink-0 whitespace-nowrap rounded bg-amber-600 px-2 py-0.5 text-[10px] font-bold text-white"
+                    >
+                      改通知生管
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 外車專屬分支：庫存不足 → 自動發送通聯給生管課長 */}
+            {adjMode === "notify_planner" && (
+              <div className="space-y-2">
+                <div className="flex items-start gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                  <MessageSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                  <div className="space-y-0.5">
+                    <div className="font-bold">自動發送通聯至「生管課長」</div>
+                    <div>
+                      寄件人：{operator || defaultOperator || "目前登入同事"} · 希望日期：今日 · 時段：不限
+                    </div>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <span className="block text-[11px] font-semibold">缺貨查詢廠區</span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {activeSites.map((s) => {
+                      const availVal = adjStock[s.code] ?? 0;
+                      const isSelected = adjSite === s.code;
+                      return (
+                        <button
+                          key={s.code}
+                          type="button"
+                          onClick={() => setAdjSite(s.code)}
+                          className={`rounded-lg border py-1.5 text-center text-[11px] font-bold ${
+                            isSelected
+                              ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              : "border-[var(--border)] bg-[var(--card)]"
+                          }`}
+                        >
+                          <div>{s.name}</div>
+                          <div
+                            className={`font-mono text-[10px] ${
+                              availVal < 0
+                                ? isSelected
+                                  ? "text-red-200 font-bold"
+                                  : "text-[var(--error)] font-bold"
+                                : "opacity-85"
+                            }`}
+                          >
+                            可用 {availVal}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={shipOriginalNow}
+                    onChange={(e) => setShipOriginalNow(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--primary)]"
+                  />
+                  <span>原單先裝車出廠，僅針對追加缺口發送通聯通知生管</span>
+                </label>
               </div>
             )}
 

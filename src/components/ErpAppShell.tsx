@@ -70,6 +70,7 @@ import {
   type DispatchLineType,
   type InventoryBalanceRow,
   type NavTabId,
+  type NegativeStockAlertItem,
   type ProductionLineType,
   type ProductionScheduleItem,
   type PurchaseOrderItem,
@@ -141,6 +142,7 @@ interface LiveSkuStock {
   jsh_qty: number;
   w3_qty: number;
   site_quantities?: Record<string, number>;
+  site_available_quantities?: Record<string, number>;
   total_on_hand: number;
   safety_stock: number;
   reserved_qty: number;
@@ -356,8 +358,22 @@ export function ErpAppShell() {
     nature?: string;
     attribute?: string;
     unit?: string;
+    qty?: number;
+    site_code?: SiteCode;
+    customer_name?: string;
+    mo_no?: string;
+    items?: Array<{
+      sku: string;
+      spec_summary: string;
+      nature?: string;
+      attribute?: string;
+      unit?: string;
+      qty?: number;
+      site_code?: SiteCode;
+    }>;
     nonce: number;
   } | null>(null);
+  const [negativeStockAlerts, setNegativeStockAlerts] = useState<NegativeStockAlertItem[]>([]);
   const [supplierPortalName, setSupplierPortalName] = useState<string | null>(null);
   const [previewSchedule, setPreviewSchedule] = useState<ProductionScheduleItem | null>(null);
   const [scheduleFocusDate, setScheduleFocusDate] = useState<string | null>(null);
@@ -574,7 +590,12 @@ export function ErpAppShell() {
         const parsed = JSON.parse(raw) as unknown;
         if (Array.isArray(parsed) && parsed.length > 0) {
           const valid = parsed
-            .filter((id): id is NavTabId => typeof id === "string" && NAV_ITEMS.some((n) => n.id === id))
+            .filter(
+              (id): id is NavTabId =>
+                typeof id === "string" &&
+                id !== "admin" &&
+                NAV_ITEMS.some((n) => n.id === id)
+            )
             .slice(0, MAX_MOBILE_BAR_ITEMS);
           if (valid.length > 0) {
             setMobileBarIds(valid);
@@ -588,10 +609,11 @@ export function ErpAppShell() {
     setMobileBarIds(null);
   }, [mobileBarStorageKey]);
 
-  const availableQuickNavItems = useMemo(() => {
-    const adminItem = isAdminAccount ? NAV_ITEMS.find((i) => i.id === "admin") : undefined;
-    return adminItem ? [...visibleNavItems, adminItem] : visibleNavItems;
-  }, [visibleNavItems, isAdminAccount]);
+  // 權限管理不加入底部快捷列
+  const availableQuickNavItems = useMemo(
+    () => visibleNavItems.filter((i) => i.id !== "admin"),
+    [visibleNavItems]
+  );
 
   const maxMobileBarSlots = Math.min(MAX_MOBILE_BAR_ITEMS, availableQuickNavItems.length);
 
@@ -638,6 +660,7 @@ export function ErpAppShell() {
   };
 
   const togglePinQuickBarItem = (id: NavTabId) => {
+    if (id === "admin") return;
     setQuickBarTip("");
     const current = mobileBarItems.map((i) => i.id);
     if (current.includes(id)) {
@@ -1574,6 +1597,37 @@ export function ErpAppShell() {
       setEditResOpen(false);
       setReservationRefreshSignal((n) => n + 1);
       setInventoryRefreshSignal((n) => n + 1);
+
+      // 若修改預扣數量／廠區後，該廠區可用淨量為負數 → 跳出「是否建立排程？」提醒
+      try {
+        const invCheck = await fetch(
+          `/api/inventory?sku=${encodeURIComponent(updated.sku)}`,
+          { cache: "no-store" }
+        );
+        if (invCheck.ok) {
+          const invJson = (await invCheck.json()) as LiveSkuStock;
+          const siteAvail =
+            invJson.site_available_quantities?.[updated.site_code] ??
+            invJson.available_qty ??
+            0;
+          if (siteAvail < 0) {
+            setNegativeStockAlerts([
+              {
+                sku: updated.sku,
+                spec_summary: updated.spec_summary || updated.sku,
+                unit: updated.unit || "支",
+                site_code: updated.site_code,
+                current_qty: siteAvail,
+                shortage_qty: Math.abs(siteAvail),
+                customer_name: updated.customer_project,
+                mo_no: updated.mo_no || "",
+              },
+            ]);
+          }
+        }
+      } catch {
+        // ignore
+      }
     } catch {
       setEditResError("連線失敗，請稍後重試");
     } finally {
@@ -2384,7 +2438,10 @@ export function ErpAppShell() {
                   </div>
                   <div className="shrink-0 text-right font-mono">
                     <div className="text-[var(--muted-foreground)]">
-                      在庫 <strong>{c.total_on_hand ?? 0}</strong>
+                      在庫{" "}
+                      <strong className={(c.total_on_hand ?? 0) < 0 ? "text-[var(--error)]" : ""}>
+                        {c.total_on_hand ?? 0}
+                      </strong>
                     </div>
                     <div
                       className={
@@ -2403,7 +2460,8 @@ export function ErpAppShell() {
           <div className="grid grid-cols-3 gap-2 text-center">
             {activeSites.map((site) => {
               const val = liveStock
-                ? liveStock.site_quantities?.[site.code] ??
+                ? liveStock.site_available_quantities?.[site.code] ??
+                  liveStock.site_quantities?.[site.code] ??
                   (site.code === "JS1"
                     ? liveStock.js1_qty
                     : site.code === "JSH"
@@ -2412,7 +2470,8 @@ export function ErpAppShell() {
                     ? liveStock.w3_qty
                     : 0)
                 : invObj
-                ? invObj.site_quantities?.[site.code] ??
+                ? invObj.site_available_quantities?.[site.code] ??
+                  invObj.site_quantities?.[site.code] ??
                   (site.code === "JS1"
                     ? invObj.js1_qty
                     : site.code === "JSH"
@@ -3860,6 +3919,9 @@ export function ErpAppShell() {
                   setScheduleRefreshSignal((n) => n + 1);
                   setCalendarRefreshSignal((n) => n + 1);
                 }}
+                onNegativeStockDetected={(alerts) => {
+                  if (alerts.length > 0) setNegativeStockAlerts(alerts);
+                }}
               />
             ) : activeTab === "kiosk" ? (
               <KioskShippingPanel
@@ -3899,6 +3961,9 @@ export function ErpAppShell() {
                   setScheduleRefreshSignal((n) => n + 1);
                   setCalendarRefreshSignal((n) => n + 1);
                 }}
+                onNegativeStockDetected={(alerts) => {
+                  if (alerts.length > 0) setNegativeStockAlerts(alerts);
+                }}
               />
             ) : activeTab === "driver_delivery" ? (
               <DriverDeliveryPanel
@@ -3913,16 +3978,23 @@ export function ErpAppShell() {
                   setInventoryRefreshSignal((n) => n + 1);
                   setCalendarRefreshSignal((n) => n + 1);
                 }}
+                onNegativeStockDetected={(alerts) => {
+                  if (alerts.length > 0) setNegativeStockAlerts(alerts);
+                }}
               />
             ) : activeTab === "carrier_delivery" ? (
               <CarrierDeliveryPanel
                 sites={activeSites}
                 canOperateCarrier={canExternalCarrier}
+                operatorName={currentUserName}
                 isOnline={isOnline}
                 refreshSignal={carrierRefreshSignal + scheduleRefreshSignal}
                 onChanged={() => {
                   setScheduleRefreshSignal((n) => n + 1);
+                  setInventoryRefreshSignal((n) => n + 1);
                   setCalendarRefreshSignal((n) => n + 1);
+                  setCommsRefreshSignal((n) => n + 1);
+                  refreshSummaryCounts();
                 }}
               />
             ) : activeTab === "calendar" ? (
@@ -4276,10 +4348,12 @@ export function ErpAppShell() {
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    <span className="flex items-center gap-2 min-w-0">
+                    <span className="flex items-center gap-2 min-w-0 flex-1">
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{item.label}</span>
-                      {editingQuickBar && (
+                    </span>
+                    {editingQuickBar && (
+                      <div className="shrink-0 flex items-center gap-2">
                         <span
                           role="button"
                           tabIndex={0}
@@ -4294,27 +4368,28 @@ export function ErpAppShell() {
                               saveHomeTab(item.id);
                             }
                           }}
-                          className={`shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                          className={`w-[66px] whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
                             isHome
                               ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                               : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                           }`}
                         >
-                          <Home className="h-2.5 w-2.5" />
+                          <Home className="h-2.5 w-2.5 shrink-0" />
                           {isHome ? "首頁" : "設為首頁"}
                         </span>
-                      )}
-                    </span>
-                    {editingQuickBar && (
-                      pinIndex >= 0 ? (
-                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--primary)] px-1.5 text-[10px] font-bold text-[var(--primary-foreground)]">
-                          {pinIndex + 1}
-                        </span>
-                      ) : (
-                        <span className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
-                          加入
-                        </span>
-                      )
+                        <span className="h-4 w-px bg-[var(--border)] shrink-0" aria-hidden="true" />
+                        <div className="w-[38px] flex items-center justify-center">
+                          {pinIndex >= 0 ? (
+                            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--primary)] px-1.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                              {pinIndex + 1}
+                            </span>
+                          ) : (
+                            <span className="w-full text-center rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                              加入
+                            </span>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </button>
                 );
@@ -4349,21 +4424,18 @@ export function ErpAppShell() {
               if (!adminNav) return null;
               const Icon = adminNav.icon;
               const isActive = activeTab === "admin";
-              const pinIndex = mobileBarItems.findIndex((b) => b.id === adminNav.id);
               return (
                 <div className="border-t border-[var(--border)] p-2.5">
                   <button
                     type="button"
+                    disabled={editingQuickBar}
                     onClick={() => {
-                      if (editingQuickBar) {
-                        togglePinQuickBarItem(adminNav.id);
-                        return;
-                      }
+                      if (editingQuickBar) return;
                       setActiveTab("admin");
                       setMobileNavOpen(false);
                       setMobileSheetOpen(false);
                     }}
-                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors disabled:opacity-55 ${
                       !editingQuickBar && isActive
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
@@ -4373,17 +4445,6 @@ export function ErpAppShell() {
                       <Icon className="h-4 w-4 shrink-0" />
                       <span className="truncate">{adminNav.label}</span>
                     </span>
-                    {editingQuickBar && (
-                      pinIndex >= 0 ? (
-                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[var(--primary)] px-1.5 text-[10px] font-bold text-[var(--primary-foreground)]">
-                          {pinIndex + 1}
-                        </span>
-                      ) : (
-                        <span className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
-                          加入
-                        </span>
-                      )
-                    )}
                   </button>
                 </div>
               );
@@ -4524,6 +4585,9 @@ export function ErpAppShell() {
         operatorName={currentUserName}
         onClose={() => setStockModalOpen(false)}
         onSuccess={(sku, pendingApproval) => handleStockChanged(sku, pendingApproval)}
+        onNegativeStockDetected={(alerts) => {
+          if (alerts.length > 0) setNegativeStockAlerts(alerts);
+        }}
       />
 
       {/* 同事通聯表單彈窗 */}
@@ -5185,6 +5249,99 @@ export function ErpAppShell() {
         onPasswordUpdated={() => void refreshAuthSession()}
         onLogout={() => void handleLogout()}
       />
+
+      {/* 負數庫存提醒 → 一鍵前往「新增排程」（可選製造單或庫存單） */}
+      <SafeFormModal
+        open={negativeStockAlerts.length > 0}
+        title="貼心提醒"
+        maxWidthClass="max-w-md"
+        closeOnBackdropClick
+        onClose={() => setNegativeStockAlerts([])}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setNegativeStockAlerts([])}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium text-[var(--foreground)]"
+            >
+              稍後再說
+            </button>
+            {canSchedule && (
+              <button
+                type="button"
+                onClick={() => {
+                  const list = negativeStockAlerts;
+                  setNegativeStockAlerts([]);
+                  if (list.length === 0) return;
+                  const first = list[0];
+                  setSchedPrefillItem({
+                    sku: first.sku,
+                    spec_summary: first.spec_summary,
+                    nature: first.nature,
+                    attribute: first.attribute,
+                    unit: first.unit,
+                    qty: first.shortage_qty,
+                    site_code: first.site_code,
+                    customer_name: first.customer_name,
+                    mo_no: first.mo_no,
+                    items: list.map((it) => ({
+                      sku: it.sku,
+                      spec_summary: it.spec_summary,
+                      nature: it.nature,
+                      attribute: it.attribute,
+                      unit: it.unit,
+                      qty: it.shortage_qty,
+                      site_code: it.site_code,
+                    })),
+                    nonce: Date.now(),
+                  });
+                  setActiveTab("schedules");
+                }}
+                className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+              >
+                <Factory className="h-3.5 w-3.5" />
+                建立排程
+              </button>
+            )}
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-lg border border-[var(--error)]/40 bg-red-50/70 p-3 space-y-1.5">
+            <div className="font-bold text-[var(--error)]">
+              {negativeStockAlerts.length === 1
+                ? `當前「${negativeStockAlerts[0].spec_summary || negativeStockAlerts[0].sku}」為負數（${negativeStockAlerts[0].current_qty}），是否建立排程？`
+                : `當前有 ${negativeStockAlerts.length} 項品項庫存為負數，是否建立排程？`}
+            </div>
+            <div className="space-y-1 pt-1">
+              {negativeStockAlerts.map((it) => (
+                <div
+                  key={`${it.sku}-${it.site_code || ""}`}
+                  className="flex items-center justify-between gap-2 rounded bg-[var(--card)] px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--foreground)] truncate">
+                      {it.spec_summary || it.sku}
+                    </div>
+                    <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                      {it.sku}
+                      {it.site_code ? ` · ${SITE_LABELS[it.site_code] || it.site_code}` : ""}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono font-bold text-[var(--error)]">
+                    {it.current_qty} {it.unit || "支"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="text-[11px] text-[var(--muted-foreground)]">
+            {canSchedule
+              ? "點擊下方「建立排程」將帶入缺口品項，可自由選擇建立「製造單」或「庫存單」。"
+              : "您的帳號未開放建立排程權限，請通知生管協助安排。"}
+          </div>
+        </div>
+      </SafeFormModal>
 
       {/* 全站統一「貼心提醒」對話框 */}
       <NoticeDialog

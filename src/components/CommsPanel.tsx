@@ -133,7 +133,7 @@ export function CommsPanel({
   const filteredMessagesAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return messages.filter((m) => {
-      if (!showDone && m.is_done) return false;
+      if (showDone ? !m.is_done : m.is_done) return false;
       if (!kw) return true;
       const hay = `${m.sender_name} ${m.recipient_name} ${m.content} ${m.ref_label || ""}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
@@ -143,15 +143,15 @@ export function CommsPanel({
   const filteredMessages = useMemo(
     () =>
       filteredMessagesAll.filter((m) =>
-        !m.is_done || isDateInHistoryPeriod(m.created_at, historyPeriod)
+        !showDone || isDateInHistoryPeriod(m.created_at, historyPeriod)
       ),
-    [filteredMessagesAll, historyPeriod]
+    [filteredMessagesAll, historyPeriod, showDone]
   );
 
   const filteredMemosAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return memos.filter((n) => {
-      if (!showDone && n.is_done) return false;
+      if (showDone ? !n.is_done : n.is_done) return false;
       if (!kw) return true;
       const hay = `${n.title} ${n.content}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
@@ -161,13 +161,15 @@ export function CommsPanel({
   const filteredMemos = useMemo(
     () =>
       filteredMemosAll.filter((n) =>
-        !n.is_done || isDateInHistoryPeriod(n.created_at, historyPeriod)
+        !showDone || isDateInHistoryPeriod(n.created_at, historyPeriod)
       ),
-    [filteredMemosAll, historyPeriod]
+    [filteredMemosAll, historyPeriod, showDone]
   );
 
   const openCountMsgs = useMemo(() => messages.filter((m) => !m.is_done).length, [messages]);
   const openCountMemos = useMemo(() => memos.filter((n) => !n.is_done).length, [memos]);
+  const doneCountMsgs = useMemo(() => messages.filter((m) => m.is_done).length, [messages]);
+  const doneCountMemos = useMemo(() => memos.filter((n) => n.is_done).length, [memos]);
 
   const staffOptions = useMemo(
     () =>
@@ -376,8 +378,12 @@ export function CommsPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">通聯 ({openCountMsgs})</span>
-              <span className="hidden md:inline">同事通聯 ({openCountMsgs})</span>
+              <span className="md:hidden">
+                通聯 ({showDone ? doneCountMsgs : openCountMsgs})
+              </span>
+              <span className="hidden md:inline">
+                {showDone ? `通聯歷史 (${doneCountMsgs})` : `同事通聯 (${openCountMsgs})`}
+              </span>
             </button>
             <button
               type="button"
@@ -388,22 +394,25 @@ export function CommsPanel({
                   : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               }`}
             >
-              <span className="md:hidden">備忘 ({openCountMemos})</span>
-              <span className="hidden md:inline">個人備忘錄 ({openCountMemos})</span>
+              <span className="md:hidden">
+                備忘 ({showDone ? doneCountMemos : openCountMemos})
+              </span>
+              <span className="hidden md:inline">
+                {showDone ? `備忘歷史 (${doneCountMemos})` : `個人備忘錄 (${openCountMemos})`}
+              </span>
             </button>
           </div>
 
           <button
             type="button"
             onClick={() => setShowDone((v) => !v)}
-            className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center rounded-lg border px-2 md:px-2.5 text-xs font-medium md:order-3 ${
+            className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center rounded-lg border px-2 md:px-2.5 text-xs font-semibold md:order-3 transition-colors ${
               showDone
-                ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
             }`}
           >
-            <span className="md:hidden">{showDone ? "隱藏完成" : "看已完成"}</span>
-            <span className="hidden md:inline">{showDone ? "隱藏已完成" : "顯示已完成"}</span>
+            {showDone ? "返回待處理" : "歷史紀錄"}
           </button>
         </div>
       </div>
@@ -430,7 +439,7 @@ export function CommsPanel({
           filteredMessages.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
               <MessageSquare className="h-7 w-7 opacity-40" />
-              <span>目前無待處理通聯</span>
+              <span>{showDone ? "此區間尚無通聯歷史紀錄" : "目前無待處理通聯"}</span>
             </div>
           ) : (
             <div className="divide-y divide-[var(--border)]">
@@ -517,7 +526,7 @@ export function CommsPanel({
         ) : filteredMemos.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
             <StickyNote className="h-7 w-7 opacity-40" />
-            <span>目前無待辦備忘錄</span>
+            <span>{showDone ? "此區間尚無備忘歷史紀錄" : "目前無待辦備忘錄"}</span>
           </div>
         ) : (
           <div className="divide-y divide-[var(--border)]">
@@ -804,7 +813,7 @@ export function CommsPanel({
       <button
         type="button"
         onClick={() => openComposer(subTab)}
-        className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
       >
         <Plus className="h-4 w-4" />
         {subTab === "messages" ? "發送通聯" : "新增備忘"}

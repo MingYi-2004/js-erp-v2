@@ -5,7 +5,53 @@ import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
 import { getBomComponents } from "@/lib/bom";
 import { recordAuditLog } from "@/lib/auditLog";
 
-type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer";
+type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer" | "notify_planner";
+
+function getTaiwanTodayIso(): string {
+  const tw = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  return tw.toISOString().slice(0, 10);
+}
+
+async function getSkuSiteAvailable(
+  supabase: SupabaseClient,
+  sku: string,
+  siteCode: string
+): Promise<number> {
+  if (!sku) return 0;
+  const bom = await getBomComponents(supabase, sku);
+  const checkSkus = bom.length > 0 ? bom.map((c) => c.child_sku) : [sku];
+  const [balRes, resvRes] = await Promise.all([
+    supabase
+      .from("inventory_balances")
+      .select("sku, on_hand_qty")
+      .in("sku", checkSkus)
+      .eq("site_code", siteCode),
+    supabase
+      .from("reservations")
+      .select("sku, remaining_qty")
+      .in("sku", checkSkus)
+      .eq("site_code", siteCode)
+      .eq("is_voided", false)
+      .gt("remaining_qty", 0),
+  ]);
+  const onHandMap = new Map<string, number>();
+  for (const b of balRes.data ?? []) {
+    onHandMap.set(b.sku, (onHandMap.get(b.sku) ?? 0) + Number(b.on_hand_qty ?? 0));
+  }
+  const resMap = new Map<string, number>();
+  for (const r of resvRes.data ?? []) {
+    resMap.set(r.sku, (resMap.get(r.sku) ?? 0) + Number(r.remaining_qty ?? 0));
+  }
+  if (bom.length > 0) {
+    return Math.min(
+      ...bom.map((c) => {
+        const av = (onHandMap.get(c.child_sku) ?? 0) - (resMap.get(c.child_sku) ?? 0);
+        return Math.floor(av / Math.max(1, c.qty_per_unit));
+      })
+    );
+  }
+  return (onHandMap.get(sku) ?? 0) - (resMap.get(sku) ?? 0);
+}
 
 async function execBomAwareStock(params: {
   supabase: SupabaseClient;
@@ -70,7 +116,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       action?: "fulfill" | "switch_to_driver";
-      channel?: "pickup" | "driver";
+      channel?: "pickup" | "driver" | "carrier";
       source_type?: "schedule" | "reservation";
       source_id?: string;
       operator_name?: string;
@@ -123,19 +169,80 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, item: data });
     }
 
-    const channel = body.channel === "driver" ? "driver" : "pickup";
+    const channel =
+      body.channel === "driver"
+        ? "driver"
+        : body.channel === "carrier"
+        ? "carrier"
+        : "pickup";
     const sourceType = body.source_type;
     const sourceId = (body.source_id || "").trim();
     const adjMode: AdjMode = body.adj_mode || "none";
     const note = (body.note || "").trim();
-    const channelLabel = channel === "driver" ? "外務配送" : "客戶自取";
+    const channelLabel =
+      channel === "driver"
+        ? "外務配送"
+        : channel === "carrier"
+        ? "外車配送"
+        : "客戶自取";
 
     if (!sourceType || !sourceId) {
       return NextResponse.json({ error: "缺少來源單據資訊" }, { status: 400 });
     }
 
+    if (channel === "carrier" && (adjMode === "new_schedule" || adjMode === "borrow_customer")) {
+      return NextResponse.json(
+        { error: "外車配送不開放直接建立排程，請改選「庫存不足，通聯通知生管課長」" },
+        { status: 400 }
+      );
+    }
+
     const { allActive: validSites, factories: validFactories } = await getActiveSiteSets(supabase);
     const defaultFactory = Array.from(validFactories)[0] || "JS1";
+
+    // 若外車配送選擇通知生管課長，先確認已有設定職位為「生管課長」的同仁（未設定前不預設人名，亦不先結單原單）
+    let plannerRecipients: string[] = [];
+    if (adjMode === "notify_planner") {
+      const { data: planners, error: plannerErr } = await supabase
+        .from("staff_members")
+        .select("display_name")
+        .eq("is_active", true)
+        .eq("job_title", "生管課長");
+      if (plannerErr) {
+        return NextResponse.json({ error: plannerErr.message }, { status: 500 });
+      }
+      plannerRecipients = (planners ?? [])
+        .map((p) => String(p.display_name || "").trim())
+        .filter(Boolean);
+      if (plannerRecipients.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              "尚未於「權限管理」設定所屬職位為「生管課長」的同仁，請先設定完成後再發送庫存不足通知",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    // 若外車配送選擇有庫存追加，先行檢查該廠區可用淨量是否足夠，不足則不扣帳並引導通知生管
+    if (channel === "carrier" && adjMode === "stock_add") {
+      const preAdjSku = (body.adj_sku || "").trim();
+      const preAdjQty = Math.max(0, Math.floor(Number(body.adj_qty || 0)));
+      const preAdjSite = (body.adj_site_code || "").trim().toUpperCase();
+      if (preAdjSku && preAdjQty > 0) {
+        const checkSite = validSites.has(preAdjSite) ? preAdjSite : defaultFactory;
+        const siteAvail = await getSkuSiteAvailable(supabase, preAdjSku, checkSite);
+        if (siteAvail < preAdjQty) {
+          return NextResponse.json(
+            {
+              error: `${checkSite} 目前可用庫存為 ${siteAvail}，不足追加 ${preAdjQty}，請改選「庫存不足，通聯通知生管課長」`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+    }
 
     let customerName = "";
     let primarySku = "";
@@ -143,8 +250,22 @@ export async function POST(req: NextRequest) {
     let primaryMoNo = "";
     let primaryShipDate = new Date().toISOString().slice(0, 10);
     const summaryParts: string[] = [];
+    let negativeStockAlert: {
+      sku: string;
+      spec_summary: string;
+      unit: string;
+      nature?: string;
+      attribute?: string;
+      site_code: string;
+      current_qty: number;
+      shortage_qty: number;
+      customer_name: string;
+      mo_no: string;
+    } | null = null;
 
-    const shipOriginalNow = adjMode !== "new_schedule" || body.adj_ship_original_now !== false;
+    const shipOriginalNow =
+      (adjMode !== "new_schedule" && adjMode !== "notify_planner") ||
+      body.adj_ship_original_now !== false;
 
     // 1. 處理原單（排程單 or 臨時預扣單）
     if (sourceType === "schedule") {
@@ -287,6 +408,74 @@ export async function POST(req: NextRequest) {
         note: `${channelLabel}臨時追加扣庫（${customerName}｜${adjSku} ×${adjQty}）${note ? `｜${note}` : ""}`,
       });
       summaryParts.push(`追加扣 ${deductSite} 庫存 ${adjQty}`);
+
+      if (channel !== "carrier") {
+        const afterAvail = await getSkuSiteAvailable(supabase, adjSku, deductSite);
+        if (afterAvail < 0) {
+          const { data: catInfo } = await supabase
+            .from("product_catalog")
+            .select("spec_summary, unit, nature, attribute")
+            .eq("sku", adjSku)
+            .maybeSingle();
+          negativeStockAlert = {
+            sku: adjSku,
+            spec_summary: catInfo?.spec_summary || adjSku,
+            unit: catInfo?.unit || "支",
+            nature: catInfo?.nature || "",
+            attribute: catInfo?.attribute || "",
+            site_code: deductSite,
+            current_qty: afterAvail,
+            shortage_qty: Math.abs(afterAvail),
+            customer_name: customerName,
+            mo_no: primaryMoNo,
+          };
+        }
+      }
+    } else if (adjMode === "notify_planner") {
+      if (!adjSku || adjQty <= 0) {
+        return NextResponse.json({ error: "請填寫追加產品編號與大於 0 的數量" }, { status: 400 });
+      }
+      const checkSite = validSites.has(adjSite) ? adjSite : primarySite;
+      const [catRes, siteAvail] = await Promise.all([
+        supabase
+          .from("product_catalog")
+          .select("spec_summary, unit")
+          .eq("sku", adjSku)
+          .maybeSingle(),
+        getSkuSiteAvailable(supabase, adjSku, checkSite),
+      ]);
+      const specText = catRes.data?.spec_summary || adjSku;
+      const unitText = catRes.data?.unit || "支";
+      const todayTw = getTaiwanTodayIso();
+      const msgContent = [
+        `【外車配送庫存不足】`,
+        `客戶：${customerName || "-"}${primaryMoNo ? `（單號 ${primaryMoNo}）` : ""}`,
+        `品項：${specText}（${adjSku}）`,
+        `需求追加：${adjQty} ${unitText}（${checkSite} 現有可用 ${siteAvail} ${unitText}）`,
+        shipOriginalNow ? "原單處理：原單已先裝車出廠" : "原單處理：原單暫緩待生管安排",
+        note ? `現場備註：${note}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const { error: msgErr } = await supabase.from("internal_messages").insert({
+        sender_name: operator,
+        recipient_name: plannerRecipients.join("、"),
+        recipient_names: plannerRecipients,
+        content: msgContent,
+        ref_type: "SCHEDULE",
+        ref_id: sourceId,
+        ref_label: `${customerName || "外車"} · ${adjSku}`,
+        due_date: todayTw,
+        due_period: "不限",
+        due_time: "",
+        is_read: false,
+        is_done: false,
+      });
+      if (msgErr) {
+        return NextResponse.json({ error: msgErr.message }, { status: 500 });
+      }
+      summaryParts.push(`已自動發送通聯通知生管課長（${plannerRecipients.join("、")}）`);
     } else if (adjMode === "new_schedule") {
       if (!adjSku || adjQty <= 0) {
         return NextResponse.json({ error: "請填寫欲開排程的產品編號與數量" }, { status: 400 });
@@ -429,6 +618,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       summary: summaryParts.join("；"),
+      negative_stock_alert: negativeStockAlert,
     });
   } catch (err) {
     return NextResponse.json(

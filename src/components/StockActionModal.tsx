@@ -19,6 +19,7 @@ import {
   type BomComponentInfo,
   type CatalogItem,
   type InventoryBalanceRow,
+  type NegativeStockAlertItem,
   type SiteCode,
   type SiteItem,
 } from "@/types/erp";
@@ -61,6 +62,7 @@ interface StockActionModalProps {
   operatorName?: string;
   onClose: () => void;
   onSuccess: (sku: string, pendingApproval?: boolean) => void;
+  onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
 }
 
 function makeIdempotencyKey(): string {
@@ -86,6 +88,7 @@ export function StockActionModal({
   operatorName = "",
   onClose,
   onSuccess,
+  onNegativeStockDetected,
 }: StockActionModalProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const siteCodes = activeSites.map((s) => s.code);
@@ -169,16 +172,18 @@ export function StockActionModal({
           jsh_qty?: number;
           w3_qty?: number;
           site_quantities?: Record<string, number>;
+          site_available_quantities?: Record<string, number>;
           balances?: InventoryBalanceRow[];
           bom_components?: BomComponentInfo[];
           reservations?: ActiveResBrief[];
         }) => {
           if (cancelled) return;
           setSiteTotals({
-            JS1: j.js1_qty ?? 0,
-            JSH: j.jsh_qty ?? 0,
-            W3: j.w3_qty ?? 0,
+            JS1: j.site_available_quantities?.JS1 ?? j.js1_qty ?? 0,
+            JSH: j.site_available_quantities?.JSH ?? j.jsh_qty ?? 0,
+            W3: j.site_available_quantities?.W3 ?? j.w3_qty ?? 0,
             ...(j.site_quantities ?? {}),
+            ...(j.site_available_quantities ?? {}),
           });
           setBalances(j.balances ?? []);
           const boms = j.bom_components ?? [];
@@ -306,6 +311,21 @@ export function StockActionModal({
       }
       onSuccess(sku, Boolean(json.pendingApproval));
       onClose();
+      if (action === "出貨" && siteCode && onNegativeStockDetected) {
+        const beforeAvail = siteTotals[siteCode] ?? 0;
+        const afterAvail = reservationId ? beforeAvail : beforeAvail - qty;
+        if (afterAvail < 0) {
+          onNegativeStockDetected([
+            {
+              sku,
+              spec_summary: specSummary || sku,
+              site_code: siteCode,
+              current_qty: afterAvail,
+              shortage_qty: Math.abs(afterAvail),
+            },
+          ]);
+        }
+      }
     } catch {
       setErrorMsg("連線失敗，請稍後重試");
     } finally {
@@ -535,7 +555,13 @@ export function StockActionModal({
                   }`}
                 >
                   <div className="text-xs font-bold">{getSiteLabel(s, activeSites)}</div>
-                  <div className="mt-0.5 font-mono text-sm font-bold">{siteTotals[s] ?? 0}</div>
+                  <div
+                    className={`mt-0.5 font-mono text-sm font-bold ${
+                      (siteTotals[s] ?? 0) < 0 ? "text-[var(--error)]" : ""
+                    }`}
+                  >
+                    {siteTotals[s] ?? 0}
+                  </div>
                 </button>
               );
             })}

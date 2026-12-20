@@ -35,6 +35,7 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  type NegativeStockAlertItem,
   type ProductionScheduleItem,
   type ReservationItem,
   type SiteItem,
@@ -56,6 +57,7 @@ interface KioskShippingPanelProps {
   onSelectReservation: (r: ReservationItem | null, groupItems?: ReservationItem[]) => void;
   onSelectPickup: (s: PickupSchedule | null) => void;
   onShipped: (updatedRes?: ReservationItem | null) => void;
+  onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
 }
 
 function getTodayIso(): string {
@@ -107,6 +109,7 @@ export function KioskShippingPanel({
   onSelectReservation,
   onSelectPickup,
   onShipped,
+  onNegativeStockDetected,
 }: KioskShippingPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const [mode, setMode] = useState<"reservation" | "pickup" | "history">("reservation");
@@ -1065,6 +1068,7 @@ export function KioskShippingPanel({
           void loadLists();
           onShipped(null);
         }}
+        onNegativeStockDetected={onNegativeStockDetected}
       />
 
       {/* === 取貨結單二次確認 === */}
