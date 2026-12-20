@@ -522,7 +522,7 @@ export function SchedulesPanel({
   const [projectName, setProjectName] = useState("");
   const [shipDate, setShipDate] = useState(formatIso(new Date()));
   const [factoryCode, setFactoryCode] = useState<SiteCode>("JS1");
-  const [orderPurpose, setOrderPurpose] = useState<"customer" | "stock">("customer");
+  const [orderPurpose, setOrderPurpose] = useState<"customer" | "restock">("customer");
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("客戶自取");
   const [moSuffix, setMoSuffix] = useState("");
   const [lines, setLines] = useState<ScheduleProductLine[]>([createEmptyLine()]);
@@ -718,16 +718,16 @@ export function SchedulesPanel({
     }
     if (!shipDate || validLines.length === 0 || (orderPurpose === "customer" && !customerName.trim())) {
       setFormError(
-        orderPurpose === "stock"
+        orderPurpose === "restock"
           ? "請選擇預定交期與至少一項產品與數量"
           : "請填寫客戶名稱、預定出貨日，並選擇至少一項產品與數量"
       );
       return;
     }
     const effectiveCustomer =
-      orderPurpose === "stock" ? customerName.trim() || "廠內備庫" : customerName.trim();
+      orderPurpose === "restock" ? customerName.trim() || "廠內備庫" : customerName.trim();
     const effectiveDelivery: DeliveryMethod =
-      orderPurpose === "stock" ? "補單製作" : deliveryMethod;
+      orderPurpose === "restock" ? "補單製作" : deliveryMethod;
     setSubmitting(true);
     try {
       const res = await fetch("/api/schedules", {
@@ -2767,12 +2767,12 @@ export function SchedulesPanel({
               <button
                 type="button"
                 onClick={() => {
-                  setOrderPurpose("stock");
+                  setOrderPurpose("restock");
                   setDeliveryMethod("補單製作");
                   if (!customerName.trim()) setCustomerName("廠內備庫");
                 }}
                 className={`whitespace-nowrap rounded-md px-2 py-1 text-[10.5px] font-bold transition-colors ${
-                  orderPurpose === "stock"
+                  orderPurpose === "restock"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}

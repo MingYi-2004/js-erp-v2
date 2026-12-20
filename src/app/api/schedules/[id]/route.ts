@@ -174,6 +174,22 @@ export async function PATCH(
         );
       }
 
+      // 已派外務配送或已出貨結單之製單，禁止組長直接退回製作狀態，杜絕重複出貨
+      if (wasCompleted && !willBeCompleted) {
+        if (existing.shipping_status === "shipped") {
+          return NextResponse.json(
+            { error: "此製單已完成出貨結單，無法直接退回製作狀態（如需更動請先撤銷出貨）" },
+            { status: 400 }
+          );
+        }
+        if (existing.shipping_status === "dispatched") {
+          return NextResponse.json(
+            { error: "此製單已派單給外務配送中，請先於「外務配送」退回未派單後再退回製作狀態" },
+            { status: 400 }
+          );
+        }
+      }
+
       // 補回庫存／備庫排程：完工自動入庫結單；從完工退回時自動沖銷入庫！
       let autoRestockNote = "";
       let nextAutoRestockTxIds: string[] | undefined = undefined;

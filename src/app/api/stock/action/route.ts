@@ -174,6 +174,7 @@ export async function POST(req: NextRequest) {
       // 入庫 / 出貨：逐一落地至選取的槽體／蓋板單體
       const deltaSign = action === "入庫" ? 1 : -1;
       const purchaseOrderId = action === "入庫" && body.purchase_order_id ? body.purchase_order_id : null;
+      const reservationId = action === "出貨" && body.reservation_id ? body.reservation_id : null;
       let alreadyExecuted = false;
       if (idempotencyKey) {
         const { data: dupTx } = await supabase
@@ -196,8 +197,8 @@ export async function POST(req: NextRequest) {
           p_operator_name: operator,
           p_stock_condition: cond,
           p_color_code: color,
-          p_ref_type: purchaseOrderId ? "PO" : "MANUAL",
-          p_ref_id: purchaseOrderId,
+          p_ref_type: purchaseOrderId ? "PO" : reservationId ? "RESERVATION" : "MANUAL",
+          p_ref_id: purchaseOrderId || reservationId,
           p_note: expandedNote,
           p_idempotency_key: idempotencyKey ? `${idempotencyKey}_bom_${idx}` : null,
         });
@@ -247,12 +248,37 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // 若套件出貨有綁定客戶預扣單，同步扣減預扣剩餘量
+      let updatedReservation = null;
+      if (reservationId && !alreadyExecuted) {
+        const { data: resRow } = await supabase
+          .from("reservations")
+          .select("id, remaining_qty")
+          .eq("id", reservationId)
+          .eq("is_voided", false)
+          .maybeSingle();
+        if (resRow) {
+          const nextRem = Math.max(0, resRow.remaining_qty - qty);
+          const { data: updRes } = await supabase
+            .from("reservations")
+            .update({
+              remaining_qty: nextRem,
+              status: nextRem === 0 ? "已出完" : "進行中",
+            })
+            .eq("id", reservationId)
+            .select()
+            .single();
+          updatedReservation = updRes;
+        }
+      }
+
       return NextResponse.json({
         ok: true,
         action,
         bomExpanded: true,
         parentSku: sku,
         expanded: results,
+        reservation: updatedReservation,
         purchaseOrder: updatedPo,
       });
     }

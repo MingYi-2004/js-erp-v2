@@ -328,7 +328,6 @@ export function ErpAppShell() {
     if (
       !isAdminAccount &&
       Array.isArray(sessionUser.visible_tabs) &&
-      sessionUser.visible_tabs.length > 0 &&
       !sessionUser.visible_tabs.includes(activeTab) &&
       visibleNavItems[0]
     ) {
@@ -2993,7 +2992,9 @@ export function ErpAppShell() {
                               {nextStep.label}
                             </button>
                           )}
-                          {prevStep && (
+                          {prevStep &&
+                            it.shipping_status !== "shipped" &&
+                            it.shipping_status !== "dispatched" && (
                             <button
                               type="button"
                               title={`退回上一步：${prevStep.label}`}

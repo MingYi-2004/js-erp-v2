@@ -139,7 +139,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
 
     const visibleTabs = isAdmin
       ? null
-      : Array.isArray(member.visible_tabs) && member.visible_tabs.length > 0
+      : Array.isArray(member.visible_tabs)
       ? member.visible_tabs
       : [...DEFAULT_STAFF_VISIBLE_TABS];
 
@@ -148,7 +148,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       kind: "staff",
       display_name: member.display_name,
       is_admin: isAdmin,
-      job_title: member.job_title || "行政",
+      job_title: typeof member.job_title === "string" ? member.job_title.trim() : "",
       factory_scope: member.factory_scope || "ALL",
       line_scope: member.line_scope || "ALL",
       can_schedule: isAdmin || Boolean(member.can_schedule),
@@ -228,7 +228,7 @@ export function canSessionViewTab(session: SessionPayload, tabId: string): boole
   if (session.kind !== "staff") return false;
   if (session.is_admin) return true;
   const tabs = session.visible_tabs;
-  if (!Array.isArray(tabs) || tabs.length === 0) {
+  if (!Array.isArray(tabs)) {
     return (DEFAULT_STAFF_VISIBLE_TABS as readonly string[]).includes(tabId);
   }
   return tabs.includes(tabId);

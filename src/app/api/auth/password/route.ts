@@ -57,7 +57,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    // 個人修改自己的密碼
+    // 個人修改自己的密碼（公用平板帳號「靖聖金屬」後端強制鎖定，禁止一般現場人員自行設定或修改密碼）
+    if (session.display_name.trim() === "靖聖金屬") {
+      return NextResponse.json(
+        { error: "公用帳號「靖聖金屬」已鎖定密碼設定，僅限最高管理者於權限管理後台操作" },
+        { status: 403 }
+      );
+    }
     const table = session.kind === "supplier" ? "suppliers" : "staff_members";
     const { data: row, error: fetchErr } = await supabase
       .from(table)

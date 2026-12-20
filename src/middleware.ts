@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const SESSION_COOKIE_NAME = "js_erp_v2_session";
+const MUTATING_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
 function getSigningSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    "jingsheng-erp-v2-local-dev-secret"
-  );
+  const configured =
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("正式環境缺少 SESSION_SECRET / SUPABASE_SERVICE_ROLE_KEY 簽章金鑰設定");
+  }
+  return "jingsheng-erp-v2-local-dev-secret";
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -19,7 +23,9 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64UrlToUtf8(input: string): string {
-  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (input.length % 4)) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -68,36 +74,91 @@ async function verifyEdgeSessionToken(
   }
 }
 
+function attachSecurityHeaders(res: NextResponse): NextResponse {
+  // SAMEORIGIN + frame-ancestors 'self' 同時阻擋外部釣魚網頁惡意嵌框，並保留內部 /mobile-preview 同源預覽
+  res.headers.set("X-Frame-Options", "SAMEORIGIN");
+  res.headers.set("Content-Security-Policy", "frame-ancestors 'self'");
+  res.headers.set("X-Content-Type-Options", "nosniff");
+  res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.headers.set("Permissions-Policy", "geolocation=(), microphone=()");
+  return res;
+}
+
+function isSameOriginMutation(req: NextRequest): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const reqHost = (
+      req.headers.get("x-forwarded-host") ||
+      req.headers.get("host") ||
+      req.nextUrl.host
+    )
+      .split(",")[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(originHost && reqHost && originHost === reqHost);
+  } catch {
+    return false;
+  }
+}
+
+function isSupplierAllowedApi(pathname: string): boolean {
+  if (pathname === "/api/auth/session" || pathname === "/api/auth/password") {
+    return true;
+  }
+  if (pathname === "/api/purchase-orders" || pathname.startsWith("/api/purchase-orders/")) {
+    return true;
+  }
+  return false;
+}
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
+  // 寫入型 API 防跨站偽造請求（CSRF Origin 同源驗證）
+  if (pathname.startsWith("/api/") && MUTATING_METHODS.has(req.method.toUpperCase())) {
+    if (!isSameOriginMutation(req)) {
+      return attachSecurityHeaders(
+        NextResponse.json({ error: "跨站請求來源驗證失敗" }, { status: 403 })
+      );
+    }
+  }
+
   // 登入／登出／檢查登入狀態 API 允許未登入存取
   if (pathname === "/api/auth/session") {
-    return NextResponse.next();
+    return attachSecurityHeaders(NextResponse.next());
   }
 
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = await verifyEdgeSessionToken(token);
 
-  // 所有其餘後端 API 一律強制驗證登入
+  // 所有其餘後端 API 一律強制驗證登入 ＋ 協力廠雙層硬隔離閘門
   if (pathname.startsWith("/api/")) {
     if (!session) {
-      return NextResponse.json({ error: "請先登入" }, { status: 401 });
+      return attachSecurityHeaders(
+        NextResponse.json({ error: "請先登入" }, { status: 401 })
+      );
     }
-    return NextResponse.next();
+    if (session.kind === "supplier" && !isSupplierAllowedApi(pathname)) {
+      return attachSecurityHeaders(
+        NextResponse.json({ error: "協力廠帳號無權存取內部系統資料" }, { status: 403 })
+      );
+    }
+    return attachSecurityHeaders(NextResponse.next());
   }
 
   // 手機預覽頁僅限已登入管理者存取，未登入或非管理者直接導回登入頁
   if (pathname.startsWith("/mobile-preview")) {
     if (!session || !session.is_admin) {
-      return NextResponse.redirect(new URL("/", req.url));
+      return attachSecurityHeaders(NextResponse.redirect(new URL("/", req.url)));
     }
-    return NextResponse.next();
+    return attachSecurityHeaders(NextResponse.next());
   }
 
-  return NextResponse.next();
+  return attachSecurityHeaders(NextResponse.next());
 }
 
 export const config = {
-  matcher: ["/api/:path*", "/mobile-preview/:path*"],
+  matcher: ["/", "/api/:path*", "/mobile-preview/:path*"],
 };

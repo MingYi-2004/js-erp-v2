@@ -22,29 +22,45 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabaseServerClient();
 
-    const [msgRes, memoRes] = await Promise.all([
+    const [openMsgRes, doneMsgRes, openMemoRes, doneMemoRes] = await Promise.all([
       supabase
         .from("internal_messages")
         .select("*")
-        .order("is_done", { ascending: true })
+        .eq("is_done", false)
         .order("created_at", { ascending: false })
-        .limit(150),
+        .limit(500),
+      supabase
+        .from("internal_messages")
+        .select("*")
+        .eq("is_done", true)
+        .order("created_at", { ascending: false })
+        .limit(500),
       supabase
         .from("team_memos")
         .select("*")
         .eq("owner_name", owner)
-        .order("is_done", { ascending: true })
+        .eq("is_done", false)
         .order("is_pinned", { ascending: false })
         .order("created_at", { ascending: false })
-        .limit(100),
+        .limit(300),
+      supabase
+        .from("team_memos")
+        .select("*")
+        .eq("owner_name", owner)
+        .eq("is_done", true)
+        .order("created_at", { ascending: false })
+        .limit(300),
     ]);
 
+    const msgErr = openMsgRes.error || doneMsgRes.error;
+    const memoErr = openMemoRes.error || doneMemoRes.error;
     const migrationRequired = Boolean(
-      memoRes.error?.message?.includes("team_memos") ||
-        msgRes.error?.message?.includes("due_date")
+      memoErr?.message?.includes("team_memos") ||
+        msgErr?.message?.includes("due_date")
     );
 
-    const allMessages = (msgRes.data ?? []).map((m) => ({
+    const rawMessages = [...(openMsgRes.data ?? []), ...(doneMsgRes.data ?? [])];
+    const allMessages = rawMessages.map((m) => ({
       ...m,
       recipient_names: Array.isArray(m.recipient_names)
         ? m.recipient_names
@@ -69,7 +85,7 @@ export async function GET(req: NextRequest) {
       return m.recipient_names.includes(owner);
     });
 
-    const memos = memoRes.error ? [] : memoRes.data ?? [];
+    const memos = memoErr ? [] : [...(openMemoRes.data ?? []), ...(doneMemoRes.data ?? [])];
 
     return NextResponse.json({
       messages,

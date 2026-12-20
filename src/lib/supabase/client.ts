@@ -1,17 +1,5 @@
-"use client";
-
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-
-let browserClient: SupabaseClient | null = null;
-
-export function getSupabaseBrowserClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  if (!url || !anonKey || url.includes("your-project-ref")) {
-    return null;
-  }
-  if (!browserClient) {
-    browserClient = createClient(url, anonKey);
-  }
-  return browserClient;
+// 前端已全面改由 Next.js 後端 API 閘門（HttpOnly Session Cookie + RBAC 驗證）存取資料庫，
+// 不在瀏覽器端暴露或打包任何 Supabase 金鑰。
+export function getSupabaseBrowserClient(): null {
+  return null;
 }

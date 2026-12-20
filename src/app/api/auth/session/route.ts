@@ -9,6 +9,13 @@ import {
   type SessionPayload,
 } from "@/lib/auth";
 import { getStaffForceLogoutAt } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
+import {
+  checkLoginLock,
+  clearLoginFailures,
+  getClientIp,
+  recordLoginFailure,
+} from "@/lib/loginRateLimit";
 
 export async function GET(req: NextRequest) {
   const session = getSessionFromRequest(req);
@@ -124,7 +131,7 @@ export async function GET(req: NextRequest) {
       display_name: liveMember.display_name,
       is_admin: isAdmin,
       department_name: deptName,
-      job_title: liveMember.job_title || "行政",
+      job_title: typeof liveMember.job_title === "string" ? liveMember.job_title.trim() : "",
       factory_scope: liveMember.factory_scope || "ALL",
       line_scope: liveMember.line_scope || "ALL",
       can_schedule: isAdmin || Boolean(liveMember.can_schedule),
@@ -200,6 +207,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "請輸入姓名或帳號" }, { status: 400 });
     }
 
+    const clientIp = getClientIp(req);
+    const lockCheck = checkLoginLock(clientIp, name);
+    if (lockCheck.locked) {
+      const mins = Math.max(1, Math.ceil(lockCheck.retryAfterSec / 60));
+      return NextResponse.json(
+        { error: `密碼錯誤次數過多，系統已自動保護鎖定，請於約 ${mins} 分鐘後再試` },
+        {
+          status: 429,
+          headers: { "Retry-After": String(lockCheck.retryAfterSec) },
+        }
+      );
+    }
+
     const supabase = getSupabaseServerClient();
     const nowMs = Date.now();
     const exp = nowMs + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
@@ -242,7 +262,7 @@ export async function POST(req: NextRequest) {
         display_name: member.display_name,
         is_admin: isAdmin,
         department_name: deptName,
-        job_title: member.job_title || "行政",
+        job_title: typeof member.job_title === "string" ? member.job_title.trim() : "",
         factory_scope: member.factory_scope || "ALL",
         line_scope: member.line_scope || "ALL",
         can_schedule: isAdmin || Boolean(member.can_schedule),
@@ -292,8 +312,25 @@ export async function POST(req: NextRequest) {
     }
 
     if (!payload) {
+      const fail = recordLoginFailure(clientIp, name);
+      if (fail.newlyLocked) {
+        await recordAuditLog(supabase, {
+          ref_type: "system",
+          ref_id: `auth_lock_${name}`,
+          action_label: "登入異常鎖定",
+          detail_text: `帳號「${name}」於 5 分鐘內連續登入失敗達上限（來源 IP：${clientIp}），已自動鎖定 10 分鐘`,
+          operator_name: "系統資安防護",
+        });
+        const mins = Math.max(1, Math.ceil(fail.retryAfterSec / 60));
+        return NextResponse.json(
+          { error: `連續輸入錯誤達 5 次，已暫時鎖定保護帳號，請於 ${mins} 分鐘後再試` },
+          { status: 429, headers: { "Retry-After": String(fail.retryAfterSec) } }
+        );
+      }
       return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
     }
+
+    clearLoginFailures(clientIp, name);
 
     const token = signSessionToken(payload);
     const res = NextResponse.json({ ok: true, user: payload });

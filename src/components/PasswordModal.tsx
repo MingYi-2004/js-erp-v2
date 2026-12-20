@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Loader2, KeyRound, LogOut } from "lucide-react";
+import { Loader2, KeyRound, LogOut, Lock } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 
 interface PasswordModalProps {
@@ -84,12 +84,14 @@ export function PasswordModal({
     }
   };
 
+  const isPublicLocked = displayName.trim() === "靖聖金屬";
+
   return (
     <SafeFormModal
       open={open}
       title="個人帳號與密碼"
       subtitle={displayName}
-      isDirty={Boolean(newPassword || confirmPassword)}
+      isDirty={!isPublicLocked && Boolean(newPassword || confirmPassword)}
       onClose={handleClose}
       footer={
         <div className="flex w-full items-center justify-between gap-2">
@@ -105,34 +107,55 @@ export function PasswordModal({
             登出切換帳號
           </button>
 
-          <div className="flex items-center gap-2">
-            {hasPassword && (
+          {!isPublicLocked ? (
+            <div className="flex items-center gap-2">
+              {hasPassword && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSave(true)}
+                  className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  清除密碼
+                </button>
+              )}
               <button
                 type="button"
-                disabled={saving}
-                onClick={() => void handleSave(true)}
-                className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                disabled={saving || !newPassword.trim()}
+                onClick={() => void handleSave(false)}
+                className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
               >
-                清除密碼
+                {saving ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
+                儲存密碼
               </button>
-            )}
+            </div>
+          ) : (
             <button
               type="button"
-              disabled={saving || !newPassword.trim()}
-              onClick={() => void handleSave(false)}
-              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              onClick={handleClose}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium"
             >
-              {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <KeyRound className="h-3.5 w-3.5" />
-              )}
-              儲存密碼
+              關閉
             </button>
-          </div>
+          )}
         </div>
       }
     >
+      {isPublicLocked ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 flex items-start gap-2.5 text-xs">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[var(--primary)]" />
+          <div className="space-y-1">
+            <div className="font-bold text-[var(--foreground)]">現場公用帳號密碼功能已鎖定</div>
+            <div className="text-[var(--muted-foreground)] leading-relaxed">
+              「靖聖金屬」為廠區公共設備專用帳號，為避免現場誤設密碼導致其他同仁無法使用，密碼設定僅限最高管理者於「權限管理」後台維護。
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="space-y-3 text-xs">
         {hasPassword && (
           <div>
@@ -182,6 +205,7 @@ export function PasswordModal({
           </div>
         )}
       </div>
+      )}
     </SafeFormModal>
   );
 }

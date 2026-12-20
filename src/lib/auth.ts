@@ -11,7 +11,7 @@ export interface SessionPayload {
   is_admin: boolean;
   department_name?: string;
   job_title?: string;
-  factory_scope?: "ALL" | "JS1" | "JSH" | "W3";
+  factory_scope?: string;
   line_scope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
   supplier_name?: string;
   can_schedule: boolean;
@@ -35,11 +35,14 @@ export interface SessionPayload {
 }
 
 function getSigningSecret(): string {
-  return (
-    process.env.SESSION_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    "jingsheng-erp-v2-local-dev-secret"
-  );
+  const configured =
+    process.env.SESSION_SECRET?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("正式環境缺少 SESSION_SECRET / SUPABASE_SERVICE_ROLE_KEY 簽章金鑰設定");
+  }
+  return "jingsheng-erp-v2-local-dev-secret";
 }
 
 export function hashPassword(plain: string): string {
