@@ -433,7 +433,7 @@ export interface StaffMemberItem {
   department_id: string | null;
   department_name?: string;
   job_title: string;
-  factory_scope: "ALL" | "JS1" | "JSH" | "W3";
+  factory_scope: string;
   line_scope: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
   supplier_name: string | null;
   sort_order?: number;

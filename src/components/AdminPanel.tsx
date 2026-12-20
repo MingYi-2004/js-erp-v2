@@ -202,6 +202,12 @@ export function AdminPanel({
   const latestStaffRef = React.useRef<StaffMemberItem[]>([]);
   latestStaffRef.current = staff;
 
+  // 廠房別拖曳排序狀態（滑鼠＋手指觸控通用，直接同步 sites.sort_order）
+  const [draggingSiteCode, setDraggingSiteCode] = useState<string | null>(null);
+  const siteOrderDirtyRef = React.useRef(false);
+  const latestSitesRef = React.useRef<SiteItem[]>(DEFAULT_SITES);
+  latestSitesRef.current = sites;
+
   // 協力廠新增／編輯彈窗
   const [supModalOpen, setSupModalOpen] = useState(false);
   const [editingSup, setEditingSup] = useState<SupplierItem | null>(null);
@@ -250,6 +256,7 @@ export function AdminPanel({
   const [stName, setStName] = useState("");
   const [stDeptId, setStDeptId] = useState<string>("");
   const [stJobTitle, setStJobTitle] = useState<string>("");
+  const [stFactoryScope, setStFactoryScope] = useState<string>("ALL");
   const [stPerms, setStPerms] = useState<Record<string, boolean>>({});
   const [stVisibleTabs, setStVisibleTabs] = useState<string[]>(BASIC_DEFAULT_TABS);
   const [stSaving, setStSaving] = useState(false);
@@ -679,6 +686,7 @@ export function AdminPanel({
     const nextName = m?.display_name || "";
     const nextDept = m?.department_id || departments[0]?.id || "";
     const nextTitle = (m?.job_title || "").trim();
+    const nextFactory = (m?.factory_scope || "ALL").trim() || "ALL";
     const nextPerms: Record<string, boolean> = {
       can_schedule: Boolean(m?.can_schedule),
       can_confirm_mo: Boolean(m?.can_confirm_mo),
@@ -706,6 +714,7 @@ export function AdminPanel({
     setStName(nextName);
     setStDeptId(nextDept);
     setStJobTitle(nextTitle);
+    setStFactoryScope(nextFactory);
     setStPerms(nextPerms);
     setStVisibleTabs(nextTabs);
     setStaffInitialSnap(
@@ -713,6 +722,7 @@ export function AdminPanel({
         name: nextName.trim(),
         dept: nextDept,
         jobTitle: nextTitle,
+        factoryScope: nextFactory,
         perms: nextPerms,
         tabs: [...nextTabs].sort(),
       })
@@ -727,11 +737,21 @@ export function AdminPanel({
       name: stName.trim(),
       dept: stDeptId,
       jobTitle: stJobTitle.trim(),
+      factoryScope: stFactoryScope || "ALL",
       perms: stPerms,
       tabs: [...stVisibleTabs].sort(),
     });
     return currentSnap !== staffInitialSnap;
-  }, [staffModalOpen, stName, stDeptId, stJobTitle, stPerms, stVisibleTabs, staffInitialSnap]);
+  }, [
+    staffModalOpen,
+    stName,
+    stDeptId,
+    stJobTitle,
+    stFactoryScope,
+    stPerms,
+    stVisibleTabs,
+    staffInitialSnap,
+  ]);
 
   const isDictDirty = dictModalOpen && dictName.trim() !== dictInitialSnap;
 
@@ -782,6 +802,7 @@ export function AdminPanel({
         display_name: stName.trim(),
         department_id: stDeptId || null,
         job_title: stJobTitle.trim(),
+        factory_scope: stFactoryScope || "ALL",
         visible_tabs: stVisibleTabs,
         ...cleanedPerms,
       };
@@ -834,43 +855,145 @@ export function AdminPanel({
     onOrgChanged();
   };
 
-  // 廠區×產線指派（預設收合）與各單位折疊狀態
+  // 廠區×產線指派（預設收合）、各廠房與各單位折疊狀態
   const [dispatchOpen, setDispatchOpen] = useState(false);
+  const [collapsedSites, setCollapsedSites] = useState<Record<string, boolean>>({});
   const [collapsedDepts, setCollapsedDepts] = useState<Record<string, boolean>>({});
 
-  const staffByDeptGroups = useMemo(() => {
-    const usedIds = new Set<string>();
-    const groups: Array<{ key: string; name: string; members: StaffMemberItem[] }> = [];
-    for (const d of departments) {
-      const members = staff.filter(
-        (m) => m.department_id === d.id || (!m.department_id && m.department_name === d.name)
-      );
-      for (const m of members) usedIds.add(m.id);
-      groups.push({ key: d.id, name: d.name, members });
+  // 上下兩層結構：廠房別（JS1 > JSH > 倉庫 > 未來新廠房，左可拖曳上下順序、右可展開縮小）→ 各廠內所屬單位折疊清單
+  const staffBySiteGroups = useMemo(() => {
+    const activeSitesList = sites.filter((s) => s.is_active);
+    const activeCodeSet = new Set(activeSitesList.map((s) => s.code));
+
+    const buildDeptSubGroups = (membersPool: StaffMemberItem[]) => {
+      const usedIds = new Set<string>();
+      const sub: Array<{ key: string; name: string; members: StaffMemberItem[] }> = [];
+      for (const d of departments) {
+        const list = membersPool.filter(
+          (m) => m.department_id === d.id || (!m.department_id && m.department_name === d.name)
+        );
+        for (const m of list) usedIds.add(m.id);
+        if (list.length > 0) {
+          sub.push({ key: d.id, name: d.name, members: list });
+        }
+      }
+      const unassignedDept = membersPool.filter((m) => !usedIds.has(m.id));
+      if (unassignedDept.length > 0) {
+        sub.push({ key: "__unassigned__", name: "未分配", members: unassignedDept });
+      }
+      return sub;
+    };
+
+    const groups: Array<{
+      key: string;
+      site: SiteItem | null;
+      name: string;
+      draggable: boolean;
+      members: StaffMemberItem[];
+      deptGroups: Array<{ key: string; name: string; members: StaffMemberItem[] }>;
+    }> = [];
+
+    for (const s of activeSitesList) {
+      const siteMembers = staff.filter((m) => (m.factory_scope || "ALL") === s.code);
+      groups.push({
+        key: s.code,
+        site: s,
+        name: s.name,
+        draggable: true,
+        members: siteMembers,
+        deptGroups: buildDeptSubGroups(siteMembers),
+      });
     }
-    const unassigned = staff.filter((m) => !usedIds.has(m.id));
-    if (unassigned.length > 0) {
-      groups.push({ key: "__unassigned__", name: "未分配", members: unassigned });
+
+    const unassignedSiteMembers = staff.filter((m) => {
+      const scope = (m.factory_scope || "ALL").trim();
+      return !scope || scope === "ALL" || !activeCodeSet.has(scope);
+    });
+    if (unassignedSiteMembers.length > 0) {
+      groups.push({
+        key: "__unassigned_site__",
+        site: null,
+        name: "未指定廠房",
+        draggable: false,
+        members: unassignedSiteMembers,
+        deptGroups: buildDeptSubGroups(unassignedSiteMembers),
+      });
     }
+
     return groups;
-  }, [departments, staff]);
+  }, [sites, departments, staff]);
 
   const activeAssignedLineCount = useMemo(
     () => dispatchAssignments.filter((d) => d.staff_names && d.staff_names.length > 0).length,
     [dispatchAssignments]
   );
 
-  const allDeptsCollapsed =
-    staffByDeptGroups.length > 0 &&
-    staffByDeptGroups.every((g) => Boolean(collapsedDepts[g.key]));
+  const allSitesCollapsed =
+    staffBySiteGroups.length > 0 &&
+    staffBySiteGroups.every((g) => Boolean(collapsedSites[g.key]));
 
-  const toggleAllDepts = () => {
-    if (allDeptsCollapsed) {
+  const toggleAllSites = () => {
+    if (allSitesCollapsed) {
+      setCollapsedSites({});
       setCollapsedDepts({});
     } else {
       const next: Record<string, boolean> = {};
-      for (const g of staffByDeptGroups) next[g.key] = true;
-      setCollapsedDepts(next);
+      for (const g of staffBySiteGroups) next[g.key] = true;
+      setCollapsedSites(next);
+    }
+  };
+
+  const startSiteDrag = (siteCode: string, e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    siteOrderDirtyRef.current = false;
+    setDraggingSiteCode(siteCode);
+  };
+
+  const moveSiteDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if (!draggingSiteCode) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const card = el?.closest?.("[data-site-drag-code]") as HTMLElement | null;
+    const targetCode = card?.getAttribute("data-site-drag-code");
+    if (!targetCode || targetCode === draggingSiteCode) return;
+
+    setSites((prev) => {
+      const fromIdx = prev.findIndex((s) => s.code === draggingSiteCode);
+      const toIdx = prev.findIndex((s) => s.code === targetCode);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      siteOrderDirtyRef.current = true;
+      return next;
+    });
+  };
+
+  const finishSiteDrag = async () => {
+    if (!draggingSiteCode) return;
+    setDraggingSiteCode(null);
+    if (!siteOrderDirtyRef.current) return;
+    siteOrderDirtyRef.current = false;
+    setSavingOrder(true);
+    try {
+      const curSites = latestSitesRef.current;
+      await Promise.all(
+        curSites.map((s, idx) =>
+          fetch("/api/admin/sites", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: s.code, sort_order: (idx + 1) * 10 }),
+          })
+        )
+      );
+      onOrgChanged();
+    } finally {
+      setSavingOrder(false);
     }
   };
 
@@ -896,10 +1019,12 @@ export function AdminPanel({
       const fromIdx = prev.findIndex((s) => s.id === draggingStaffId);
       const toIdx = prev.findIndex((s) => s.id === targetId);
       if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
-      // 僅允許於同一所屬單位內調整前後順序
+      // 僅允許於同一廠房且同一所屬單位內調整前後順序
+      const fromFac = prev[fromIdx].factory_scope || "ALL";
+      const toFac = prev[toIdx].factory_scope || "ALL";
       const fromDept = prev[fromIdx].department_id || prev[fromIdx].department_name || "";
       const toDept = prev[toIdx].department_id || prev[toIdx].department_name || "";
-      if (fromDept !== toDept) return prev;
+      if (fromFac !== toFac || fromDept !== toDept) return prev;
       const next = [...prev];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
@@ -1630,13 +1755,13 @@ export function AdminPanel({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {staffByDeptGroups.length > 0 && (
+                {staffBySiteGroups.length > 0 && (
                   <button
                     type="button"
-                    onClick={toggleAllDepts}
+                    onClick={toggleAllSites}
                     className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
                   >
-                    {allDeptsCollapsed ? "全部展開" : "全部收合"}
+                    {allSitesCollapsed ? "全部展開" : "全部收合"}
                   </button>
                 )}
                 <button
@@ -1666,245 +1791,347 @@ export function AdminPanel({
                 載入中...
               </div>
             ) : (
-              <div className="p-2.5 md:p-3 space-y-2.5">
-                {staffByDeptGroups.map((deptGroup) => {
-                  const isCollapsed = Boolean(collapsedDepts[deptGroup.key]);
+              <div className="p-2.5 md:p-3 space-y-3">
+                {staffBySiteGroups.map((siteGroup) => {
+                  const isSiteCollapsed = Boolean(collapsedSites[siteGroup.key]);
+                  const isDraggingThisSite =
+                    siteGroup.draggable && draggingSiteCode === siteGroup.key;
                   return (
                     <div
-                      key={deptGroup.key}
-                      className="rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden"
+                      key={siteGroup.key}
+                      data-site-drag-code={siteGroup.draggable ? siteGroup.key : undefined}
+                      className={`rounded-xl border-2 overflow-hidden transition-colors ${
+                        isDraggingThisSite
+                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/40 ring-1 ring-[var(--primary)]"
+                          : "border-[var(--border)] bg-[var(--background)]"
+                      }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCollapsedDepts((prev) => ({
-                            ...prev,
-                            [deptGroup.key]: !prev[deptGroup.key],
-                          }))
-                        }
-                        className="w-full flex items-center justify-between gap-2 bg-[var(--secondary)]/65 px-3 py-2 text-left text-xs hover:bg-[var(--secondary)] transition-colors"
-                      >
-                        <span className="font-bold text-[var(--foreground)]">
-                          {deptGroup.name} ({deptGroup.members.length})
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0 text-[10px] text-[var(--muted-foreground)]">
-                          <span className="hidden sm:inline">按住 ⠿ 拖曳單位內順序</span>
-                          {isCollapsed ? (
-                            <ChevronRight className="h-4 w-4" />
+                      {/* 中間層（廠房別）：左邊可拖曳上下位置 ＋ 右邊可展開／縮小 */}
+                      <div className="flex items-center justify-between gap-2 bg-[var(--secondary)] px-2.5 py-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {siteGroup.draggable ? (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => startSiteDrag(siteGroup.key, e)}
+                              onPointerMove={moveSiteDrag}
+                              onPointerUp={() => void finishSiteDrag()}
+                              onPointerCancel={() => void finishSiteDrag()}
+                              style={{ touchAction: "none" }}
+                              title="按住上下拖曳廠房位置"
+                              aria-label="按住上下拖曳廠房位置"
+                              className="inline-flex shrink-0 cursor-grab active:cursor-grabbing items-center justify-center rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                            >
+                              <GripVertical className="h-3.5 w-3.5" />
+                            </button>
                           ) : (
-                            <ChevronDown className="h-4 w-4" />
+                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-dashed border-[var(--border)] text-[var(--muted-foreground)]">
+                              <Building2 className="h-3.5 w-3.5" />
+                            </span>
                           )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedSites((prev) => ({
+                                ...prev,
+                                [siteGroup.key]: !prev[siteGroup.key],
+                              }))
+                            }
+                            className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                          >
+                            {siteGroup.site ? (
+                              <span
+                                className={`shrink-0 rounded border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                                  SITE_THEME_CLASSES[siteGroup.site.color_theme] ||
+                                  SITE_THEME_CLASSES.stone
+                                }`}
+                              >
+                                {siteGroup.name}
+                              </span>
+                            ) : (
+                              <span className="font-bold text-[var(--foreground)]">
+                                {siteGroup.name}
+                              </span>
+                            )}
+                            <span className="font-mono text-[11px] font-semibold text-[var(--muted-foreground)]">
+                              ({siteGroup.members.length} 人)
+                            </span>
+                            {!siteGroup.site && (
+                              <span className="hidden sm:inline text-[10px] text-[var(--muted-foreground)]">
+                                點選「編輯」即可歸類至 JS1 / JSH / 倉庫
+                              </span>
+                            )}
+                          </button>
                         </div>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedSites((prev) => ({
+                              ...prev,
+                              [siteGroup.key]: !prev[siteGroup.key],
+                            }))
+                          }
+                          aria-label={isSiteCollapsed ? "展開廠房" : "收合廠房"}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
+                        >
+                          <span className="hidden sm:inline">
+                            {isSiteCollapsed ? "展開" : "縮小"}
+                          </span>
+                          {isSiteCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
 
-                      {!isCollapsed &&
-                        (deptGroup.members.length === 0 ? (
-                          <div className="border-t border-[var(--border)] bg-[var(--card)] py-4 text-center text-[11px] text-[var(--muted-foreground)]">
-                            此單位尚無同事
-                          </div>
-                        ) : (
-                          <>
-                            {/* 電腦／平板表格 */}
-                            <div className="hidden md:block border-t border-[var(--border)] bg-[var(--card)] overflow-x-auto">
-                              <table className="w-full table-fixed text-left text-xs">
-                                <colgroup>
-                                  <col className="w-[42px]" />
-                                  <col className="w-[150px]" />
-                                  <col />
-                                  <col className="w-[120px]" />
-                                </colgroup>
-                                <thead>
-                                  <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                                    <th className="px-2 py-1.5 text-center font-semibold">序</th>
-                                    <th className="px-3 py-1.5 font-semibold">姓名</th>
-                                    <th className="px-3 py-1.5 font-semibold">操作權限</th>
-                                    <th className="px-2 py-1.5 text-center font-semibold">操作</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-[var(--border)]">
-                                  {deptGroup.members.map((m) => (
-                                    <tr
-                                      key={m.id}
-                                      data-staff-drag-id={m.id}
-                                      className={`transition-colors ${
-                                        draggingStaffId === m.id
-                                          ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
-                                          : ""
-                                      } ${m.is_active ? "" : "opacity-55"}`}
-                                    >
-                                      <td className="px-2 py-2 text-center">
-                                        <button
-                                          type="button"
-                                          onPointerDown={(e) => startStaffDrag(m.id, e)}
-                                          onPointerMove={moveStaffDrag}
-                                          onPointerUp={() => void finishStaffDrag()}
-                                          onPointerCancel={() => void finishStaffDrag()}
-                                          style={{ touchAction: "none" }}
-                                          title="按住上下拖曳排序"
-                                          className="inline-flex cursor-grab active:cursor-grabbing items-center justify-center rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
-                                        >
-                                          <GripVertical className="h-4 w-4" />
-                                        </button>
-                                      </td>
-                                      <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
-                                        <span>{m.display_name}</span>
-                                        {m.job_title && (
-                                          <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
-                                            {m.job_title}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="px-3 py-2">
-                                        {m.display_name.trim() === "陳明義" ? (
-                                          <div className="flex flex-wrap gap-1">
-                                            <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
-                                              最高權限（全開放）
-                                            </span>
-                                            {m.can_confirm_mo && (
-                                              <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
-                                                組長接單
-                                              </span>
-                                            )}
-                                          </div>
-                                        ) : (() => {
-                                          const badges = getStaffDisplayBadges(m);
-                                          return (
-                                            <div className="flex flex-wrap gap-1">
-                                              {badges.length === 0 ? (
-                                                <span className="text-[11px] text-[var(--muted-foreground)]">
-                                                  全部關閉（無權限）
-                                                </span>
-                                              ) : (
-                                                badges.map((b) => (
-                                                  <span
-                                                    key={b.key}
-                                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                                      b.highlight
-                                                        ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
-                                                        : "bg-[var(--secondary)] text-[var(--foreground)]"
-                                                    }`}
+                      {/* 下層：該廠房內的所屬單位折疊清單 */}
+                      {!isSiteCollapsed && (
+                        <div className="border-t border-[var(--border)] p-2 md:p-2.5 space-y-2 bg-[var(--background)]">
+                          {siteGroup.deptGroups.length === 0 ? (
+                            <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--card)] py-4 text-center text-[11px] text-[var(--muted-foreground)]">
+                              此廠房尚無指派同事
+                            </div>
+                          ) : (
+                            siteGroup.deptGroups.map((deptGroup) => {
+                              const deptCollapseKey = `${siteGroup.key}::${deptGroup.key}`;
+                              const isCollapsed = Boolean(collapsedDepts[deptCollapseKey]);
+                              return (
+                                <div
+                                  key={deptCollapseKey}
+                                  className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCollapsedDepts((prev) => ({
+                                        ...prev,
+                                        [deptCollapseKey]: !prev[deptCollapseKey],
+                                      }))
+                                    }
+                                    className="w-full flex items-center justify-between gap-2 bg-[var(--secondary)]/65 px-3 py-2 text-left text-xs hover:bg-[var(--secondary)] transition-colors"
+                                  >
+                                    <span className="font-bold text-[var(--foreground)]">
+                                      {deptGroup.name} ({deptGroup.members.length})
+                                    </span>
+                                    <div className="flex items-center gap-2 shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                                      <span className="hidden sm:inline">按住 ⠿ 拖曳單位內順序</span>
+                                      {isCollapsed ? (
+                                        <ChevronRight className="h-4 w-4" />
+                                      ) : (
+                                        <ChevronDown className="h-4 w-4" />
+                                      )}
+                                    </div>
+                                  </button>
+
+                                  {!isCollapsed && (
+                                    <>
+                                      {/* 電腦／平板表格 */}
+                                      <div className="hidden md:block border-t border-[var(--border)] bg-[var(--card)] overflow-x-auto">
+                                        <table className="w-full table-fixed text-left text-xs">
+                                          <colgroup>
+                                            <col className="w-[42px]" />
+                                            <col className="w-[170px]" />
+                                            <col />
+                                            <col className="w-[120px]" />
+                                          </colgroup>
+                                          <thead>
+                                            <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                                              <th className="px-2 py-1.5 text-center font-semibold">序</th>
+                                              <th className="px-3 py-1.5 font-semibold">姓名 / 職位</th>
+                                              <th className="px-3 py-1.5 font-semibold">操作權限</th>
+                                              <th className="px-2 py-1.5 text-center font-semibold">操作</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-[var(--border)]">
+                                            {deptGroup.members.map((m) => (
+                                              <tr
+                                                key={m.id}
+                                                data-staff-drag-id={m.id}
+                                                className={`transition-colors ${
+                                                  draggingStaffId === m.id
+                                                    ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
+                                                    : ""
+                                                } ${m.is_active ? "" : "opacity-55"}`}
+                                              >
+                                                <td className="px-2 py-2 text-center">
+                                                  <button
+                                                    type="button"
+                                                    onPointerDown={(e) => startStaffDrag(m.id, e)}
+                                                    onPointerMove={moveStaffDrag}
+                                                    onPointerUp={() => void finishStaffDrag()}
+                                                    onPointerCancel={() => void finishStaffDrag()}
+                                                    style={{ touchAction: "none" }}
+                                                    title="按住上下拖曳排序"
+                                                    className="inline-flex cursor-grab active:cursor-grabbing items-center justify-center rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
                                                   >
-                                                    {b.label}
+                                                    <GripVertical className="h-4 w-4" />
+                                                  </button>
+                                                </td>
+                                                <td className="px-3 py-2 font-bold text-[var(--foreground)] truncate">
+                                                  <span>{m.display_name}</span>
+                                                  {m.job_title && (
+                                                    <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
+                                                      {m.job_title}
+                                                    </span>
+                                                  )}
+                                                </td>
+                                                <td className="px-3 py-2">
+                                                  {m.display_name.trim() === "陳明義" ? (
+                                                    <div className="flex flex-wrap gap-1">
+                                                      <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
+                                                        最高權限（全開放）
+                                                      </span>
+                                                      {m.can_confirm_mo && (
+                                                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
+                                                          組長接單
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                  ) : (() => {
+                                                    const badges = getStaffDisplayBadges(m);
+                                                    return (
+                                                      <div className="flex flex-wrap gap-1">
+                                                        {badges.length === 0 ? (
+                                                          <span className="text-[11px] text-[var(--muted-foreground)]">
+                                                            全部關閉（無權限）
+                                                          </span>
+                                                        ) : (
+                                                          badges.map((b) => (
+                                                            <span
+                                                              key={b.key}
+                                                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                                b.highlight
+                                                                  ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
+                                                                  : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                                              }`}
+                                                            >
+                                                              {b.label}
+                                                            </span>
+                                                          ))
+                                                        )}
+                                                      </div>
+                                                    );
+                                                  })()}
+                                                </td>
+                                                <td className="px-2 py-2 text-center whitespace-nowrap space-x-1.5">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openStaffModal(m)}
+                                                    className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                                                  >
+                                                    編輯
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => void toggleStaffActive(m)}
+                                                    className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                                                  >
+                                                    {m.is_active ? "停用" : "啟用"}
+                                                  </button>
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+
+                                      {/* 手機直向單位內卡片清單 */}
+                                      <div className="md:hidden border-t border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)]">
+                                        {deptGroup.members.map((m) => {
+                                          const activeBadges = getStaffDisplayBadges(m);
+                                          return (
+                                            <div
+                                              key={m.id}
+                                              data-staff-drag-id={m.id}
+                                              className={`flex items-start gap-2 p-2.5 text-xs transition-colors ${
+                                                draggingStaffId === m.id
+                                                  ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
+                                                  : ""
+                                              } ${m.is_active ? "" : "opacity-55"}`}
+                                            >
+                                              <button
+                                                type="button"
+                                                onPointerDown={(e) => startStaffDrag(m.id, e)}
+                                                onPointerMove={moveStaffDrag}
+                                                onPointerUp={() => void finishStaffDrag()}
+                                                onPointerCancel={() => void finishStaffDrag()}
+                                                style={{ touchAction: "none" }}
+                                                aria-label="按住上下拖曳排序"
+                                                className="mt-0.5 inline-flex shrink-0 cursor-grab active:cursor-grabbing items-center justify-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
+                                              >
+                                                <GripVertical className="h-3.5 w-3.5" />
+                                              </button>
+                                              <div className="min-w-0 flex-1 space-y-1.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                  <span className="font-bold text-[var(--foreground)] truncate">
+                                                    {m.display_name}
+                                                    {m.job_title && (
+                                                      <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
+                                                        {m.job_title}
+                                                      </span>
+                                                    )}
                                                   </span>
-                                                ))
-                                              )}
+                                                  <div className="flex items-center gap-1 shrink-0">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => openStaffModal(m)}
+                                                      className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                                                    >
+                                                      編輯
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => void toggleStaffActive(m)}
+                                                      className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                                                    >
+                                                      {m.is_active ? "停用" : "啟用"}
+                                                    </button>
+                                                  </div>
+                                                </div>
+                                                <div className="flex flex-wrap gap-1">
+                                                  {m.display_name.trim() === "陳明義" ? (
+                                                    <>
+                                                      <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
+                                                        最高權限（全開放）
+                                                      </span>
+                                                      {m.can_confirm_mo && (
+                                                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
+                                                          組長接單
+                                                        </span>
+                                                      )}
+                                                    </>
+                                                  ) : activeBadges.length === 0 ? (
+                                                    <span className="text-[10px] text-[var(--muted-foreground)]">
+                                                      全部關閉（無權限）
+                                                    </span>
+                                                  ) : (
+                                                    activeBadges.map((b) => (
+                                                      <span
+                                                        key={b.key}
+                                                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                          b.highlight
+                                                            ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
+                                                            : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                                        }`}
+                                                      >
+                                                        {b.label}
+                                                      </span>
+                                                    ))
+                                                  )}
+                                                </div>
+                                              </div>
                                             </div>
                                           );
-                                        })()}
-                                      </td>
-                                      <td className="px-2 py-2 text-center whitespace-nowrap space-x-1.5">
-                                        <button
-                                          type="button"
-                                          onClick={() => openStaffModal(m)}
-                                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                                        >
-                                          編輯
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => void toggleStaffActive(m)}
-                                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
-                                        >
-                                          {m.is_active ? "停用" : "啟用"}
-                                        </button>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-
-                            {/* 手機直向單位內卡片清單 */}
-                            <div className="md:hidden border-t border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)]">
-                              {deptGroup.members.map((m) => {
-                                const activeBadges = getStaffDisplayBadges(m);
-                                return (
-                                  <div
-                                    key={m.id}
-                                    data-staff-drag-id={m.id}
-                                    className={`flex items-start gap-2 p-2.5 text-xs transition-colors ${
-                                      draggingStaffId === m.id
-                                        ? "bg-[var(--site-js1-bg)] ring-1 ring-inset ring-[var(--primary)]"
-                                        : ""
-                                    } ${m.is_active ? "" : "opacity-55"}`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onPointerDown={(e) => startStaffDrag(m.id, e)}
-                                      onPointerMove={moveStaffDrag}
-                                      onPointerUp={() => void finishStaffDrag()}
-                                      onPointerCancel={() => void finishStaffDrag()}
-                                      style={{ touchAction: "none" }}
-                                      aria-label="按住上下拖曳排序"
-                                      className="mt-0.5 inline-flex shrink-0 cursor-grab active:cursor-grabbing items-center justify-center rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)]"
-                                    >
-                                      <GripVertical className="h-3.5 w-3.5" />
-                                    </button>
-                                    <div className="min-w-0 flex-1 space-y-1.5">
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="font-bold text-[var(--foreground)] truncate">
-                                          {m.display_name}
-                                          {m.job_title && (
-                                            <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
-                                              {m.job_title}
-                                            </span>
-                                          )}
-                                        </span>
-                                        <div className="flex items-center gap-1 shrink-0">
-                                          <button
-                                            type="button"
-                                            onClick={() => openStaffModal(m)}
-                                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
-                                          >
-                                            編輯
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => void toggleStaffActive(m)}
-                                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
-                                          >
-                                            {m.is_active ? "停用" : "啟用"}
-                                          </button>
-                                        </div>
+                                        })}
                                       </div>
-                                      <div className="flex flex-wrap gap-1">
-                                        {m.display_name.trim() === "陳明義" ? (
-                                          <>
-                                            <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--primary-foreground)]">
-                                              最高權限（全開放）
-                                            </span>
-                                            {m.can_confirm_mo && (
-                                              <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--foreground)]">
-                                                組長接單
-                                              </span>
-                                            )}
-                                          </>
-                                        ) : activeBadges.length === 0 ? (
-                                          <span className="text-[10px] text-[var(--muted-foreground)]">
-                                            全部關閉（無權限）
-                                          </span>
-                                        ) : (
-                                          activeBadges.map((b) => (
-                                            <span
-                                              key={b.key}
-                                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                                b.highlight
-                                                  ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
-                                                  : "bg-[var(--secondary)] text-[var(--foreground)]"
-                                              }`}
-                                            >
-                                              {b.label}
-                                            </span>
-                                          ))
-                                        )}
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </>
-                        ))}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2166,7 +2393,7 @@ export function AdminPanel({
         }
       >
         <div className="space-y-3 text-xs">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="mb-1 block font-semibold">姓名 / 顯示名稱</label>
               <input
@@ -2176,6 +2403,23 @@ export function AdminPanel({
                 placeholder="例：王組長"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
               />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">所屬廠房</label>
+              <select
+                value={stFactoryScope}
+                onChange={(e) => setStFactoryScope(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                <option value="ALL">未指定廠房</option>
+                {sites
+                  .filter((s) => s.is_active)
+                  .map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.name}
+                    </option>
+                  ))}
+              </select>
             </div>
             <div>
               <label className="mb-1 block font-semibold">所屬單位</label>
