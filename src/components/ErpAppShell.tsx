@@ -3614,7 +3614,7 @@ export function ErpAppShell() {
         <div className="flex-1 flex min-h-0">
           <main
             onClick={handleMainBlankClick}
-            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-20 md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
+            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-28 md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
           >
             {!isAdminAccount && visibleNavItems.length === 0 ? (
               <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--card)] py-16 px-4 text-center space-y-2 text-xs text-[var(--muted-foreground)]">

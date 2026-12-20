@@ -658,11 +658,10 @@ export function SuppliersPanel({
             <button
               type="button"
               onClick={openCreatePo}
-              className="shrink-0 h-8 md:ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="hidden md:inline-flex shrink-0 h-8 md:ml-auto whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="md:hidden">下訂</span>
-              <span className="hidden md:inline">新增下訂</span>
+              新增下訂
             </button>
           )}
         </div>
@@ -1046,6 +1045,17 @@ export function SuppliersPanel({
           )}
         </div>
       </SafeFormModal>
+      {/* 手機端左下角懸浮「新增下訂」按鈕 */}
+      {canOrderSupplier && (
+        <button
+          type="button"
+          onClick={openCreatePo}
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        >
+          <Plus className="h-4 w-4" />
+          新增下訂
+        </button>
+      )}
     </div>
   );
 }

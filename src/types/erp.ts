@@ -232,6 +232,7 @@ export interface ReservationItem {
   void_reason: string | null;
   created_by: string;
   created_at: string;
+  idempotency_key?: string | null;
   spec_summary?: string;
   unit?: string;
   site_on_hand_qty?: number;

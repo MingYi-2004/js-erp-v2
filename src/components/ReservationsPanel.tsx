@@ -607,11 +607,10 @@ export function ReservationsPanel({
             <button
               type="button"
               onClick={openCreateModal}
-              className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
-              <span className="md:hidden">預扣</span>
-              <span className="hidden md:inline">新增預扣</span>
+              新增預扣
             </button>
           )}
         </div>
@@ -1479,6 +1478,17 @@ export function ReservationsPanel({
         }}
         onCancel={() => setMoConfirmOpen(false)}
       />
+      {/* 手機端左下角懸浮「新增預扣」按鈕 */}
+      {canReserve && (
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        >
+          <Plus className="h-4 w-4" />
+          新增預扣
+        </button>
+      )}
     </div>
   );
 }

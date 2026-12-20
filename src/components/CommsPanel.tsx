@@ -358,11 +358,10 @@ export function CommsPanel({
           <button
             type="button"
             onClick={() => openComposer(subTab)}
-            className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+            className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span className="md:hidden">{subTab === "messages" ? "通聯" : "備忘"}</span>
-            <span className="hidden md:inline">{subTab === "messages" ? "發送通聯" : "新增備忘"}</span>
+            {subTab === "messages" ? "發送通聯" : "新增備忘"}
           </button>
         </div>
 
@@ -801,6 +800,15 @@ export function CommsPanel({
         onConfirm={() => void handleDeleteMemo()}
         onCancel={() => setDeleteMemoTarget(null)}
       />
+      {/* 手機端左下角懸浮「發送通聯／新增備忘」按鈕 */}
+      <button
+        type="button"
+        onClick={() => openComposer(subTab)}
+        className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+      >
+        <Plus className="h-4 w-4" />
+        {subTab === "messages" ? "發送通聯" : "新增備忘"}
+      </button>
     </div>
   );
 }

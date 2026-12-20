@@ -2317,13 +2317,13 @@ export function StocktakePanel({
         onConfirm={() => void handleDeleteGroup()}
         onCancel={() => setDeleteGroupTarget(null)}
       />
-      {/* 手機端右下角懸浮「新增盤點」按鈕（大拇指好按不擋內容） */}
+      {/* 手機端左下角懸浮「新增盤點」按鈕 */}
       {activeSession && (
         <button
           type="button"
           disabled={!isOnline}
           onClick={openAddModal}
-          className="md:hidden fixed right-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-40"
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-40"
         >
           <Plus className="h-4 w-4" />
           新增盤點

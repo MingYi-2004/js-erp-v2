@@ -306,11 +306,10 @@ export function StockReplenishPanel({
               <button
                 type="button"
                 onClick={() => openModal()}
-                className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
               >
                 <Plus className="h-3.5 w-3.5" />
-                <span className="md:hidden">加入</span>
-                <span className="hidden md:inline">加入備庫品項</span>
+                加入備庫品項
               </button>
             )}
           </div>
@@ -858,6 +857,17 @@ export function StockReplenishPanel({
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setDeleteTarget(null)}
       />
+      {/* 手機端左下角懸浮「加入備庫品項」按鈕 */}
+      {canStockPlan && (
+        <button
+          type="button"
+          onClick={() => openModal()}
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        >
+          <Plus className="h-4 w-4" />
+          加入備庫
+        </button>
+      )}
     </div>
   );
 }

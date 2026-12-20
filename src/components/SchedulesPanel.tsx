@@ -978,16 +978,6 @@ export function SchedulesPanel({
               </button>
             </div>
 
-            {canSchedule && (
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-xs font-semibold text-[var(--primary-foreground)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                排程
-              </button>
-            )}
           </div>
 
           {/* 第 2 排：週排＝廠區+清單矩陣+作廢ICON；組長＝左縮廠區+右側產線下拉（統一 2 排、h-8） */}
@@ -3084,6 +3074,17 @@ export function SchedulesPanel({
         }}
         onCancel={() => setMoConfirmOpen(false)}
       />
+      {/* 手機端左下角懸浮「新增排程」按鈕 */}
+      {canSchedule && (
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        >
+          <Plus className="h-4 w-4" />
+          新增排程
+        </button>
+      )}
     </div>
   );
 }

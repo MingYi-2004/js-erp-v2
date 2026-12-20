@@ -10,11 +10,15 @@ import {
   Hand,
   AlertTriangle,
   Undo2,
-  MapPin,
+  Pencil,
+  X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
-import { ShippingFulfillModal, type FulfillTarget } from "@/components/ShippingFulfillModal";
+import {
+  ShippingFulfillModal,
+  type FulfillTarget,
+} from "@/components/ShippingFulfillModal";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -22,13 +26,17 @@ import {
   type HistoryPeriodState,
 } from "@/components/HistoryPeriodFilter";
 import {
+  formatOrderMmDd,
+  groupScheduleOrders,
+  parseProjectAndSpecText,
+  type GroupedScheduleOrder,
+} from "@/lib/orderGrouping";
+import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   type ProductionScheduleItem,
   type SiteItem,
 } from "@/types/erp";
-
-type DriverSubTab = "assigned" | "unassigned" | "shipped";
 
 interface DriverDeliveryPanelProps {
   sites: SiteItem[];
@@ -39,6 +47,8 @@ interface DriverDeliveryPanelProps {
   refreshSignal: number;
   onChanged: () => void;
 }
+
+type DriverSubTab = "assigned" | "unassigned" | "shipped";
 
 function formatDateTimeShort(iso?: string | null): string {
   if (!iso) return "-";
@@ -68,27 +78,32 @@ export function DriverDeliveryPanel({
   const hasLoadedRef = useRef(false);
   const [q, setQ] = useState("");
   const [driverFilter, setDriverFilter] = useState("");
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // 行政批次派單彈窗
+  // 單據核對與配送浮窗（點擊單據卡或外部「完成配送」皆開啟此浮窗）
+  const [activeOrderKey, setActiveOrderKey] = useState<string | null>(null);
+  const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
+  const [deliverNote, setDeliverNote] = useState("");
+  const [confirmDeliverOpen, setConfirmDeliverOpen] = useState(false);
+  const [deliverSubmitting, setDeliverSubmitting] = useState(false);
+
+  // 行政派單／改派彈窗
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [assignIds, setAssignIds] = useState<string[]>([]);
+  const [assignTitle, setAssignTitle] = useState("");
   const [assignDriver, setAssignDriver] = useState("");
   const [assignNote, setAssignNote] = useState("");
   const [assignSaving, setAssignSaving] = useState(false);
 
+  // 退回未派單二次確認
+  const [unassignTarget, setUnassignTarget] = useState<GroupedScheduleOrder | null>(null);
+
   // 配送異常回報彈窗
-  const [issueTarget, setIssueTarget] = useState<ProductionScheduleItem | null>(null);
+  const [issueTarget, setIssueTarget] = useState<GroupedScheduleOrder | null>(null);
 
-  // 完成配送（含 4 種現場追加減與借調補單）
+  // 單項修改數量／現場 4 種追加減與借調補單彈窗
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
-
-  // 已派單批次完成配送彈窗（同客戶／多品項一次結單）
-  const [batchDeliverOpen, setBatchDeliverOpen] = useState(false);
-  const [batchDeliverNote, setBatchDeliverNote] = useState("");
-  const [batchDeliverBusy, setBatchDeliverBusy] = useState(false);
 
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
@@ -115,7 +130,7 @@ export function DriverDeliveryPanel({
   const filteredAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return items.filter((it) => {
-      if (driverFilter && it.assigned_driver !== driverFilter && it.shipped_by !== driverFilter) {
+      if (canDispatch && driverFilter && it.assigned_driver !== driverFilter && it.shipped_by !== driverFilter) {
         return false;
       }
       if (!kw) return true;
@@ -124,84 +139,62 @@ export function DriverDeliveryPanel({
       } ${it.assigned_driver || ""} ${it.dispatch_note || ""}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [items, q, driverFilter]);
+  }, [items, q, driverFilter, canDispatch]);
 
-  const assignedItems = useMemo(
-    () => filteredAll.filter((it) => it.shipping_status === "dispatched"),
+  const assignedOrders = useMemo(
+    () => groupScheduleOrders(filteredAll.filter((it) => it.shipping_status === "dispatched")),
     [filteredAll]
   );
-  const selectedAssignedItems = useMemo(
-    () => assignedItems.filter((it) => selectedIds.includes(it.id)),
-    [assignedItems, selectedIds]
-  );
-
-  const handleBatchDeliver = async () => {
-    if (selectedAssignedItems.length === 0) return;
-    setBatchDeliverBusy(true);
-    setBanner(null);
-    let okCount = 0;
-    const errs: string[] = [];
-    try {
-      for (const it of selectedAssignedItems) {
-        const res = await fetch("/api/shipping/fulfill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "fulfill",
-            channel: "driver",
-            source_type: "schedule",
-            source_id: it.id,
-            operator_name: operatorName,
-            note: batchDeliverNote.trim(),
-            actual_qty: Math.max(1, it.main_qty + it.part_qty),
-            adj_mode: "none",
-          }),
-        });
-        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-        if (res.ok && json.ok) okCount += 1;
-        else errs.push(`${it.customer_name} ${it.sku || ""}: ${json.error || "失敗"}`);
-      }
-      setBatchDeliverOpen(false);
-      setBatchDeliverNote("");
-      setSelectedIds([]);
-      if (errs.length === 0) {
-        setBanner({ kind: "ok", text: `已完成批次配送結單共 ${okCount} 筆` });
-      } else {
-        setBanner({
-          kind: "err",
-          text: `成功 ${okCount} 筆，失敗 ${errs.length} 筆：${errs[0]}`,
-        });
-      }
-      void loadData(true);
-      onChanged();
-    } finally {
-      setBatchDeliverBusy(false);
-    }
-  };
-  const unassignedItems = useMemo(
-    () => filteredAll.filter((it) => it.shipping_status === "ready_dispatch"),
+  const unassignedOrders = useMemo(
+    () => groupScheduleOrders(filteredAll.filter((it) => it.shipping_status === "ready_dispatch")),
     [filteredAll]
   );
-  const shippedAll = useMemo(
-    () => filteredAll.filter((it) => it.shipping_status === "shipped"),
+  const shippedAllOrders = useMemo(
+    () => groupScheduleOrders(filteredAll.filter((it) => it.shipping_status === "shipped")),
     [filteredAll]
   );
-  const shippedItems = useMemo(
+  const shippedOrders = useMemo(
     () =>
-      shippedAll.filter((it) =>
-        isDateInHistoryPeriod(it.shipped_at || it.ship_date, historyPeriod)
+      shippedAllOrders.filter((ord) =>
+        isDateInHistoryPeriod(ord.shipped_at || ord.ship_date, historyPeriod)
       ),
-    [shippedAll, historyPeriod]
+    [shippedAllOrders, historyPeriod]
   );
 
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const currentOrders =
+    subTab === "assigned"
+      ? assignedOrders
+      : subTab === "unassigned"
+      ? unassignedOrders
+      : shippedOrders;
+
+  const activeOrder = useMemo(() => {
+    if (!activeOrderKey) return null;
+    return (
+      assignedOrders.find((o) => o.groupKey === activeOrderKey) ??
+      unassignedOrders.find((o) => o.groupKey === activeOrderKey) ??
+      shippedOrders.find((o) => o.groupKey === activeOrderKey) ??
+      null
+    );
+  }, [activeOrderKey, assignedOrders, unassignedOrders, shippedOrders]);
+
+  const openOrderModal = (order: GroupedScheduleOrder) => {
+    setActiveOrderKey(order.groupKey);
+    setCheckedItemIds(order.items.map((x) => x.id));
+    setDeliverNote("");
   };
 
-  const openAssignModal = (ids: string[], prefillDriver = "", prefillNote = "") => {
-    setAssignIds(ids);
-    setAssignDriver(prefillDriver || drivers[0] || "");
-    setAssignNote(prefillNote);
+  const toggleCheckItem = (id: string) => {
+    setCheckedItemIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const openAssignModal = (order: GroupedScheduleOrder) => {
+    setAssignIds(order.items.map((x) => x.id));
+    setAssignTitle(`${order.customer_name} · ${order.shanghua_mo_no || "待補單號"}`);
+    setAssignDriver(order.assigned_driver || drivers[0] || "");
+    setAssignNote(order.dispatch_note || "");
     setAssignModalOpen(true);
   };
 
@@ -216,7 +209,7 @@ export function DriverDeliveryPanel({
         body: JSON.stringify({
           action: "assign",
           ids: assignIds,
-          driver_name: assignDriver,
+          assigned_driver: assignDriver,
           dispatch_note: assignNote.trim(),
         }),
       });
@@ -226,8 +219,8 @@ export function DriverDeliveryPanel({
         return;
       }
       setAssignModalOpen(false);
-      setSelectedIds([]);
-      setBanner({ kind: "ok", text: `已派單 ${assignIds.length} 筆給「${assignDriver}」` });
+      setActiveOrderKey(null);
+      setBanner({ kind: "ok", text: `已指派給 ${assignDriver} 配送` });
       void loadData(true);
       onChanged();
     } finally {
@@ -235,95 +228,164 @@ export function DriverDeliveryPanel({
     }
   };
 
-  const handleClaim = async (ids: string[]) => {
-    if (ids.length === 0) return;
-    setBusyId(ids[0]);
+  const handleClaimOrder = async (order: GroupedScheduleOrder) => {
+    setBusyKey(order.groupKey);
     setBanner(null);
     try {
       const res = await fetch("/api/shipping/dispatch", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "claim", ids }),
+        body: JSON.stringify({
+          action: "claim",
+          ids: order.items.map((x) => x.id),
+        }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
         setBanner({ kind: "err", text: json.error || "認領失敗" });
         return;
       }
-      setSelectedIds([]);
-      setBanner({ kind: "ok", text: `已認領 ${ids.length} 筆配送單，已移至「已派單」` });
-      setSubTab("assigned");
+      setActiveOrderKey(null);
+      setBanner({ kind: "ok", text: `已認領「${order.customer_name}」至您的已派單清單` });
       void loadData(true);
       onChanged();
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleUnassign = async (id: string) => {
-    setBusyId(id);
-    setBanner(null);
+  const handleConfirmUnassign = async () => {
+    if (!unassignTarget) return;
+    const target = unassignTarget;
+    setUnassignTarget(null);
+    setBusyKey(target.groupKey);
     try {
       const res = await fetch("/api/shipping/dispatch", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "unassign", id }),
+        body: JSON.stringify({
+          action: "unassign",
+          ids: target.items.map((x) => x.id),
+        }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
         setBanner({ kind: "err", text: json.error || "退回失敗" });
         return;
       }
-      setBanner({ kind: "ok", text: "已退回至「未派單」" });
+      setActiveOrderKey(null);
+      setBanner({ kind: "ok", text: `已將「${target.customer_name}」退回未派單` });
       void loadData(true);
       onChanged();
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
   const handleReportIssue = async (reason?: string) => {
-    if (!issueTarget) return;
-    const trimmed = (reason || "").trim();
-    if (!trimmed) return;
-    const targetId = issueTarget.id;
+    if (!issueTarget || !reason?.trim()) return;
+    const target = issueTarget;
     setIssueTarget(null);
-    setBusyId(targetId);
+    setBusyKey(target.groupKey);
     try {
       const res = await fetch("/api/shipping/dispatch", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "report_issue", id: targetId, delivery_issue: trimmed }),
+        body: JSON.stringify({
+          action: "report_issue",
+          ids: target.items.map((x) => x.id),
+          delivery_issue: reason.trim(),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setBanner({ kind: "err", text: json.error || "異常回報失敗" });
+        return;
+      }
+      setBanner({ kind: "ok", text: "已回報配送異常" });
+      void loadData(true);
+      onChanged();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleClearIssue = async (order: GroupedScheduleOrder) => {
+    setBusyKey(order.groupKey);
+    try {
+      const res = await fetch("/api/shipping/dispatch", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "clear_issue",
+          ids: order.items.map((x) => x.id),
+        }),
       });
       if (res.ok) {
-        setBanner({ kind: "ok", text: "已回報配送異常，行政端將即時看到提醒" });
+        setBanner({ kind: "ok", text: "已解除配送異常標記" });
         void loadData(true);
+        onChanged();
       }
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
     }
   };
 
-  const handleClearIssue = async (id: string) => {
-    setBusyId(id);
+  const executeConfirmDeliver = async () => {
+    if (!activeOrder) return;
+    const targets = activeOrder.items.filter((x) => checkedItemIds.includes(x.id));
+    if (targets.length === 0) return;
+    setConfirmDeliverOpen(false);
+    setDeliverSubmitting(true);
+    setBanner(null);
+    let okCount = 0;
+    const errs: string[] = [];
     try {
-      const res = await fetch("/api/shipping/dispatch", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "clear_issue", id }),
-      });
-      if (res.ok) void loadData(true);
+      for (const it of targets) {
+        const res = await fetch("/api/shipping/fulfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "fulfill",
+            channel: "driver",
+            source_type: "schedule",
+            source_id: it.id,
+            operator_name: operatorName,
+            note: deliverNote.trim(),
+            actual_qty: Math.max(1, it.main_qty + it.part_qty),
+            adj_mode: "none",
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (res.ok && json.ok) okCount += 1;
+        else errs.push(`${it.sku || it.spec_summary}: ${json.error || "失敗"}`);
+      }
+      setActiveOrderKey(null);
+      setDeliverNote("");
+      if (errs.length === 0) {
+        setBanner({
+          kind: "ok",
+          text: `「${activeOrder.customer_name}」已完成配送結單（共 ${okCount} 項）`,
+        });
+      } else {
+        setBanner({
+          kind: "err",
+          text: `成功 ${okCount} 項，失敗 ${errs.length} 項：${errs[0]}`,
+        });
+      }
+      void loadData(true);
+      onChanged();
     } finally {
-      setBusyId(null);
+      setDeliverSubmitting(false);
     }
   };
 
-  const openDeliverModal = (it: ProductionScheduleItem) => {
+  const openSingleItemEdit = (it: ProductionScheduleItem) => {
     setFulfillTarget({
       sourceType: "schedule",
       sourceId: it.id,
       customerName: it.customer_name,
-      moNo: it.shanghua_mo_no || undefined,
+      moNo: it.shanghua_mo_no || "",
       sku: it.sku || "",
       specSummary: it.spec_summary || it.spec_note || it.sku || "",
       unit: it.unit || "支",
@@ -333,196 +395,14 @@ export function DriverDeliveryPanel({
     });
   };
 
-  const renderCardList = (rows: ProductionScheduleItem[], mode: DriverSubTab) => (
-    <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-      {rows.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-          <Truck className="h-7 w-7 opacity-40" />
-          <span>
-            {mode === "assigned"
-              ? "目前無已派單待送貨物"
-              : mode === "unassigned"
-              ? "目前無已完工待派單之外務製單"
-              : "查無已送達紀錄"}
-          </span>
-        </div>
-      ) : (
-        <div className="divide-y divide-[var(--border)]">
-          {rows.map((it) => {
-            const totalQty = it.main_qty + it.part_qty;
-            const checked = selectedIds.includes(it.id);
-            const busy = busyId === it.id;
-            return (
-              <div
-                key={it.id}
-                className={`p-3 space-y-2 text-xs transition-colors ${
-                  checked ? "bg-[var(--site-js1-bg)]/50" : "hover:bg-[var(--secondary)]/30"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0 flex-1">
-                    {(mode === "unassigned" || mode === "assigned") && (canDispatch || canDriver) && (
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSelect(it.id)}
-                        className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
-                            it.factory_code,
-                            activeSites
-                          )}`}
-                        >
-                          {it.factory_code}
-                        </span>
-                        <span className="text-xs font-bold text-[var(--foreground)]">
-                          {it.customer_name}
-                        </span>
-                        <span className="font-mono text-[10px] text-[var(--muted-foreground)]">
-                          {it.shanghua_mo_no || "待補單號"}
-                        </span>
-                        {it.assigned_driver && mode !== "unassigned" && (
-                          <span className="rounded-full bg-[var(--primary)]/12 px-2 py-0.5 text-[10px] font-bold text-[var(--primary)]">
-                            外務：{it.assigned_driver}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] font-semibold text-[var(--foreground)] break-words">
-                        {it.spec_summary || it.spec_note || it.sku}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
-                        <span>
-                          數量 <strong className="text-[var(--foreground)]">{totalQty}</strong>{" "}
-                          {it.unit || "支"}
-                        </span>
-                        <span>· 預交 {it.ship_date}</span>
-                        {mode === "shipped" && it.shipped_at && (
-                          <span className="text-[var(--success)] font-semibold">
-                            · 已送達 {formatDateTimeShort(it.shipped_at)} ({it.shipped_by})
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 右側操作按鈕 */}
-                  <div className="shrink-0 flex flex-wrap items-center justify-end gap-1.5">
-                    {mode === "unassigned" && (
-                      <>
-                        {canDispatch && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() => openAssignModal([it.id])}
-                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
-                          >
-                            <UserPlus className="h-3 w-3" />
-                            派單
-                          </button>
-                        )}
-                        {canDriver && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() => void handleClaim([it.id])}
-                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] disabled:opacity-40"
-                          >
-                            <Hand className="h-3 w-3" />
-                            認領
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    {mode === "assigned" && (
-                      <>
-                        {(canDriver || canDispatch) && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() => openDeliverModal(it)}
-                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-40"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            完成配送
-                          </button>
-                        )}
-                        {(canDriver || canDispatch) && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() => setIssueTarget(it)}
-                            className="whitespace-nowrap inline-flex items-center gap-0.5 rounded-lg border border-[var(--error)]/60 bg-[var(--background)] px-2 py-1.5 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50"
-                          >
-                            <AlertTriangle className="h-3 w-3" />
-                            異常
-                          </button>
-                        )}
-                        {canDispatch && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() =>
-                              openAssignModal([it.id], it.assigned_driver || "", it.dispatch_note || "")
-                            }
-                            className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-[11px] font-medium hover:bg-[var(--secondary)]"
-                          >
-                            改派
-                          </button>
-                        )}
-                        {(canDispatch || it.assigned_driver === operatorName) && (
-                          <button
-                            type="button"
-                            disabled={!isOnline || busy}
-                            onClick={() => void handleUnassign(it.id)}
-                            title="退回未派單"
-                            className="whitespace-nowrap inline-flex items-center gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                          >
-                            <Undo2 className="h-3 w-3" />
-                            退回
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {/* 車趟／工地備註 */}
-                {it.dispatch_note && (
-                  <div className="flex items-center gap-1.5 rounded-lg bg-[var(--background)] px-2.5 py-1.5 text-[11px] text-[var(--secondary-foreground)]">
-                    <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
-                    <span>{it.dispatch_note}</span>
-                  </div>
-                )}
-
-                {/* 配送異常警示 */}
-                {it.delivery_issue && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--error)] bg-red-50/80 px-2.5 py-1.5 text-[11px] text-[var(--error)]">
-                    <span className="inline-flex items-center gap-1 font-bold">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                      配送異常：{it.delivery_issue}
-                    </span>
-                    {canDispatch && (
-                      <button
-                        type="button"
-                        onClick={() => void handleClearIssue(it.id)}
-                        className="shrink-0 rounded border border-[var(--error)]/40 bg-white px-2 py-0.5 text-[10px] font-semibold"
-                      >
-                        解除異常
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+  const activeOrderIsAssigned = Boolean(
+    activeOrder && activeOrder.items.every((x) => x.shipping_status === "dispatched")
+  );
+  const activeOrderIsUnassigned = Boolean(
+    activeOrder && activeOrder.items.every((x) => x.shipping_status === "ready_dispatch")
+  );
+  const activeOrderIsShipped = Boolean(
+    activeOrder && activeOrder.items.every((x) => x.shipping_status === "shipped")
   );
 
   return (
@@ -530,104 +410,51 @@ export function DriverDeliveryPanel({
       {/* 頂部工具列（手機兩排固定；電腦單排） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-          <div className="flex items-center gap-1.5 md:contents">
-            <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-              <input
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="搜尋客戶、單號、外務或規格"
-                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
-              />
-            </div>
-
-            {subTab === "assigned" && selectedAssignedItems.length > 0 && (canDriver || canDispatch) && (
-              <div className="flex items-center gap-1 shrink-0 md:order-4 md:ml-auto">
-                <button
-                  type="button"
-                  disabled={!isOnline}
-                  onClick={() => {
-                    setBatchDeliverNote("");
-                    setBatchDeliverOpen(true);
-                  }}
-                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3 text-xs font-bold text-white disabled:opacity-40"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  批次完成配送 ({selectedAssignedItems.length})
-                </button>
-              </div>
-            )}
-
-            {subTab === "unassigned" && selectedIds.length > 0 && (
-              <div className="flex items-center gap-1 shrink-0 md:order-4 md:ml-auto">
-                {canDispatch && (
-                  <button
-                    type="button"
-                    onClick={() => openAssignModal(selectedIds)}
-                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-xs font-semibold text-[var(--primary-foreground)]"
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    批次派單 ({selectedIds.length})
-                  </button>
-                )}
-                {canDriver && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClaim(selectedIds)}
-                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)]"
-                  >
-                    <Hand className="h-3.5 w-3.5" />
-                    認領 ({selectedIds.length})
-                  </button>
-                )}
-              </div>
-            )}
+          <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜尋客戶、單號、外務或規格"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
           </div>
 
           <div className="flex items-center justify-between gap-1.5 md:contents">
             <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
               <button
                 type="button"
-                onClick={() => {
-                  setSubTab("assigned");
-                  setSelectedIds([]);
-                }}
+                onClick={() => setSubTab("assigned")}
                 className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                   subTab === "assigned"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                已派單 ({assignedItems.length})
+                已派單 ({assignedOrders.length})
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setSubTab("unassigned");
-                  setSelectedIds([]);
-                }}
+                onClick={() => setSubTab("unassigned")}
                 className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                   subTab === "unassigned"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                未派單 ({unassignedItems.length})
+                未派單 ({unassignedOrders.length})
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setSubTab("shipped");
-                  setSelectedIds([]);
-                }}
+                onClick={() => setSubTab("shipped")}
                 className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
                   subTab === "shipped"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 }`}
               >
-                已送達 ({shippedAll.length})
+                已送達 ({shippedAllOrders.length})
               </button>
             </div>
 
@@ -635,7 +462,7 @@ export function DriverDeliveryPanel({
               <select
                 value={driverFilter}
                 onChange={(e) => setDriverFilter(e.target.value)}
-                className="h-8 max-w-[112px] md:max-w-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs md:order-3"
+                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium md:order-3"
               >
                 <option value="">全部外務</option>
                 {drivers.map((d) => (
@@ -651,49 +478,452 @@ export function DriverDeliveryPanel({
 
       {banner && (
         <div
-          className={`rounded-xl border px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 ${
+          className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium ${
             banner.kind === "ok"
               ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
               : "border-[var(--error)] bg-red-50 text-[var(--error)]"
           }`}
         >
-          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
           <span>{banner.text}</span>
+          <button type="button" onClick={() => setBanner(null)} aria-label="關閉">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
+      {subTab === "shipped" && (
+        <HistoryPeriodFilter
+          value={historyPeriod}
+          onChange={setHistoryPeriod}
+          totalCount={shippedAllOrders.length}
+          visibleCount={shippedOrders.length}
+        />
+      )}
+
+      {/* 統一「生產排程標準卡片」單據清單 */}
       {loading ? (
-        <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
+        <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入外務配送清單...
         </div>
-      ) : subTab === "assigned" ? (
-        renderCardList(assignedItems, "assigned")
-      ) : subTab === "unassigned" ? (
-        renderCardList(unassignedItems, "unassigned")
+      ) : currentOrders.length === 0 ? (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+          <Truck className="h-7 w-7 opacity-40" />
+          <span>
+            {subTab === "assigned"
+              ? "目前無已派單待送貨物"
+              : subTab === "unassigned"
+              ? "目前無已完工待派單之外務製單"
+              : "查無已送達紀錄"}
+          </span>
+        </div>
       ) : (
-        <div className="space-y-2.5">
-          <HistoryPeriodFilter
-            value={historyPeriod}
-            onChange={setHistoryPeriod}
-            totalCount={shippedAll.length}
-            visibleCount={shippedItems.length}
-          />
-          {renderCardList(shippedItems, "shipped")}
+        <div className="space-y-2">
+          {currentOrders.map((ord) => {
+            const busy = busyKey === ord.groupKey;
+            return (
+              <div
+                key={ord.groupKey}
+                onClick={() => openOrderModal(ord)}
+                className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/35 active:bg-[var(--secondary)]/50"
+              >
+                {/* 上半層：單據抬頭（對齊生產排程標準卡片） */}
+                <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                        {ord.customer_name}
+                      </span>
+                      {ord.project_name && (
+                        <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
+                          工程：{ord.project_name}
+                        </span>
+                      )}
+                      {canDispatch && ord.assigned_driver && subTab !== "unassigned" && (
+                        <span className="shrink-0 rounded-full bg-[var(--primary)]/12 px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary)]">
+                          {ord.assigned_driver}
+                        </span>
+                      )}
+                    </div>
+
+                    {/* 右上角主操作鈕：已派單外部只留一顆「完成配送」 */}
+                    <div
+                      className="shrink-0 flex items-center gap-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {subTab === "assigned" && (canDriver || canDispatch) && (
+                        <button
+                          type="button"
+                          disabled={!isOnline || busy}
+                          onClick={() => openOrderModal(ord)}
+                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-2.5 text-[11px] font-bold text-white disabled:opacity-40"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          完成配送
+                        </button>
+                      )}
+                      {subTab === "unassigned" && (
+                        <>
+                          {canDispatch && (
+                            <button
+                              type="button"
+                              disabled={!isOnline || busy}
+                              onClick={() => openAssignModal(ord)}
+                              className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-[11px] font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+                            >
+                              <UserPlus className="h-3 w-3" />
+                              派單
+                            </button>
+                          )}
+                          {canDriver && (
+                            <button
+                              type="button"
+                              disabled={!isOnline || busy}
+                              onClick={() => void handleClaimOrder(ord)}
+                              className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-[11px] font-bold text-[var(--site-js1-text)] disabled:opacity-40"
+                            >
+                              <Hand className="h-3 w-3" />
+                              認領
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {subTab === "shipped" && (
+                        <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--success)]">
+                          已送達
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                    <div className="flex items-center gap-1.5 min-w-0 truncate">
+                      <span>單號：{ord.shanghua_mo_no || "待補單號"}</span>
+                      <span
+                        className={`rounded border px-1 py-0 text-[9.5px] font-bold ${getSiteBadgeClass(
+                          ord.factory_codes[0] || "JS1",
+                          activeSites
+                        )}`}
+                      >
+                        {ord.factory_codes.join("/")}
+                      </span>
+                    </div>
+                    <span className="shrink-0 whitespace-nowrap">
+                      {subTab === "shipped" && ord.shipped_at
+                        ? `送達 ${formatDateTimeShort(ord.shipped_at)}`
+                        : `交期 ${formatOrderMmDd(ord.ship_date)}`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 下半層：同單所有產品明細（每項單列，乾淨不擠壓） */}
+                <div className="space-y-1">
+                  {ord.items.map((it) => {
+                    const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                    return (
+                      <div
+                        key={it.id}
+                        className="flex items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <span className="font-semibold text-[var(--foreground)] truncate">
+                            {cleanSpec || it.sku || "-"}
+                          </span>
+                          {it.delivery_issue && subTab !== "shipped" && (
+                            <span className="shrink-0 rounded bg-red-100 px-1 py-0.5 text-[9.5px] font-bold text-[var(--error)]">
+                              異常
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono font-bold text-[var(--foreground)] whitespace-nowrap">
+                          {it.main_qty + it.part_qty} {it.unit || "支"}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {ord.dispatch_note && (
+                  <div className="rounded-md bg-[var(--background)] px-2 py-1 text-[10px] text-[var(--secondary-foreground)]">
+                    派單備註：{ord.dispatch_note}
+                  </div>
+                )}
+                {ord.delivery_issue && subTab !== "shipped" && (
+                  <div className="rounded-md border border-[var(--error)]/40 bg-red-50 px-2 py-1 text-[10px] font-semibold text-[var(--error)]">
+                    配送異常：{ord.delivery_issue}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* 行政批次派單彈窗 */}
+      {/* === 單據核對與配送浮窗（逐項勾選核對 ＋ 單項修改數量 ＋ 異常回報 ＋ 退回未派單） === */}
+      <SafeFormModal
+        open={Boolean(activeOrder)}
+        title={
+          activeOrderIsAssigned
+            ? "核對明細與完成配送"
+            : activeOrderIsUnassigned
+            ? "未派單出貨明細"
+            : "已送達出貨明細"
+        }
+        subtitle={
+          activeOrder
+            ? `${activeOrder.customer_name}${
+                activeOrder.project_name ? ` · ${activeOrder.project_name}` : ""
+              } · ${activeOrder.shanghua_mo_no || "待補單號"}`
+            : undefined
+        }
+        maxWidthClass="max-w-lg"
+        closeOnBackdropClick={true}
+        onClose={() => setActiveOrderKey(null)}
+        footer={
+          activeOrder && (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeOrderIsAssigned && (canDriver || canDispatch) && (
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => setIssueTarget(activeOrder)}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)]/70 bg-[var(--card)] px-2.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    異常回報
+                  </button>
+                )}
+                {activeOrderIsAssigned &&
+                  (canDispatch || activeOrder.assigned_driver === operatorName) && (
+                    <button
+                      type="button"
+                      disabled={!isOnline}
+                      onClick={() => setUnassignTarget(activeOrder)}
+                      className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] disabled:opacity-40"
+                    >
+                      <Undo2 className="h-3.5 w-3.5" />
+                      退回未派單
+                    </button>
+                  )}
+                {activeOrderIsAssigned && canDispatch && (
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => openAssignModal(activeOrder)}
+                    className="h-8 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
+                  >
+                    改派外務
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 ml-auto">
+                {activeOrderIsAssigned && (canDriver || canDispatch) ? (
+                  <button
+                    type="button"
+                    disabled={!isOnline || deliverSubmitting || checkedItemIds.length === 0}
+                    onClick={() => setConfirmDeliverOpen(true)}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3.5 text-xs font-bold text-white disabled:opacity-40"
+                  >
+                    {deliverSubmitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    完成配送 ({checkedItemIds.length}/{activeOrder.items.length})
+                  </button>
+                ) : activeOrderIsUnassigned ? (
+                  <>
+                    {canDispatch && (
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => openAssignModal(activeOrder)}
+                        className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)]"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        指派外務
+                      </button>
+                    )}
+                    {canDriver && (
+                      <button
+                        type="button"
+                        disabled={!isOnline}
+                        onClick={() => void handleClaimOrder(activeOrder)}
+                        className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3 text-xs font-bold text-[var(--site-js1-text)]"
+                      >
+                        <Hand className="h-3.5 w-3.5" />
+                        自行認領
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveOrderKey(null)}
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+                  >
+                    關閉
+                  </button>
+                )}
+              </div>
+            </div>
+          )
+        }
+      >
+        {activeOrder && (
+          <div className="space-y-3 text-xs">
+            {/* 單據基本資訊 */}
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-[11px]">
+              <div>
+                <span className="text-[var(--muted-foreground)]">廠區：</span>
+                <strong className="font-mono">{activeOrder.factory_codes.join(" / ")}</strong>
+              </div>
+              <div className="text-right">
+                <span className="text-[var(--muted-foreground)]">預交日：</span>
+                <strong className="font-mono">{activeOrder.ship_date}</strong>
+              </div>
+              {activeOrder.assigned_driver && (
+                <div>
+                  <span className="text-[var(--muted-foreground)]">指派外務：</span>
+                  <strong>{activeOrder.assigned_driver}</strong>
+                </div>
+              )}
+              {activeOrderIsShipped && activeOrder.shipped_at && (
+                <div className="text-right text-[var(--success)] font-semibold">
+                  送達：{formatDateTimeShort(activeOrder.shipped_at)} ({activeOrder.shipped_by})
+                </div>
+              )}
+              {activeOrder.dispatch_note && (
+                <div className="col-span-2 border-t border-[var(--border)]/70 pt-1.5 text-[var(--secondary-foreground)]">
+                  派單備註：{activeOrder.dispatch_note}
+                </div>
+              )}
+            </div>
+
+            {activeOrder.delivery_issue && !activeOrderIsShipped && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-[11px] font-semibold text-[var(--error)]">
+                <span>配送異常：{activeOrder.delivery_issue}</span>
+                {canDispatch && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearIssue(activeOrder)}
+                    className="shrink-0 rounded border border-[var(--error)]/40 bg-white px-2 py-0.5 text-[10px] font-bold"
+                  >
+                    解除異常
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* 逐項核對清單（左側打勾確認，右側修改數量） */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[var(--foreground)]">
+                  品項明細（{activeOrder.items.length} 項）
+                  {activeOrderIsAssigned && (
+                    <span className="ml-1 font-normal text-[10px] text-[var(--muted-foreground)]">
+                      請勾選確認品項無誤
+                    </span>
+                  )}
+                </span>
+                {activeOrderIsAssigned && activeOrder.items.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCheckedItemIds(
+                        checkedItemIds.length === activeOrder.items.length
+                          ? []
+                          : activeOrder.items.map((x) => x.id)
+                      )
+                    }
+                    className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                  >
+                    {checkedItemIds.length === activeOrder.items.length ? "取消全選" : "全選"}
+                  </button>
+                )}
+              </div>
+
+              <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--card)]">
+                {activeOrder.items.map((it) => {
+                  const checked = checkedItemIds.includes(it.id);
+                  const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                  return (
+                    <div
+                      key={it.id}
+                      className={`p-2.5 flex items-center justify-between gap-2 ${
+                        activeOrderIsAssigned && checked ? "bg-[var(--site-js1-bg)]/35" : ""
+                      }`}
+                    >
+                      <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                        {activeOrderIsAssigned && (
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleCheckItem(it.id)}
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--foreground)] break-words">
+                            {cleanSpec || it.sku || "-"}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {it.factory_code} · 數量{" "}
+                            <strong className="text-[var(--foreground)]">
+                              {it.main_qty + it.part_qty}
+                            </strong>{" "}
+                            {it.unit || "支"}
+                          </div>
+                        </div>
+                      </label>
+
+                      {activeOrderIsAssigned && (canDriver || canDispatch) && (
+                        <button
+                          type="button"
+                          onClick={() => openSingleItemEdit(it)}
+                          className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                        >
+                          <Pencil className="h-3 w-3 text-[var(--primary)]" />
+                          修改數量
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {activeOrderIsAssigned && (canDriver || canDispatch) && (
+              <div>
+                <label className="mb-1 block font-semibold">配送簽收備註（選填）</label>
+                <input
+                  type="text"
+                  value={deliverNote}
+                  onChange={(e) => setDeliverNote(e.target.value)}
+                  placeholder="例如：工地主任王先生簽收"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </SafeFormModal>
+
+      {/* === 行政指派／改派外務彈窗 === */}
       <SafeFormModal
         open={assignModalOpen}
-        title={`指派外務配送（共 ${assignIds.length} 筆）`}
+        title="指派外務配送"
+        subtitle={assignTitle}
+        maxWidthClass="max-w-md"
         onClose={() => setAssignModalOpen(false)}
         footer={
           <>
             <button
               type="button"
               onClick={() => setAssignModalOpen(false)}
-              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium"
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
             >
               取消
             </button>
@@ -701,35 +931,35 @@ export function DriverDeliveryPanel({
               type="button"
               disabled={assignSaving || !assignDriver}
               onClick={() => void handleConfirmAssign()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
             >
-              {assignSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {assignSaving && <Loader2 className="h-3 w-3 animate-spin" />}
               確認派單
             </button>
           </>
         }
       >
-        <div className="space-y-3.5 text-xs">
+        <div className="space-y-3 text-xs">
           <div>
-            <label className="mb-1 block font-semibold">選擇外務同事</label>
+            <label className="mb-1.5 block font-semibold">選擇外務同事</label>
             {drivers.length === 0 ? (
-              <div className="rounded-lg border border-amber-400 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                尚無可派單的外務同事，請先於「權限管理 → 同事與權限」勾選該同事的「外務配送」權限。
+              <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                尚未設定任何外務人員，請至「權限管理 → 同事與權限」將外務同事設為外務單位或開啟「外務接單」。
               </div>
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                {drivers.map((name) => (
+              <div className="grid grid-cols-2 gap-1.5">
+                {drivers.map((d) => (
                   <button
-                    key={name}
+                    key={d}
                     type="button"
-                    onClick={() => setAssignDriver(name)}
-                    className={`rounded-lg border-2 py-2 px-2 text-xs font-bold transition-all ${
-                      assignDriver === name
+                    onClick={() => setAssignDriver(d)}
+                    className={`rounded-lg border py-2 px-2.5 text-xs font-bold transition-colors ${
+                      assignDriver === d
                         ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
                     }`}
                   >
-                    {name}
+                    {d}
                   </button>
                 ))}
               </div>
@@ -748,65 +978,7 @@ export function DriverDeliveryPanel({
         </div>
       </SafeFormModal>
 
-      {/* 批次完成配送確認彈窗 */}
-      <SafeFormModal
-        open={batchDeliverOpen}
-        title={`批次完成配送（共 ${selectedAssignedItems.length} 筆）`}
-        maxWidthClass="max-w-md"
-        onClose={() => setBatchDeliverOpen(false)}
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setBatchDeliverOpen(false)}
-              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              disabled={batchDeliverBusy || selectedAssignedItems.length === 0}
-              onClick={() => void handleBatchDeliver()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
-            >
-              {batchDeliverBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-              確認批次送達
-            </button>
-          </>
-        }
-      >
-        <div className="space-y-3 text-xs">
-          <div className="max-h-48 overflow-y-auto rounded-lg border border-[var(--border)] divide-y divide-[var(--border)] scrollbar-thin">
-            {selectedAssignedItems.map((it) => (
-              <div key={it.id} className="px-2.5 py-2 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-bold truncate">
-                    {it.customer_name} · {it.shanghua_mo_no || "待補單號"}
-                  </div>
-                  <div className="text-[11px] text-[var(--muted-foreground)] truncate">
-                    {it.spec_summary || it.spec_note || it.sku}
-                  </div>
-                </div>
-                <span className="shrink-0 font-mono font-bold">
-                  {it.main_qty + it.part_qty} {it.unit || "支"}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div>
-            <label className="mb-1 block font-semibold">統一配送備註（選填）</label>
-            <input
-              type="text"
-              value={batchDeliverNote}
-              onChange={(e) => setBatchDeliverNote(e.target.value)}
-              placeholder="例如：工地主任簽收、一次卸貨完成"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-            />
-          </div>
-        </div>
-      </SafeFormModal>
-
-      {/* 外務完成配送彈窗（共用 4 種現場追加減 ＋ 借調他客自動補單） */}
+      {/* === 單項修改數量／現場 4 種追加減彈窗 === */}
       <ShippingFulfillModal
         open={Boolean(fulfillTarget)}
         channel="driver"
@@ -823,7 +995,33 @@ export function DriverDeliveryPanel({
         }}
       />
 
-      {/* 外務配送異常回報 */}
+      {/* === 完成配送二次確認 === */}
+      <NoticeDialog
+        open={confirmDeliverOpen}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定「${activeOrder?.customer_name || ""}」已送達並結單所勾選的 ${checkedItemIds.length} 項貨品嗎？`}
+        confirmText="確認完成配送"
+        cancelText="返回核對"
+        onConfirm={() => void executeConfirmDeliver()}
+        onCancel={() => setConfirmDeliverOpen(false)}
+      />
+
+      {/* === 退回未派單確認 === */}
+      <NoticeDialog
+        open={Boolean(unassignTarget)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定要將「${unassignTarget?.customer_name || ""}（${
+          unassignTarget?.shanghua_mo_no || "待補單號"
+        }）」退回「未派單」清單嗎？`}
+        confirmText="確認退回"
+        cancelText="取消"
+        onConfirm={() => void handleConfirmUnassign()}
+        onCancel={() => setUnassignTarget(null)}
+      />
+
+      {/* === 配送異常回報 === */}
       <NoticeDialog
         open={Boolean(issueTarget)}
         mode="prompt"

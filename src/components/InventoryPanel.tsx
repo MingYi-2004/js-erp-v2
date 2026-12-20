@@ -816,7 +816,7 @@ export function InventoryPanel({
               <button
                 type="button"
                 onClick={() => onOpenStockAction()}
-                className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-3"
+                className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-3"
               >
                 <Plus className="h-3.5 w-3.5" />
                 入出庫
@@ -1612,6 +1612,17 @@ export function InventoryPanel({
         onConfirm={() => setAuditAlertMsg("")}
         onCancel={() => setAuditAlertMsg("")}
       />
+      {/* 手機端左下角懸浮「入出庫」按鈕 */}
+      {canStockTx && (
+        <button
+          type="button"
+          onClick={() => onOpenStockAction()}
+          className="md:hidden fixed left-4 bottom-20 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+        >
+          <Plus className="h-4 w-4" />
+          入出庫
+        </button>
+      )}
     </div>
   );
 }
