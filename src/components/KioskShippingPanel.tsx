@@ -47,6 +47,7 @@ export type PickupSchedule = ProductionScheduleItem;
 interface KioskShippingPanelProps {
   isOnline: boolean;
   canShipKiosk?: boolean;
+  canUnship?: boolean;
   sites?: SiteItem[];
   operatorName?: string;
   isPublicKiosk?: boolean;
@@ -101,6 +102,7 @@ function parseHistoryNote(note: string): { customerName: string; extraNote: stri
 export function KioskShippingPanel({
   isOnline,
   canShipKiosk = true,
+  canUnship = false,
   sites,
   operatorName = "",
   isPublicKiosk = false,
@@ -117,6 +119,7 @@ export function KioskShippingPanel({
 
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
   const [pickupSchedules, setPickupSchedules] = useState<PickupSchedule[]>([]);
+  const [shippedPickupSchedules, setShippedPickupSchedules] = useState<PickupSchedule[]>([]);
   const [pickupHistory, setPickupHistory] = useState<TransactionItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const hasLoadedListRef = useRef(false);
@@ -136,8 +139,10 @@ export function KioskShippingPanel({
   // 單項修改數量（完整 4 種現場追加減／借調補單）
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
-  // 當日退回（沖銷）彈窗
+  // 當日退回／撤銷出貨彈窗（支援出貨流水帳沖銷 ＋ 客戶自取排程撤銷出貨）
   const [returnTarget, setReturnTarget] = useState<TransactionItem | null>(null);
+  const [unshipPickupTarget, setUnshipPickupTarget] =
+    useState<GroupedScheduleOrder<PickupSchedule> | null>(null);
   const [returnOperator, setReturnOperator] = useState("");
   const [returnReason, setReturnReason] = useState("");
   const [returnSubmitting, setReturnSubmitting] = useState(false);
@@ -149,22 +154,26 @@ export function KioskShippingPanel({
     const isInitial = !hasLoadedListRef.current;
     if (isInitial) setLoadingList(true);
     try {
-      const [resResp, pickupResp, histResp] = await Promise.all([
+      const [resResp, pickupResp, shippedPickupResp, histResp] = await Promise.all([
         fetch("/api/reservations?activeOnly=true&includeVoided=false", { cache: "no-store" }),
         fetch("/api/schedules/lookup?pickupOnly=true", { cache: "no-store" }),
+        fetch("/api/schedules/lookup?shippedPickupOnly=true", { cache: "no-store" }),
         fetch("/api/transactions?action=出貨&limit=50", { cache: "no-store" }),
       ]);
       const resJson = (await resResp.json()) as { items?: ReservationItem[] };
       const pickupJson = (await pickupResp.json()) as { items?: PickupSchedule[] };
+      const shippedPickupJson = (await shippedPickupResp.json()) as { items?: PickupSchedule[] };
       const histJson = (await histResp.json()) as { items?: TransactionItem[] };
       setReservations(resJson.items ?? []);
       setPickupSchedules(pickupJson.items ?? []);
+      setShippedPickupSchedules(shippedPickupJson.items ?? []);
       setPickupHistory(histJson.items ?? []);
       hasLoadedListRef.current = true;
     } catch {
       if (isInitial) {
         setReservations([]);
         setPickupSchedules([]);
+        setShippedPickupSchedules([]);
         setPickupHistory([]);
       }
     } finally {
@@ -221,6 +230,19 @@ export function KioskShippingPanel({
       filteredHistoryAll.filter((tx) => isDateInHistoryPeriod(tx.created_at, historyPeriod)),
     [filteredHistoryAll, historyPeriod]
   );
+
+  const shippedPickupGroups = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    const matched = shippedPickupSchedules.filter((s) => {
+      if (!isDateInHistoryPeriod(s.shipped_at || s.ship_date, historyPeriod)) return false;
+      if (!kw) return true;
+      const hay = `${s.customer_name} ${s.shanghua_mo_no || ""} ${s.sku || ""} ${
+        s.spec_summary || ""
+      } ${s.spec_note || ""} ${s.shipped_by || ""}`.toLowerCase();
+      return kw.split(/\s+/).every((t) => hay.includes(t));
+    });
+    return groupScheduleOrders(matched);
+  }, [shippedPickupSchedules, searchText, historyPeriod]);
 
   const activeResGroup = useMemo<GroupedReservationOrder | null>(
     () => (activeResGroupKey ? resGroups.find((g) => g.groupKey === activeResGroupKey) ?? null : null),
@@ -385,19 +407,47 @@ export function KioskShippingPanel({
   };
 
   const handleConfirmReturn = async () => {
-    if (!returnTarget) return;
+    if (!returnTarget && !unshipPickupTarget) return;
     const op = isPublicKiosk ? returnOperator : operatorName;
     if (!op) {
       setReturnError("請選擇操作人員");
       return;
     }
     if (!returnReason.trim()) {
-      setReturnError("請輸入退回原因");
+      setReturnError("請輸入撤銷／退回原因");
       return;
     }
     setReturnSubmitting(true);
     setReturnError("");
     try {
+      if (unshipPickupTarget) {
+        const res = await fetch("/api/shipping/fulfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "unship",
+            channel: "pickup",
+            source_ids: unshipPickupTarget.items.map((x) => x.id),
+            operator_name: op,
+            reason: returnReason.trim(),
+          }),
+        });
+        const json = (await res.json()) as { ok?: boolean; error?: string };
+        if (!res.ok || !json.ok) {
+          setReturnError(json.error || "撤銷取貨失敗");
+          return;
+        }
+        setUnshipPickupTarget(null);
+        setBanner({
+          kind: "ok",
+          text: `已撤銷「${unshipPickupTarget.customer_name}」取貨結單並退回客戶自取清單`,
+        });
+        void loadLists();
+        onShipped(null);
+        return;
+      }
+
+      if (!returnTarget) return;
       const res = await fetch("/api/transactions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -413,7 +463,7 @@ export function KioskShippingPanel({
         return;
       }
       setReturnTarget(null);
-      setBanner({ kind: "ok", text: "已退回並還原該筆庫存與單據狀態" });
+      setBanner({ kind: "ok", text: "已撤銷出貨並還原該筆庫存與單據狀態" });
       void loadLists();
       onShipped(null);
     } catch {
@@ -505,8 +555,8 @@ export function KioskShippingPanel({
         <HistoryPeriodFilter
           value={historyPeriod}
           onChange={setHistoryPeriod}
-          totalCount={filteredHistoryAll.length}
-          visibleCount={filteredHistory.length}
+          totalCount={shippedPickupSchedules.length + filteredHistoryAll.length}
+          visibleCount={shippedPickupGroups.length + filteredHistory.length}
         />
       )}
 
@@ -710,14 +760,94 @@ export function KioskShippingPanel({
             })}
           </div>
         )
-      ) : filteredHistory.length === 0 ? (
+      ) : shippedPickupGroups.length === 0 && filteredHistory.length === 0 ? (
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-center text-xs text-[var(--muted-foreground)]">
           尚無取貨紀錄
         </div>
       ) : (
         <div className="space-y-2">
+          {/* 已取貨結單之「客戶自取」排程單據 */}
+          {shippedPickupGroups.map((grp) => (
+            <div
+              key={`pickup_done_${grp.groupKey}`}
+              className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-1.5 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <span className="shrink-0 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                    客戶自取
+                  </span>
+                  <span className="font-bold truncate">
+                    {grp.customer_name}
+                    {grp.project_name ? ` · ${grp.project_name}` : ""}
+                  </span>
+                </div>
+                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                  <span
+                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                      grp.factory_codes[0],
+                      activeSites
+                    )}`}
+                  >
+                    {grp.factory_codes.join("/")}
+                  </span>
+                  {canUnship ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReturnTarget(null);
+                        setUnshipPickupTarget(grp);
+                        setReturnOperator(isPublicKiosk ? "" : operatorName);
+                        setReturnReason("");
+                        setReturnError("");
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      撤銷出貨
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+                <span className="font-mono truncate">
+                  單號：{grp.shanghua_mo_no || "待補單號"}
+                </span>
+                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                  {grp.shipped_by && (
+                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--foreground)]">
+                      {grp.shipped_by}
+                    </span>
+                  )}
+                  <span className="font-mono text-[10px]">
+                    {grp.shipped_at ? formatShortTime(grp.shipped_at) : formatOrderMmDd(grp.ship_date)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-1 pt-0.5">
+                {grp.items.map((it) => {
+                  const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                  return (
+                    <div key={it.id} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-[var(--foreground)] truncate">
+                        {cleanSpec || it.sku || "-"}
+                      </span>
+                      <strong className="shrink-0 font-mono text-[var(--foreground)] whitespace-nowrap">
+                        {it.main_qty + it.part_qty} {it.unit || "支"}
+                      </strong>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+
+          {/* 臨單自取／庫存出貨流水紀錄 */}
           {filteredHistory.map((tx) => {
-            const canReturnToday = !tx.is_reversed && isSameLocalDay(tx.created_at, today);
             const { customerName, extraNote } = parseHistoryNote(tx.note);
             return (
               <div
@@ -725,9 +855,14 @@ export function KioskShippingPanel({
                 className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-1.5 text-xs"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
-                  <span className={`font-bold truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
-                    {customerName || "現場取貨"}
-                  </span>
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--secondary-foreground)]">
+                      臨單自取
+                    </span>
+                    <span className={`font-bold truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
+                      {customerName || "現場取貨"}
+                    </span>
+                  </div>
                   <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
                     <span
                       className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
@@ -741,10 +876,11 @@ export function KioskShippingPanel({
                       <span className="text-[10px] font-semibold text-[var(--muted-foreground)]">
                         已退回
                       </span>
-                    ) : canReturnToday && canShipKiosk ? (
+                    ) : canUnship ? (
                       <button
                         type="button"
                         onClick={() => {
+                          setUnshipPickupTarget(null);
                           setReturnTarget(tx);
                           setReturnOperator(isPublicKiosk ? "" : operatorName);
                           setReturnReason("");
@@ -753,7 +889,7 @@ export function KioskShippingPanel({
                         className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
                       >
                         <RotateCcw className="h-2.5 w-2.5" />
-                        當日退回
+                        撤銷出貨
                       </button>
                     ) : (
                       <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
@@ -1085,18 +1221,30 @@ export function KioskShippingPanel({
         onCancel={() => setConfirmShipOpen(false)}
       />
 
-      {/* === 當日退回（沖銷）彈窗 === */}
+      {/* === 撤銷出貨／退回（沖銷還原）彈窗 === */}
       <SafeFormModal
-        open={Boolean(returnTarget)}
-        title="當日取貨退回（沖銷還原）"
-        subtitle={returnTarget ? `${returnTarget.sku} · 數量 ${Math.abs(returnTarget.delta_qty)}` : undefined}
+        open={Boolean(returnTarget || unshipPickupTarget)}
+        title="撤銷取貨結單（退回待取貨／沖銷還原）"
+        subtitle={
+          unshipPickupTarget
+            ? `${unshipPickupTarget.customer_name} · 共 ${unshipPickupTarget.items.length} 項`
+            : returnTarget
+            ? `${returnTarget.sku} · 數量 ${Math.abs(returnTarget.delta_qty)}`
+            : undefined
+        }
         maxWidthClass="max-w-md"
-        onClose={() => setReturnTarget(null)}
+        onClose={() => {
+          setReturnTarget(null);
+          setUnshipPickupTarget(null);
+        }}
         footer={
           <>
             <button
               type="button"
-              onClick={() => setReturnTarget(null)}
+              onClick={() => {
+                setReturnTarget(null);
+                setUnshipPickupTarget(null);
+              }}
               className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
             >
               取消
@@ -1108,7 +1256,7 @@ export function KioskShippingPanel({
               className="inline-flex items-center gap-1 rounded-lg bg-[var(--error)] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
             >
               {returnSubmitting && <Loader2 className="h-3 w-3 animate-spin" />}
-              確認退回
+              確認撤銷出貨
             </button>
           </>
         }

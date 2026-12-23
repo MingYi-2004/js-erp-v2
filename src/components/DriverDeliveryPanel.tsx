@@ -43,6 +43,7 @@ interface DriverDeliveryPanelProps {
   sites: SiteItem[];
   canDispatch: boolean;
   canDriver: boolean;
+  canUnship?: boolean;
   operatorName: string;
   isOnline: boolean;
   refreshSignal: number;
@@ -66,6 +67,7 @@ export function DriverDeliveryPanel({
   sites,
   canDispatch,
   canDriver,
+  canUnship = false,
   operatorName,
   isOnline,
   refreshSignal,
@@ -105,8 +107,41 @@ export function DriverDeliveryPanel({
   // 配送異常回報彈窗
   const [issueTarget, setIssueTarget] = useState<GroupedScheduleOrder | null>(null);
 
+  // 撤銷出貨（退回已派單）確認彈窗
+  const [unshipTarget, setUnshipTarget] = useState<GroupedScheduleOrder | null>(null);
+
   // 單項修改數量／現場 4 種追加減與借調補單彈窗
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
+
+  const handleConfirmUnship = async (reason?: string) => {
+    if (!unshipTarget || !reason?.trim()) return;
+    const target = unshipTarget;
+    setUnshipTarget(null);
+    setBanner(null);
+    const res = await fetch("/api/shipping/fulfill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "unship",
+        channel: "driver",
+        source_ids: target.items.map((x) => x.id),
+        reason: reason.trim(),
+        operator_name: operatorName,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      setBanner({ kind: "err", text: json.error || "撤銷出貨失敗" });
+      return;
+    }
+    setActiveOrderKey(null);
+    setBanner({
+      kind: "ok",
+      text: `已撤銷「${target.customer_name}」送達狀態並退回已派單`,
+    });
+    void loadData(true);
+    onChanged();
+  };
 
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
@@ -724,6 +759,17 @@ export function DriverDeliveryPanel({
                     改派外務
                   </button>
                 )}
+                {activeOrderIsShipped && canUnship && (
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => setUnshipTarget(activeOrder)}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 text-xs font-bold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" />
+                    撤銷出貨（退回已派單）
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 ml-auto">
@@ -1045,6 +1091,23 @@ export function DriverDeliveryPanel({
         cancelText="取消"
         onConfirm={(val) => void handleReportIssue(val)}
         onCancel={() => setIssueTarget(null)}
+      />
+
+      {/* === 撤銷出貨（退回已派單） === */}
+      <NoticeDialog
+        open={Boolean(unshipTarget)}
+        mode="prompt"
+        title="貼心提醒"
+        danger
+        message={`確定要撤銷「${unshipTarget?.customer_name || ""} · ${
+          unshipTarget?.shanghua_mo_no || "待補單號"
+        }」的送達結單狀態並退回「已派單」嗎？（相關減量回庫或追加扣庫帳務將一併沖銷還原）`}
+        placeholder="請輸入撤銷出貨原因（必填，如誤點完成配送）"
+        requiredInput
+        confirmText="確認撤銷出貨"
+        cancelText="取消"
+        onConfirm={(val) => void handleConfirmUnship(val)}
+        onCancel={() => setUnshipTarget(null)}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { DEFAULT_STAFF_VISIBLE_TABS, requireAdmin, requireStaff } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 
 const FALLBACK_DEPARTMENTS = [
   { id: "dept-1", name: "管理部", sort_order: 10, is_active: true },
@@ -96,6 +97,7 @@ export async function GET(req: NextRequest) {
             display_name: safeStaff.display_name,
             department_id: safeStaff.department_id,
             department_name: deptName,
+            job_title: typeof s.job_title === "string" ? s.job_title.trim() : "",
             sort_order: sortOrder,
             is_active: Boolean(safeStaff.is_active),
           };
@@ -107,6 +109,7 @@ export async function GET(req: NextRequest) {
           can_stock_tx: Boolean(s.can_stock_tx),
           can_reserve: Boolean(s.can_reserve),
           can_ship_kiosk: Boolean(s.can_ship_kiosk),
+          can_unship: Boolean(s.can_unship),
           job_title: typeof s.job_title === "string" ? s.job_title.trim() : "",
           department_name: deptName,
         };
@@ -177,6 +180,7 @@ export async function POST(req: NextRequest) {
       can_external_carrier?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
+      can_unship?: boolean;
       visible_tabs?: string[] | null;
     };
 
@@ -201,6 +205,13 @@ export async function POST(req: NextRequest) {
         .select()
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: String(data?.id || name),
+        action_label: body.target === "department" ? "新增單位" : "新增職位",
+        detail_text: `新增${body.target === "department" ? "所屬單位" : "所屬職位"}「${name}」`,
+        operator_name: auth.session.display_name,
+      });
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -243,6 +254,7 @@ export async function POST(req: NextRequest) {
       can_external_carrier: Boolean(body.can_external_carrier),
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
+      can_unship: Boolean(body.can_unship),
       ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
       visible_tabs: Array.isArray(body.visible_tabs)
         ? body.visible_tabs
@@ -262,19 +274,34 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_stock_plan") ||
         error.message.includes("can_dispatch") ||
         error.message.includes("can_driver") ||
-        error.message.includes("can_external_carrier"))
+        error.message.includes("can_external_carrier") ||
+        error.message.includes("can_unship"))
     ) {
-      delete insertRow.can_transfer;
-      delete insertRow.can_stock_plan;
-      delete insertRow.can_dispatch;
-      delete insertRow.can_driver;
-      delete insertRow.can_external_carrier;
+      if (error.message.includes("can_unship")) {
+        delete insertRow.can_unship;
+      } else {
+        delete insertRow.can_transfer;
+        delete insertRow.can_stock_plan;
+        delete insertRow.can_dispatch;
+        delete insertRow.can_driver;
+        delete insertRow.can_external_carrier;
+        delete insertRow.can_unship;
+      }
       const retry = await supabase.from("staff_members").insert(insertRow).select().single();
       data = retry.data;
       error = retry.error;
     }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: String(data?.id || displayName),
+      action_label: "新增同事帳號",
+      detail_text: `新增同事「${displayName}」（廠房：${insertRow.factory_scope}・職位：${
+        insertRow.job_title || "未填"
+      }）`,
+      operator_name: auth.session.display_name,
+    });
     const { password_hash: _ph, ...safeMember } = data;
     return NextResponse.json({ ok: true, member: { ...safeMember, has_password: Boolean(_ph) } });
   } catch (err) {
@@ -332,6 +359,7 @@ export async function PATCH(req: NextRequest) {
       can_external_carrier?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
+      can_unship?: boolean;
       visible_tabs?: string[] | null;
     };
 
@@ -364,6 +392,15 @@ export async function PATCH(req: NextRequest) {
         .update({ factory_scope: targetScope })
         .in("id", ids);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: `factory_batch_${targetScope}`,
+        action_label: "批次移入廠房",
+        detail_text: `將 ${ids.length} 位同事所屬廠房批次移入「${
+          targetScope === "ALL" ? "未指定廠房" : targetScope
+        }」`,
+        operator_name: auth.session.display_name,
+      });
       return NextResponse.json({ ok: true, count: ids.length });
     }
 
@@ -386,6 +423,15 @@ export async function PATCH(req: NextRequest) {
           { onConflict: "factory_code,line_type" }
         );
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: `${body.factory_code}_${body.line_type}`,
+        action_label: "更新產線接單指派",
+        detail_text: `${body.factory_code} · ${body.line_type} 指派組長：${
+          staffNames.length > 0 ? staffNames.join("、") : "清空（未指派）"
+        }`,
+        operator_name: auth.session.display_name,
+      });
       return NextResponse.json({ ok: true });
     }
 
@@ -404,6 +450,17 @@ export async function PATCH(req: NextRequest) {
         .select()
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (body.name !== undefined || body.is_active !== undefined) {
+        await recordAuditLog(supabase, {
+          ref_type: "system",
+          ref_id: body.id,
+          action_label: body.target === "department" ? "修改單位設定" : "修改職位設定",
+          detail_text: `更新${body.target === "department" ? "單位" : "職位"}「${
+            data?.name || body.id
+          }」`,
+          operator_name: auth.session.display_name,
+        });
+      }
       return NextResponse.json({ ok: true, item: data });
     }
 
@@ -451,6 +508,7 @@ export async function PATCH(req: NextRequest) {
     if (body.can_external_carrier !== undefined) patch.can_external_carrier = Boolean(body.can_external_carrier);
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
+    if (body.can_unship !== undefined) patch.can_unship = Boolean(body.can_unship);
     if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
     if (body.visible_tabs !== undefined) patch.visible_tabs = body.visible_tabs;
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
@@ -468,13 +526,19 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_stock_plan") ||
         error.message.includes("can_dispatch") ||
         error.message.includes("can_driver") ||
-        error.message.includes("can_external_carrier"))
+        error.message.includes("can_external_carrier") ||
+        error.message.includes("can_unship"))
     ) {
-      delete patch.can_transfer;
-      delete patch.can_stock_plan;
-      delete patch.can_dispatch;
-      delete patch.can_driver;
-      delete patch.can_external_carrier;
+      if (error.message.includes("can_unship")) {
+        delete patch.can_unship;
+      } else {
+        delete patch.can_transfer;
+        delete patch.can_stock_plan;
+        delete patch.can_dispatch;
+        delete patch.can_driver;
+        delete patch.can_external_carrier;
+        delete patch.can_unship;
+      }
       const retry = await supabase
         .from("staff_members")
         .update(patch)
@@ -486,6 +550,23 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (!(Object.keys(patch).length === 1 && patch.sort_order !== undefined)) {
+      const actionLabel =
+        body.is_active !== undefined && Object.keys(patch).length === 1
+          ? body.is_active
+            ? "啟用同事帳號"
+            : "停用同事帳號"
+          : "修改同事與權限";
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: body.id,
+        action_label: actionLabel,
+        detail_text: `${actionLabel}：${data?.display_name || body.id}（廠房：${
+          data?.factory_scope || "ALL"
+        }・職位：${data?.job_title || "未填"}）`,
+        operator_name: auth.session.display_name,
+      });
+    }
     const { password_hash: _ph, ...safeMember } = data;
     return NextResponse.json({ ok: true, member: { ...safeMember, has_password: Boolean(_ph) } });
   } catch (err) {
@@ -539,12 +620,33 @@ export async function DELETE(req: NextRequest) {
       }
       const { error } = await supabase.from("staff_members").delete().eq("id", body.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: body.id,
+        action_label: "刪除同事帳號",
+        detail_text: `永久刪除同事帳號「${targetStaff.display_name}」`,
+        operator_name: auth.session.display_name,
+      });
       return NextResponse.json({ ok: true, deletedName: targetStaff.display_name });
     }
 
     const table = body.target === "department" ? "departments" : "job_titles";
+    const { data: dictRow } = await supabase
+      .from(table)
+      .select("name")
+      .eq("id", body.id)
+      .maybeSingle();
     const { error } = await supabase.from(table).delete().eq("id", body.id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: body.id,
+      action_label: body.target === "department" ? "刪除單位" : "刪除職位",
+      detail_text: `刪除${body.target === "department" ? "所屬單位" : "所屬職位"}「${
+        dictRow?.name || body.id
+      }」`,
+      operator_name: auth.session.display_name,
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json(

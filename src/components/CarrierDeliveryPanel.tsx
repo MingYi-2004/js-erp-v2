@@ -8,9 +8,11 @@ import {
   Loader2,
   ArrowRightLeft,
   Pencil,
+  RotateCcw,
   X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
+import { NoticeDialog } from "@/components/NoticeDialog";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -41,6 +43,7 @@ interface CarrierScheduleItem extends ProductionScheduleItem {
 interface CarrierDeliveryPanelProps {
   sites: SiteItem[];
   canOperateCarrier: boolean;
+  canUnship?: boolean;
   operatorName?: string;
   isOnline: boolean;
   refreshSignal: number;
@@ -60,6 +63,7 @@ function formatDateTimeShort(iso?: string | null): string {
 export function CarrierDeliveryPanel({
   sites,
   canOperateCarrier,
+  canUnship = false,
   operatorName = "",
   isOnline,
   refreshSignal,
@@ -87,6 +91,37 @@ export function CarrierDeliveryPanel({
   const [carrierPlate, setCarrierPlate] = useState("");
   const [shipNote, setShipNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [unshipTarget, setUnshipTarget] = useState<GroupedScheduleOrder<CarrierScheduleItem> | null>(null);
+
+  const handleConfirmUnship = async (reason?: string) => {
+    if (!unshipTarget || !reason?.trim()) return;
+    const target = unshipTarget;
+    setUnshipTarget(null);
+    setBanner(null);
+    const res = await fetch("/api/shipping/fulfill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "unship",
+        channel: "carrier",
+        source_ids: target.items.map((x) => x.id),
+        reason: reason.trim(),
+        operator_name: operatorName,
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok || !json.ok) {
+      setBanner({ kind: "err", text: json.error || "撤銷出貨失敗" });
+      return;
+    }
+    setActiveOrderKey(null);
+    setBanner({
+      kind: "ok",
+      text: `已撤銷「${target.customer_name}」裝車出廠狀態並退回待裝車`,
+    });
+    void loadData(true);
+    onChanged();
+  };
 
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
@@ -491,6 +526,17 @@ export function CarrierDeliveryPanel({
                     </button>
                   </>
                 )}
+                {subTab === "shipped" && canUnship && (
+                  <button
+                    type="button"
+                    disabled={!isOnline}
+                    onClick={() => setUnshipTarget(activeOrder)}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 text-xs font-bold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    撤銷出貨（退回待裝車）
+                  </button>
+                )}
               </div>
               <div className="flex items-center gap-1.5 ml-auto">
                 {subTab === "pending" && canOperateCarrier ? (
@@ -666,6 +712,23 @@ export function CarrierDeliveryPanel({
           </div>
         </div>
       </SafeFormModal>
+
+      {/* === 撤銷外車裝車出貨 === */}
+      <NoticeDialog
+        open={Boolean(unshipTarget)}
+        mode="prompt"
+        title="貼心提醒"
+        danger
+        message={`確定要撤銷「${unshipTarget?.customer_name || ""} · ${
+          unshipTarget?.shanghua_mo_no || "待補單號"
+        }」的裝車出廠結單狀態並退回「待裝車出貨」嗎？（相關減量回庫或追加扣庫帳務將一併沖銷還原）`}
+        placeholder="請輸入撤銷出貨原因（必填，如誤點裝車出廠）"
+        requiredInput
+        confirmText="確認撤銷出貨"
+        cancelText="取消"
+        onConfirm={(val) => void handleConfirmUnship(val)}
+        onCancel={() => setUnshipTarget(null)}
+      />
     </div>
   );
 }

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   History,
   Database,
+  ShieldAlert,
   AlertCircle,
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -96,6 +97,7 @@ export function DataManagementPanel({
     "purchase_orders",
   ]);
   const [exporting, setExporting] = useState(false);
+  const [fullBackingUp, setFullBackingUp] = useState(false);
 
   // 2. 滿 3 年舊資料檢測與清理
   const [loading, setLoading] = useState(true);
@@ -167,6 +169,64 @@ export function DataManagementPanel({
     } else {
       setFromDate(`${today.getFullYear()}-01-01`);
       setToDate(`${today.getFullYear()}-12-31`);
+    }
+  };
+
+  const runFullDisasterBackup = async () => {
+    setFullBackingUp(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/admin/data?mode=full_backup", { cache: "no-store" });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        data?: {
+          inventory?: Array<Record<string, unknown>>;
+          active_schedules?: Array<Record<string, unknown>>;
+          active_reservations?: Array<Record<string, unknown>>;
+          open_purchase_orders?: Array<Record<string, unknown>>;
+          recent_transactions?: Array<Record<string, unknown>>;
+          staff_permissions?: Array<Record<string, unknown>>;
+        };
+      };
+      if (!res.ok || !json.ok || !json.data) {
+        setFeedback({ kind: "err", text: json.error || "下載全站備份包失敗" });
+        return;
+      }
+
+      const wb = XLSX.utils.book_new();
+      const sections: Array<{ title: string; rows: Array<Record<string, unknown>> }> = [
+        { title: "廠房庫存餘額", rows: json.data.inventory ?? [] },
+        { title: "進行中生產排程", rows: json.data.active_schedules ?? [] },
+        { title: "進行中客戶預扣", rows: json.data.active_reservations ?? [] },
+        { title: "未結案協力廠訂單", rows: json.data.open_purchase_orders ?? [] },
+        { title: "近期異動流水帳", rows: json.data.recent_transactions ?? [] },
+        { title: "人員與權限設定", rows: json.data.staff_permissions ?? [] },
+      ];
+
+      for (const sec of sections) {
+        const ws = XLSX.utils.json_to_sheet(
+          sec.rows.length > 0 ? sec.rows : [{ 備註: "目前無資料" }]
+        );
+        XLSX.utils.book_append_sheet(wb, ws, sec.title);
+      }
+
+      const d = new Date();
+      const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+        d.getDate()
+      ).padStart(2, "0")}_${String(d.getHours()).padStart(2, "0")}${String(
+        d.getMinutes()
+      ).padStart(2, "0")}`;
+      XLSX.writeFile(wb, `靖聖ERP_全站即時備份包_${stamp}.xlsx`, { compression: true });
+      setFeedback({
+        kind: "ok",
+        text: `已成功下載全站即時災難備份包（含 6 大頁籤：庫存、進行中排程、預扣、未結協力單、近期流水帳、人員權限）`,
+      });
+      void loadOverview();
+    } catch {
+      setFeedback({ kind: "err", text: "連線失敗，無法產生全站備份包" });
+    } finally {
+      setFullBackingUp(false);
     }
   };
 
@@ -305,6 +365,32 @@ export function DataManagementPanel({
           <span>{feedback.text}</span>
         </div>
       )}
+
+      {/* 區塊 0：一鍵全站即時災難備份包（多頁籤完整營運快照） */}
+      <div className="rounded-xl border border-[var(--primary)]/40 bg-[var(--card)] p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="inline-flex items-center gap-1.5 font-bold text-[var(--foreground)]">
+            <ShieldAlert className="h-4 w-4 text-[var(--primary)] shrink-0" />
+            <span>一鍵下載全站即時災難備份包（6 頁籤完整快照）</span>
+          </div>
+          <p className="text-[11px] text-[var(--muted-foreground)] leading-relaxed">
+            不限日期區間，一次打包當下「廠房庫存餘額、所有未結案生產排程、進行中客戶預扣、未結案協力廠訂單、近期異動流水帳、人員與權限設定（不含密碼雜湊）」至單一 Excel 檔留存。
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={fullBackingUp}
+          onClick={() => void runFullDisasterBackup()}
+          className="shrink-0 whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--primary)] px-3.5 py-2 text-xs font-bold text-[var(--primary-foreground)] hover:opacity-95 disabled:opacity-40"
+        >
+          {fullBackingUp ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Download className="h-3.5 w-3.5" />
+          )}
+          一鍵下載全站備份 (.xlsx)
+        </button>
+      </div>
 
       {/* 區塊 1：自選時間／月份區間 Excel 備份匯出 */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">

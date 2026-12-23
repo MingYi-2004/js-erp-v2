@@ -82,6 +82,7 @@ const PAGE_PERM_MATRIX: PagePermConfig[] = [
 
 const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
   { key: "can_dispatch", label: "外務派單" },
+  { key: "can_unship", label: "撤銷出貨" },
   { key: "can_approve_audit", label: "盤點核准" },
   { key: "can_reverse_tx", label: "帳務沖銷" },
   { key: "can_void_docs", label: "作廢單據" },
@@ -98,6 +99,7 @@ const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> 
   { key: "can_dispatch", label: "派單權限" },
   { key: "can_driver", label: "外務配送" },
   { key: "can_external_carrier", label: "外車配送" },
+  { key: "can_unship", label: "撤銷出貨" },
   { key: "can_order_supplier", label: "協力下訂" },
   { key: "can_approve_audit", label: "盤點核准" },
   { key: "can_reverse_tx", label: "帳務沖銷" },
@@ -710,6 +712,7 @@ export function AdminPanel({
       can_external_carrier: Boolean(m?.can_external_carrier),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
+      can_unship: Boolean(m?.can_unship),
     };
     const nextTabs = m
       ? Array.isArray(m.visible_tabs)

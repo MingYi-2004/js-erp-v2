@@ -149,6 +149,7 @@ export async function GET(req: NextRequest) {
       can_external_carrier: isAdmin || Boolean(liveMember.can_external_carrier),
       can_reserve: isAdmin || Boolean(liveMember.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
+      can_unship: isAdmin || Boolean(liveMember.can_unship),
       visible_tabs: isAdmin
         ? null
         : Array.isArray(liveMember.visible_tabs)
@@ -280,6 +281,7 @@ export async function POST(req: NextRequest) {
         can_external_carrier: isAdmin || Boolean(member.can_external_carrier),
         can_reserve: isAdmin || Boolean(member.can_reserve),
         can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
+        can_unship: isAdmin || Boolean(member.can_unship),
         visible_tabs: isAdmin
           ? null
           : Array.isArray(member.visible_tabs)
@@ -306,6 +308,7 @@ export async function POST(req: NextRequest) {
         can_transfer: false,
         can_reserve: false,
         can_ship_kiosk: false,
+        can_unship: false,
         iat: nowMs,
         exp,
       };

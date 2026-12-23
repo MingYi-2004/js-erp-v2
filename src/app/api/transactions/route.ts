@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -61,8 +62,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireStaffPerm(
     req,
-    (s) => s.can_reverse_tx,
-    "您的帳號無帳務沖銷權限"
+    (s) => Boolean(s.can_reverse_tx || s.can_unship),
+    "您的帳號無帳務沖銷或撤銷出貨權限"
   );
   if (!auth.ok) return auth.response;
 
@@ -77,7 +78,11 @@ export async function POST(req: NextRequest) {
       reason?: string;
     };
     const txId = (body.tx_id || "").trim();
-    const operator = auth.session.display_name;
+    const isPublicKiosk = auth.session.display_name.trim() === "靖聖金屬";
+    const operator =
+      isPublicKiosk && body.operator_name?.trim()
+        ? body.operator_name.trim()
+        : auth.session.display_name;
     const reason = (body.reason || "").trim();
     if (!txId) return NextResponse.json({ error: "缺少流水帳 ID" }, { status: 400 });
     if (!reason) return NextResponse.json({ error: "請填寫沖銷／退回原因" }, { status: 400 });
@@ -91,6 +96,12 @@ export async function POST(req: NextRequest) {
 
     if (fetchErr || !orig) {
       return NextResponse.json({ error: "找不到該筆異動紀錄" }, { status: 404 });
+    }
+    if (!auth.session.is_admin && !auth.session.can_reverse_tx && orig.action !== "出貨") {
+      return NextResponse.json(
+        { error: "「撤銷出貨」權限僅限退回出貨紀錄，其他帳務沖銷請聯繫具帳務沖銷權限之人員" },
+        { status: 403 }
+      );
     }
     if (orig.is_reversed || orig.action === "沖銷") {
       return NextResponse.json({ error: "此筆紀錄已沖銷" }, { status: 400 });
@@ -160,6 +171,21 @@ export async function POST(req: NextRequest) {
           .eq("id", poRow.id);
       }
     }
+
+    await recordAuditLog(supabase, {
+      ref_type:
+        orig.ref_type === "RESERVATION"
+          ? "reservation"
+          : orig.ref_type === "PO"
+          ? "po"
+          : orig.ref_type === "SCHEDULE"
+          ? "schedule"
+          : "system",
+      ref_id: orig.ref_id || txId,
+      action_label: orig.action === "出貨" ? "撤銷出貨退回" : "帳務沖銷",
+      detail_text: `${orig.sku}（${orig.site_code}）沖銷 ${orig.action} ${orig.delta_qty}｜原因：${reason}`,
+      operator_name: operator,
+    });
 
     return NextResponse.json({ ok: true, reversedTxId: newTxId });
   } catch (err) {

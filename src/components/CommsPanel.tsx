@@ -173,11 +173,14 @@ export function CommsPanel({
 
   const staffOptions = useMemo(
     () =>
-      staff.map((s) => ({
-        id: s.id,
-        name: s.display_name,
-        department: s.department_name || "",
-      })),
+      staff
+        .filter((s) => s.display_name.trim() !== "靖聖金屬")
+        .map((s) => ({
+          id: s.id,
+          name: s.display_name,
+          department: s.department_name || "",
+          jobTitle: s.job_title || "",
+        })),
     [staff]
   );
 

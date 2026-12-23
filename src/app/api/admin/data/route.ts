@@ -122,6 +122,106 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    if (mode === "full_backup") {
+      const [
+        invAll,
+        schedAll,
+        resvAll,
+        poAll,
+        txRecent,
+        deptRes,
+        staffRes,
+      ] = await Promise.all([
+        fetchAllSupabaseRows<Record<string, unknown>>((from, to) =>
+          supabase
+            .from("inventory_balances")
+            .select("*")
+            .neq("on_hand_qty", 0)
+            .order("sku", { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllSupabaseRows<Record<string, unknown>>((from, to) =>
+          supabase
+            .from("production_schedules")
+            .select("*")
+            .eq("is_voided", false)
+            .order("ship_date", { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllSupabaseRows<Record<string, unknown>>((from, to) =>
+          supabase
+            .from("reservations")
+            .select("*")
+            .eq("is_voided", false)
+            .gt("remaining_qty", 0)
+            .order("due_date", { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllSupabaseRows<Record<string, unknown>>((from, to) =>
+          supabase
+            .from("purchase_orders")
+            .select("*")
+            .eq("is_voided", false)
+            .eq("is_closed", false)
+            .order("due_date", { ascending: true })
+            .range(from, to)
+        ),
+        supabase
+          .from("transactions")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(3000),
+        supabase.from("departments").select("id, name"),
+        supabase
+          .from("staff_members")
+          .select("*")
+          .order("is_active", { ascending: false })
+          .order("display_name", { ascending: true }),
+      ]);
+
+      const deptMap = new Map<string, string>();
+      for (const d of deptRes.data ?? []) {
+        deptMap.set(d.id, String(d.name || ""));
+      }
+
+      const activeSchedules = (schedAll.data ?? []).filter((r) => {
+        const shipSt = String(r.shipping_status || "");
+        if (shipSt === "shipped" || shipSt === "closed_restock") return false;
+        return true;
+      });
+
+      const safeStaff = (staffRes.data ?? []).map((s) => {
+        const { password_hash, ...rest } = s as Record<string, unknown>;
+        const deptId = typeof rest.department_id === "string" ? rest.department_id : "";
+        return {
+          ...rest,
+          department_name: deptId ? deptMap.get(deptId) || "未分配" : "未分配",
+          has_password: Boolean(password_hash),
+        };
+      });
+
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: "full_disaster_backup",
+        action_label: "下載全站即時備份包",
+        detail_text: `匯出庫存 ${invAll.data.length} 筆、進行中排程 ${activeSchedules.length} 筆、進行中預扣 ${resvAll.data.length} 筆、未結案協力單 ${poAll.data.length} 筆、人員權限 ${safeStaff.length} 筆`,
+        operator_name: auth.session.display_name,
+      });
+
+      return NextResponse.json({
+        ok: true,
+        exportedAt: new Date().toISOString(),
+        data: {
+          inventory: invAll.data,
+          active_schedules: activeSchedules,
+          active_reservations: resvAll.data,
+          open_purchase_orders: poAll.data,
+          recent_transactions: txRecent.data ?? [],
+          staff_permissions: safeStaff,
+        },
+      });
+    }
+
     // mode === "export"
     const fromDate = (searchParams.get("from") || "").trim();
     const toDate = (searchParams.get("to") || "").trim();

@@ -16,6 +16,7 @@ export async function GET(req: NextRequest) {
   const mo = (searchParams.get("mo") || "").trim();
   const sku = (searchParams.get("sku") || "").trim();
   const pickupOnly = searchParams.get("pickupOnly") === "true";
+  const shippedPickupOnly = searchParams.get("shippedPickupOnly") === "true";
 
   try {
     const supabase = getSupabaseServerClient();
@@ -24,10 +25,18 @@ export async function GET(req: NextRequest) {
       .from("production_schedules")
       .select("*")
       .eq("is_voided", false)
-      .order("ship_date", { ascending: true })
-      .limit(pickupOnly ? 200 : 80);
+      .order(shippedPickupOnly ? "shipped_at" : "ship_date", {
+        ascending: !shippedPickupOnly,
+      })
+      .limit(pickupOnly || shippedPickupOnly ? 200 : 80);
 
-    if (pickupOnly) {
+    if (shippedPickupOnly) {
+      // 近期已出貨結單之客戶自取排程（供取貨紀錄檢視與撤銷出貨）
+      query = query
+        .eq("delivery_method", "客戶自取")
+        .eq("shipping_status", "shipped")
+        .gte("ship_date", getTaiwanDateOffsetIso(-90));
+    } else if (pickupOnly) {
       // 僅顯示「已製作完成」且尚未出貨結單之客戶自取排程（近 60 天與未來）
       query = query
         .eq("delivery_method", "客戶自取")
@@ -53,7 +62,7 @@ export async function GET(req: NextRequest) {
     if (error) {
       // 若尚未執行 003 migration（無 delivery_method 或 sku 欄位），優雅降級查詢基礎欄位
       if (error.message.includes("delivery_method") || error.message.includes("sku")) {
-        if (pickupOnly || sku) {
+        if (pickupOnly || shippedPickupOnly || sku) {
           return NextResponse.json({ items: [], needsMigration003: true });
         }
         let fb = supabase

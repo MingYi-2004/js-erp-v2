@@ -1,12 +1,19 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Megaphone, Search, X } from "lucide-react";
+import { Megaphone, Search, Users, X } from "lucide-react";
 
 export interface CommsStaffOption {
   id: string;
   name: string;
   department?: string;
+  jobTitle?: string;
+}
+
+interface CommsUnitGroupOption {
+  unitName: string;
+  label: string;
+  members: string[];
 }
 
 interface CommsRecipientInputProps {
@@ -31,18 +38,81 @@ export function CommsRecipientInput({
   const trimmed = query.trim();
   const isExactAtAll = trimmed.toLowerCase() === "@all";
 
+  const eligibleStaff = useMemo(
+    () => staff.filter((s) => s.name.trim() !== "靖聖金屬"),
+    [staff]
+  );
+
+  // 建立 @單位 群組（含跨部門職稱群組「@生管」，以及所有現有啟用所屬單位如 @管理部、@行政、@廠務、@外務）
+  const unitGroups = useMemo<CommsUnitGroupOption[]>(() => {
+    const groups: CommsUnitGroupOption[] = [];
+    const seenUnits = new Set<string>();
+
+    const plannerMembers = eligibleStaff
+      .filter(
+        (s) =>
+          (s.department || "").includes("生管") || (s.jobTitle || "").includes("生管")
+      )
+      .map((s) => s.name);
+
+    if (plannerMembers.length > 0) {
+      groups.push({
+        unitName: "生管",
+        label: `@生管（生管端 · ${plannerMembers.length} 人）`,
+        members: Array.from(new Set(plannerMembers)),
+      });
+      seenUnits.add("生管");
+    }
+
+    const byDept = new Map<string, string[]>();
+    for (const s of eligibleStaff) {
+      const dept = (s.department || "").trim();
+      if (!dept || dept === "未分配") continue;
+      const list = byDept.get(dept) ?? [];
+      list.push(s.name);
+      byDept.set(dept, list);
+    }
+
+    for (const [dept, names] of byDept.entries()) {
+      if (seenUnits.has(dept)) continue;
+      const uniqueNames = Array.from(new Set(names));
+      if (uniqueNames.length === 0) continue;
+      groups.push({
+        unitName: dept,
+        label: `@${dept}（${uniqueNames.length} 人）`,
+        members: uniqueNames,
+      });
+      seenUnits.add(dept);
+    }
+
+    return groups;
+  }, [eligibleStaff]);
+
+  const matchedUnits = useMemo(() => {
+    if (isBroadcast || !trimmed.startsWith("@") || isExactAtAll) return [];
+    const kw = trimmed.slice(1).trim().toLowerCase();
+    return unitGroups.filter((g) => !kw || g.unitName.toLowerCase().includes(kw));
+  }, [isBroadcast, trimmed, isExactAtAll, unitGroups]);
+
   const matchedStaff = useMemo(() => {
     if (isBroadcast || !trimmed || trimmed.startsWith("@")) return [];
     const lower = trimmed.toLowerCase();
-    return staff
+    return eligibleStaff
       .filter((s) => !recipients.includes(s.name) && s.name.toLowerCase().includes(lower))
       .slice(0, 12);
-  }, [staff, recipients, trimmed, isBroadcast]);
+  }, [eligibleStaff, recipients, trimmed, isBroadcast]);
 
   const addRecipient = (name: string) => {
     if (recipients.includes(name)) return;
     onChangeBroadcast(false);
     onChangeRecipients([...recipients, name]);
+    onChangeQuery("");
+  };
+
+  const addUnitRecipients = (memberNames: string[]) => {
+    const merged = Array.from(new Set([...recipients, ...memberNames]));
+    onChangeBroadcast(false);
+    onChangeRecipients(merged);
     onChangeQuery("");
   };
 
@@ -61,6 +131,9 @@ export function CommsRecipientInput({
       if (isExactAtAll) {
         e.preventDefault();
         confirmBroadcast();
+      } else if (matchedUnits.length > 0) {
+        e.preventDefault();
+        addUnitRecipients(matchedUnits[0].members);
       } else if (matchedStaff.length > 0) {
         e.preventDefault();
         addRecipient(matchedStaff[0].name);
@@ -77,7 +150,7 @@ export function CommsRecipientInput({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-semibold text-[var(--foreground)]">通聯對象（可複選多位同事）</span>
+        <span className="font-semibold text-[var(--foreground)]">通聯對象（可複選同事或 @單位）</span>
         {(isBroadcast || recipients.length > 0) && (
           <button
             type="button"
@@ -130,7 +203,7 @@ export function CommsRecipientInput({
         </div>
       )}
 
-      {/* 單一輸入欄（@all 須完整輸入，不自動補全；輸入姓名任一字即自動帶出符合同事） */}
+      {/* 單一輸入欄（支援輸入姓名、@單位 如 @生管 / @行政，或完整輸入 @all 全體公告） */}
       {!isBroadcast && (
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -139,7 +212,7 @@ export function CommsRecipientInput({
             value={query}
             onChange={(e) => onChangeQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="請輸入姓名指定同事或者@all選擇公告"
+            placeholder="請輸入姓名、@單位（如 @生管）或者 @all 全體公告"
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-8 pr-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
           />
 
@@ -161,6 +234,32 @@ export function CommsRecipientInput({
             </div>
           )}
 
+          {matchedUnits.length > 0 && (
+            <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-52 overflow-y-auto rounded-lg border border-[var(--primary)]/50 bg-[var(--card)] divide-y divide-[var(--border)] shadow-lg scrollbar-thin">
+              {matchedUnits.map((g) => (
+                <button
+                  key={g.unitName}
+                  type="button"
+                  onClick={() => addUnitRecipients(g.members)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[var(--secondary)]"
+                >
+                  <div className="min-w-0">
+                    <div className="inline-flex items-center gap-1.5 font-bold text-[var(--primary)]">
+                      <Users className="h-3.5 w-3.5 shrink-0" />
+                      <span>{g.label}</span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--muted-foreground)]">
+                      {g.members.join("、")}
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                    整組帶入
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {matchedStaff.length > 0 && (
             <div className="absolute left-0 right-0 top-full z-40 mt-1 max-h-48 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-lg scrollbar-thin">
               {matchedStaff.map((s) => (
@@ -171,11 +270,9 @@ export function CommsRecipientInput({
                   className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[var(--secondary)]"
                 >
                   <span className="font-semibold text-[var(--foreground)]">{s.name}</span>
-                  {s.department && (
-                    <span className="text-[10px] text-[var(--muted-foreground)]">
-                      {s.department}
-                    </span>
-                  )}
+                  <span className="text-[10px] text-[var(--muted-foreground)]">
+                    {[s.department, s.jobTitle].filter(Boolean).join(" · ")}
+                  </span>
                 </button>
               ))}
             </div>
@@ -186,6 +283,15 @@ export function CommsRecipientInput({
               查無姓名包含「{trimmed}」的未選同事
             </div>
           )}
+
+          {trimmed.startsWith("@") &&
+            trimmed.length > 1 &&
+            !isExactAtAll &&
+            matchedUnits.length === 0 && (
+              <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
+                查無「{trimmed}」對應單位（可輸入 @生管、@行政、@管理部、@廠務、@外務 或完整 @all）
+              </div>
+            )}
         </div>
       )}
     </div>

@@ -55,6 +55,7 @@ export async function PATCH(
       produced_part_qty?: number;
       has_issue?: boolean;
       issue_note?: string;
+      expected_updated_at?: string;
     };
 
     const supabase = getSupabaseServerClient();
@@ -353,7 +354,25 @@ export async function PATCH(
       .eq("id", id)
       .single();
 
+    if (body.expected_updated_at && current?.updated_at) {
+      const expMs = new Date(body.expected_updated_at).getTime();
+      const curMs = new Date(current.updated_at).getTime();
+      if (Number.isFinite(expMs) && Number.isFinite(curMs) && Math.abs(curMs - expMs) > 1000) {
+        return NextResponse.json(
+          {
+            error: "此排程單剛剛已被其他同事更新，系統已重新同步最新資料，請確認後再儲存",
+            conflict: true,
+            latestItem: current,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const patch: Record<string, unknown> = {};
+    if (current && "updated_at" in current) {
+      patch.updated_at = new Date().toISOString();
+    }
     const nextFactory = (body.factory_code || "").trim().toUpperCase();
     if (nextFactory && validFactories.has(nextFactory)) {
       patch.factory_code = nextFactory;

@@ -32,6 +32,7 @@ export async function PATCH(
       due_date?: string;
       note?: string;
       edited_by?: string;
+      expected_updated_at?: string;
     };
 
     const supabase = getSupabaseServerClient();
@@ -85,8 +86,26 @@ export async function PATCH(
       return NextResponse.json({ error: "已作廢單據無法修改" }, { status: 400 });
     }
 
+    if (body.expected_updated_at && current.updated_at) {
+      const expMs = new Date(body.expected_updated_at).getTime();
+      const curMs = new Date(current.updated_at).getTime();
+      if (Number.isFinite(expMs) && Number.isFinite(curMs) && Math.abs(curMs - expMs) > 1000) {
+        return NextResponse.json(
+          {
+            error: "此預扣單剛剛已被其他同事更新，系統已重新同步最新資料，請確認後再儲存",
+            conflict: true,
+            latestItem: current,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const shippedQty = Math.max(0, (current.original_qty ?? 0) - (current.remaining_qty ?? 0));
     const patch: Record<string, unknown> = {};
+    if ("updated_at" in current) {
+      patch.updated_at = new Date().toISOString();
+    }
     const changeLogs: string[] = [];
 
     if (typeof body.customer_project === "string" && body.customer_project.trim()) {

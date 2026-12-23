@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { hashPassword, verifyPassword } from "@/lib/auth";
 import { requireAnySession } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
 
 export async function POST(req: NextRequest) {
   if (!isSupabaseConfigured()) {
@@ -34,6 +35,15 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "缺少目標帳號 ID" }, { status: 400 });
       }
       const table = body.target_kind === "supplier" ? "suppliers" : "staff_members";
+      const nameCol = body.target_kind === "supplier" ? "name" : "display_name";
+      const { data: targetRow } = await supabase
+        .from(table)
+        .select(`id, ${nameCol}`)
+        .eq("id", targetId)
+        .maybeSingle();
+      const targetRecord = targetRow as Record<string, unknown> | null;
+      const targetLabel = String(targetRecord?.[nameCol] || targetId);
+
       const nextHash = body.clear_password
         ? null
         : body.new_password?.trim()
@@ -54,6 +64,17 @@ export async function POST(req: NextRequest) {
         }
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: targetId,
+        action_label: body.clear_password || !nextHash ? "管理者清除密碼" : "管理者重設密碼",
+        detail_text: `${body.target_kind === "supplier" ? "協力廠" : "同事"}「${targetLabel}」登入密碼已由管理者${
+          body.clear_password || !nextHash ? "清除（免密登入）" : "重設"
+        }`,
+        operator_name: session.display_name,
+      });
+
       return NextResponse.json({ ok: true });
     }
 
@@ -100,6 +121,16 @@ export async function POST(req: NextRequest) {
     if (updErr) {
       return NextResponse.json({ error: updErr.message }, { status: 500 });
     }
+
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: session.id,
+      action_label: body.clear_password || !nextHash ? "個人清除密碼" : "個人更新密碼",
+      detail_text: `${session.kind === "supplier" ? "協力廠" : "同事"}「${session.display_name}」自行${
+        body.clear_password || !nextHash ? "清除登入密碼" : "更新登入密碼"
+      }`,
+      operator_name: session.display_name,
+    });
 
     return NextResponse.json({ ok: true });
   } catch (err) {

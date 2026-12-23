@@ -104,7 +104,14 @@ async function execBomAwareStock(params: {
 export async function POST(req: NextRequest) {
   const auth = await requireStaffPerm(
     req,
-    (s) => Boolean(s.can_ship_kiosk || s.can_driver || s.can_dispatch || s.can_external_carrier),
+    (s) =>
+      Boolean(
+        s.can_ship_kiosk ||
+          s.can_driver ||
+          s.can_dispatch ||
+          s.can_external_carrier ||
+          s.can_unship
+      ),
     "您的帳號無出貨／取貨操作權限"
   );
   if (!auth.ok) return auth.response;
@@ -115,10 +122,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      action?: "fulfill" | "switch_to_driver";
+      action?: "fulfill" | "switch_to_driver" | "unship";
       channel?: "pickup" | "driver" | "carrier";
       source_type?: "schedule" | "reservation";
       source_id?: string;
+      source_ids?: string[];
+      reason?: string;
       operator_name?: string;
       note?: string;
       actual_qty?: number;
@@ -134,6 +143,134 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
     const operator = (body.operator_name || "").trim() || auth.session.display_name;
+
+    // 撤銷已出貨結單（退回待取貨／已派單／待裝車，並自動沖銷出貨當下產生之減量回庫或追加扣庫帳務）
+    if (body.action === "unship") {
+      if (!auth.session.is_admin && !auth.session.can_unship) {
+        return NextResponse.json({ error: "您的帳號無「撤銷出貨」權限" }, { status: 403 });
+      }
+      const reason = (body.reason || "").trim();
+      if (!reason) {
+        return NextResponse.json({ error: "請填寫撤銷出貨原因" }, { status: 400 });
+      }
+      const targetIds = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(body.source_ids) ? body.source_ids : []),
+            ...(body.source_id ? [body.source_id] : []),
+          ]
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        )
+      );
+      if (targetIds.length === 0) {
+        return NextResponse.json({ error: "缺少要撤銷出貨的單據 ID" }, { status: 400 });
+      }
+
+      const { data: schedRows, error: schedFetchErr } = await supabase
+        .from("production_schedules")
+        .select("*")
+        .in("id", targetIds);
+
+      if (schedFetchErr) {
+        return NextResponse.json({ error: schedFetchErr.message }, { status: 500 });
+      }
+
+      const shippedRows = (schedRows ?? []).filter((r) => r.shipping_status === "shipped");
+      if (shippedRows.length === 0) {
+        return NextResponse.json(
+          { error: "找不到可撤銷的已出貨單據（可能已被退回）" },
+          { status: 400 }
+        );
+      }
+
+      let reversedTxCount = 0;
+      for (const sched of shippedRows) {
+        const method = String(sched.delivery_method || "");
+        const nextShippingStatus =
+          method === "客戶自取"
+            ? "ready_pickup"
+            : method === "外車配送"
+            ? "ready_carrier"
+            : sched.assigned_driver
+            ? "dispatched"
+            : "ready_dispatch";
+
+        const { error: updErr } = await supabase
+          .from("production_schedules")
+          .update({
+            shipping_status: nextShippingStatus,
+            shipped_at: null,
+            shipped_by: "",
+            carrier_batch_id: "",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", sched.id);
+
+        if (updErr) {
+          return NextResponse.json({ error: updErr.message }, { status: 500 });
+        }
+
+        // 若出貨結單時有產生 SCHEDULE 關聯庫存異動（例如減量入回庫存或追加扣庫），自動反向沖銷
+        const { data: linkedTxs } = await supabase
+          .from("transactions")
+          .select("*")
+          .eq("ref_type", "SCHEDULE")
+          .eq("ref_id", sched.id)
+          .eq("is_reversed", false)
+          .neq("action", "沖銷");
+
+        for (const orig of linkedTxs ?? []) {
+          const revRes = await supabase.rpc("exec_stock_movement", {
+            p_sku: orig.sku,
+            p_site_code: orig.site_code,
+            p_action: "沖銷",
+            p_delta_qty: -orig.delta_qty,
+            p_operator_name: operator,
+            p_stock_condition: orig.stock_condition || "成品",
+            p_color_code: orig.color_code || "無",
+            p_ref_type: "SCHEDULE",
+            p_ref_id: sched.id,
+            p_note: `撤銷出貨沖銷：${reason}｜原紀錄 (${orig.action} ${
+              orig.delta_qty > 0 ? "+" : ""
+            }${orig.delta_qty})`,
+            p_idempotency_key: null,
+          });
+          if (!revRes.error) {
+            const newTxId = revRes.data?.[0]?.tx_id ?? null;
+            await supabase
+              .from("transactions")
+              .update({ is_reversed: true, reversed_by_tx_id: newTxId })
+              .eq("id", orig.id);
+            reversedTxCount += 1;
+          }
+        }
+
+        await recordAuditLog(supabase, {
+          ref_type: "schedule",
+          ref_id: sched.id,
+          action_label: "撤銷出貨",
+          detail_text: `${sched.customer_name || "客戶"}${
+            sched.shanghua_mo_no ? `（${sched.shanghua_mo_no}）` : ""
+          } 退回「${
+            nextShippingStatus === "ready_pickup"
+              ? "待取貨"
+              : nextShippingStatus === "ready_carrier"
+              ? "待裝車"
+              : nextShippingStatus === "dispatched"
+              ? "已派單"
+              : "待派單"
+          }」｜原因：${reason}`,
+          operator_name: operator,
+        });
+      }
+
+      return NextResponse.json({
+        ok: true,
+        count: shippedRows.length,
+        reversedTxCount,
+      });
+    }
 
     // 虛線轉單：客戶自取排程 → 臨時改轉外務配送
     if (body.action === "switch_to_driver") {

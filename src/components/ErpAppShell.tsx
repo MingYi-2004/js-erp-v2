@@ -124,6 +124,7 @@ interface ColleagueOption {
   id: string;
   name: string;
   department: string;
+  jobTitle?: string;
 }
 
 interface PendingPoInfo {
@@ -301,6 +302,7 @@ export function ErpAppShell() {
   const canExternalCarrier = Boolean(
     sessionUser?.is_admin || sessionUser?.can_external_carrier || sessionUser?.can_ship_kiosk
   );
+  const canUnship = Boolean(sessionUser?.is_admin || sessionUser?.can_unship);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (item.id === "admin") return false;
@@ -736,6 +738,7 @@ export function ErpAppShell() {
   const [editSchedSkuQuery, setEditSchedSkuQuery] = useState("");
   const [editSchedSkuResults, setEditSchedSkuResults] = useState<CatalogItem[]>([]);
   const [editSchedNote, setEditSchedNote] = useState("");
+  const [editSchedSelectedIds, setEditSchedSelectedIds] = useState<string[]>([]);
   const [editSchedSaving, setEditSchedSaving] = useState(false);
   const [editSchedError, setEditSchedError] = useState("");
 
@@ -1192,6 +1195,19 @@ export function ErpAppShell() {
 
   const openEditScheduleModal = (s: ProductionScheduleItem) => {
     const parsed = parseScheduleSpecMeta(s.spec_note, s.spec_summary);
+    const activeGroup =
+      selectedScheduleGroup.length > 0 &&
+      selectedScheduleGroup.some((x) => x.id === s.id)
+        ? selectedScheduleGroup
+        : [s];
+    setEditSchedSelectedIds(
+      Array.from(
+        new Set([
+          s.id,
+          ...activeGroup.filter((x) => !x.is_voided).map((x) => x.id),
+        ])
+      )
+    );
     setEditSchedCustomer(s.customer_name);
     setEditSchedProject(parsed.projectName);
     setEditSchedDate(s.ship_date);
@@ -1218,6 +1234,7 @@ export function ErpAppShell() {
       selectedScheduleGroup.some((x) => x.id === selectedSchedule.id)
         ? selectedScheduleGroup
         : [selectedSchedule];
+    const selectedSet = new Set([selectedSchedule.id, ...editSchedSelectedIds]);
     const nextMo = editSchedMoSuffix.trim() ? `OO${editSchedMoSuffix.trim()}` : "";
     const projectToken = editSchedProject.trim() ? `工程:${editSchedProject.trim()}` : "";
     const composedPrimarySpecNote = [
@@ -1230,8 +1247,11 @@ export function ErpAppShell() {
     setEditSchedError("");
     setEditSchedSaving(true);
     try {
-      const updatedItems: ProductionScheduleItem[] = [];
+      const updatedMap = new Map<string, ProductionScheduleItem>();
       for (const target of activeGroup) {
+        if (!selectedSet.has(target.id) || (target.is_voided && target.id !== selectedSchedule.id)) {
+          continue;
+        }
         const isPrimary = target.id === selectedSchedule.id;
         const siblingMeta = parseScheduleSpecMeta(target.spec_note, target.spec_summary);
         const composedSiblingSpecNote = [
@@ -1253,6 +1273,7 @@ export function ErpAppShell() {
               attribute: editSchedAttr,
               qty: editSchedQty,
               spec_note: composedPrimarySpecNote,
+              expected_updated_at: target.updated_at,
             }
           : {
               action: "update",
@@ -1261,18 +1282,34 @@ export function ErpAppShell() {
               delivery_method: editSchedDelivery,
               shanghua_mo_no: nextMo,
               spec_note: composedSiblingSpecNote,
+              expected_updated_at: target.updated_at,
             };
         const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem; error?: string };
+        const json = (await res.json()) as {
+          ok?: boolean;
+          item?: ProductionScheduleItem;
+          latestItem?: ProductionScheduleItem;
+          error?: string;
+        };
         if (!res.ok || !json.ok || !json.item) {
+          if (res.status === 409) {
+            if (json.latestItem) {
+              const refreshed = { ...target, ...json.latestItem };
+              if (isPrimary) setSelectedSchedule(refreshed);
+              setSelectedScheduleGroup((prev) =>
+                prev.map((x) => (x.id === refreshed.id ? refreshed : x))
+              );
+            }
+            setScheduleRefreshSignal((n) => n + 1);
+          }
           setEditSchedError(json.error || "修改失敗");
           return;
         }
-        updatedItems.push({
+        updatedMap.set(target.id, {
           ...target,
           ...json.item,
           delivery_method: editSchedDelivery,
@@ -1285,9 +1322,11 @@ export function ErpAppShell() {
             : {}),
         });
       }
-      const nextPrimary = updatedItems.find((u) => u.id === selectedSchedule.id) ?? updatedItems[0];
+      const nextGroupItems = activeGroup.map((it) => updatedMap.get(it.id) ?? it);
+      const nextPrimary =
+        nextGroupItems.find((u) => u.id === selectedSchedule.id) ?? nextGroupItems[0];
       setSelectedSchedule(nextPrimary);
-      setSelectedScheduleGroup(updatedItems);
+      setSelectedScheduleGroup(nextGroupItems);
       setEditSchedOpen(false);
       setScheduleRefreshSignal((n) => n + 1);
       setInventoryRefreshSignal((n) => n + 1);
@@ -1578,10 +1617,26 @@ export function ErpAppShell() {
           sales_order_no: editResSoSuffix.trim() ? `IS${editResSoSuffix.trim()}` : "",
           note: editResNote.trim(),
           edited_by: currentUserName,
+          expected_updated_at: selectedReservation.updated_at,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; item?: ReservationItem; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: ReservationItem;
+        latestItem?: ReservationItem;
+        error?: string;
+      };
       if (!res.ok || !json.ok || !json.item) {
+        if (res.status === 409) {
+          if (json.latestItem) {
+            const refreshed = { ...selectedReservation, ...json.latestItem };
+            setSelectedReservation(refreshed);
+            setSelectedReservationGroup((prev) =>
+              prev.map((x) => (x.id === refreshed.id ? refreshed : x))
+            );
+          }
+          setReservationRefreshSignal((n) => n + 1);
+        }
         setEditResError(json.error || "修改失敗");
         return;
       }
@@ -1731,11 +1786,14 @@ export function ErpAppShell() {
 
   const dynamicColleagues: ColleagueOption[] =
     liveStaff.length > 0
-      ? liveStaff.map((s) => ({
-          id: s.id,
-          name: s.display_name,
-          department: s.department_name || "未分配",
-        }))
+      ? liveStaff
+          .filter((s) => s.display_name.trim() !== "靖聖金屬")
+          .map((s) => ({
+            id: s.id,
+            name: s.display_name,
+            department: s.department_name || "未分配",
+            jobTitle: s.job_title || "",
+          }))
       : DEMO_COLLEAGUES;
 
   const executeSubmitQuickComms = async (effectiveBroadcast: boolean, allowEmpty: boolean) => {
@@ -3928,6 +3986,7 @@ export function ErpAppShell() {
               <KioskShippingPanel
                 isOnline={isOnline}
                 canShipKiosk={canShipKiosk}
+                canUnship={canUnship}
                 sites={activeSites}
                 operatorName={currentUserName}
                 isPublicKiosk={currentUserName.trim() === "靖聖金屬"}
@@ -3971,6 +4030,7 @@ export function ErpAppShell() {
                 sites={activeSites}
                 canDispatch={canDispatch}
                 canDriver={canDriver}
+                canUnship={canUnship}
                 operatorName={currentUserName}
                 isOnline={isOnline}
                 refreshSignal={driverRefreshSignal + scheduleRefreshSignal}
@@ -3987,6 +4047,7 @@ export function ErpAppShell() {
               <CarrierDeliveryPanel
                 sites={activeSites}
                 canOperateCarrier={canExternalCarrier}
+                canUnship={canUnship}
                 operatorName={currentUserName}
                 isOnline={isOnline}
                 refreshSignal={carrierRefreshSignal + scheduleRefreshSignal}
@@ -4949,6 +5010,82 @@ export function ErpAppShell() {
         }
       >
         <div className="min-h-[420px] space-y-4 text-xs pb-12">
+          {selectedSchedule && (() => {
+            const activeGroup =
+              selectedScheduleGroup.length > 0 &&
+              selectedScheduleGroup.some((x) => x.id === selectedSchedule.id)
+                ? selectedScheduleGroup.filter((x) => !x.is_voided || x.id === selectedSchedule.id)
+                : [];
+            if (activeGroup.length <= 1) return null;
+            const allIds = activeGroup.map((x) => x.id);
+            const allChecked = allIds.every(
+              (id) => id === selectedSchedule.id || editSchedSelectedIds.includes(id)
+            );
+            return (
+              <div className="rounded-xl border border-[var(--primary)]/35 bg-[var(--site-js1-bg)]/35 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[var(--foreground)]">
+                    同單批次套用（共 {activeGroup.length} 項｜勾選要同步客戶、交期、單號與配送分流之品項）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditSchedSelectedIds(allChecked ? [selectedSchedule.id] : allIds)
+                    }
+                    className="shrink-0 whitespace-nowrap rounded-md border border-[var(--primary)]/40 bg-[var(--card)] px-2 py-0.5 text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--secondary)]"
+                  >
+                    {allChecked ? "僅改本項" : "全選同單"}
+                  </button>
+                </div>
+                <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--card)]">
+                  {activeGroup.map((it) => {
+                    const isPrimary = it.id === selectedSchedule.id;
+                    const checked = isPrimary || editSchedSelectedIds.includes(it.id);
+                    const { cleanSpec } = parseScheduleSpecMeta(it.spec_note, it.spec_summary);
+                    return (
+                      <label
+                        key={it.id}
+                        className={`flex items-center justify-between gap-2 px-2.5 py-2 ${
+                          isPrimary ? "bg-[var(--secondary)]/45 cursor-default" : "cursor-pointer hover:bg-[var(--secondary)]/25"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isPrimary}
+                            onChange={() => {
+                              if (isPrimary) return;
+                              setEditSchedSelectedIds((prev) =>
+                                prev.includes(it.id)
+                                  ? prev.filter((x) => x !== it.id)
+                                  : [...prev, it.id]
+                              );
+                            }}
+                            className="h-4 w-4 shrink-0 accent-[var(--primary)]"
+                          />
+                          <span className="truncate font-semibold text-[var(--foreground)]">
+                            {cleanSpec || it.sku || "-"}
+                          </span>
+                        </div>
+                        <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                            {it.factory_code} · {it.main_qty + it.part_qty} {it.unit || "支"}
+                          </span>
+                          {isPrimary && (
+                            <span className="rounded bg-[var(--primary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                              主編輯項
+                            </span>
+                          )}
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="mb-1 block font-semibold">客戶名稱</label>

@@ -259,16 +259,17 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true });
     }
 
-    // 4. 外務現場回報配送異常（如工地無人收貨／拒收）
+    // 4. 外務現場回報配送異常（如工地無人收貨／拒收）→ 自動發送通聯通知 @生管端
     if (body.action === "report_issue") {
       const reason = (body.delivery_issue || "").trim();
       if (!reason) {
         return NextResponse.json({ error: "請填寫配送異常原因" }, { status: 400 });
       }
-      const { error } = await supabase
+      const { data: affectedRows, error } = await supabase
         .from("production_schedules")
         .update({ delivery_issue: reason })
-        .in("id", ids);
+        .in("id", ids)
+        .select("id, customer_name, shanghua_mo_no, ship_date, assigned_by");
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
       await recordAuditLog(supabase, {
@@ -278,6 +279,74 @@ export async function PATCH(req: NextRequest) {
         detail_text: reason,
         operator_name: session.display_name,
       });
+
+      // 自動查詢 @生管（所屬單位或職位含「生管」之在職同事，如生管課長＋生管助理）並發送通聯提醒
+      try {
+        const [{ data: depts }, { data: staffRows }] = await Promise.all([
+          supabase.from("departments").select("id, name").eq("is_active", true),
+          supabase
+            .from("staff_members")
+            .select("display_name, department_id, job_title")
+            .eq("is_active", true),
+        ]);
+        const deptNameMap = new Map<string, string>();
+        for (const d of depts ?? []) {
+          deptNameMap.set(d.id, String(d.name || ""));
+        }
+        const plannerNames = Array.from(
+          new Set(
+            (staffRows ?? [])
+              .filter((s) => {
+                const name = String(s.display_name || "").trim();
+                if (!name || name === "靖聖金屬") return false;
+                const dName = s.department_id ? deptNameMap.get(s.department_id) || "" : "";
+                const jTitle = String(s.job_title || "");
+                return dName.includes("生管") || jTitle.includes("生管");
+              })
+              .map((s) => String(s.display_name).trim())
+          )
+        );
+        const firstSched = affectedRows?.[0];
+        const fallbackAssigner = String(firstSched?.assigned_by || "").trim();
+        const recipients =
+          plannerNames.length > 0
+            ? plannerNames
+            : fallbackAssigner && fallbackAssigner !== "靖聖金屬"
+            ? [fallbackAssigner]
+            : [];
+
+        if (recipients.length > 0) {
+          const twToday = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          const cust = firstSched?.customer_name || "未填客戶";
+          const mo = firstSched?.shanghua_mo_no || "待補單號";
+          const msgContent = `【外務配送異常（@生管）】客戶：${cust}｜單號：${mo}${
+            ids.length > 1 ? `（共 ${ids.length} 項）` : ""
+          }｜外務：${session.display_name}｜異常原因：${reason}`;
+
+          const msgRow: Record<string, unknown> = {
+            sender_name: session.display_name,
+            recipient_name: recipients.join("、"),
+            recipient_names: recipients,
+            content: msgContent,
+            ref_type: "SCHEDULE",
+            ref_id: ids[0],
+            ref_label: `${cust} · ${mo}`,
+            due_date: twToday,
+            due_period: "不限",
+            due_time: "",
+            is_read: false,
+            is_done: false,
+          };
+          const ins = await supabase.from("internal_messages").insert(msgRow);
+          if (ins.error && ins.error.message.includes("recipient_names")) {
+            delete msgRow.recipient_names;
+            await supabase.from("internal_messages").insert(msgRow);
+          }
+        }
+      } catch {
+        // 通聯發送失敗不阻斷外務異常回報主流程
+      }
+
       return NextResponse.json({ ok: true });
     }
 

@@ -234,6 +234,7 @@ export interface ReservationItem {
   void_reason: string | null;
   created_by: string;
   created_at: string;
+  updated_at?: string;
   idempotency_key?: string | null;
   spec_summary?: string;
   unit?: string;
@@ -452,6 +453,7 @@ export interface StaffMemberItem {
   can_external_carrier?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
+  can_unship?: boolean;
   has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
