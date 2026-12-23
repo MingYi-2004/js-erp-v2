@@ -9,6 +9,8 @@ import {
   Pencil,
   UserCheck,
   Truck,
+  AlertTriangle,
+  ExternalLink,
   X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
@@ -59,6 +61,7 @@ interface KioskShippingPanelProps {
   onSelectPickup: (s: PickupSchedule | null) => void;
   onShipped: (updatedRes?: ReservationItem | null) => void;
   onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
+  onJumpToBorrowedRepay?: (sourceIds: string[]) => void;
 }
 
 function getTodayIso(): string {
@@ -112,6 +115,7 @@ export function KioskShippingPanel({
   onSelectPickup,
   onShipped,
   onNegativeStockDetected,
+  onJumpToBorrowedRepay,
 }: KioskShippingPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const [mode, setMode] = useState<"reservation" | "pickup" | "history">("reservation");
@@ -740,9 +744,16 @@ export function KioskShippingPanel({
                           key={s.id}
                           className="flex items-center justify-between gap-2 text-[11px]"
                         >
-                          <span className="font-semibold text-[var(--foreground)] truncate">
-                            {cleanSpec || s.sku || "-"}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="font-semibold text-[var(--foreground)] truncate">
+                              {cleanSpec || s.sku || "-"}
+                            </span>
+                            {(s.borrowed_qty ?? 0) > 0 && (
+                              <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                被借調 {s.borrowed_qty}
+                              </span>
+                            )}
+                          </div>
                           <span className="shrink-0 font-mono font-bold text-[var(--foreground)] whitespace-nowrap">
                             {s.main_qty + s.part_qty} {s.unit || "支"}
                           </span>
@@ -755,6 +766,34 @@ export function KioskShippingPanel({
                       </div>
                     )}
                   </div>
+
+                  {grp.total_borrowed_qty > 0 && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800"
+                    >
+                      <span className="inline-flex items-center gap-1 min-w-0">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                        <span className="truncate">
+                          尚有 {grp.total_borrowed_qty} 件被現場借調（補單製作中，取貨前請核對實品）
+                        </span>
+                      </span>
+                      {onJumpToBorrowedRepay && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onJumpToBorrowedRepay(
+                              grp.items.filter((x) => (x.borrowed_qty ?? 0) > 0).map((x) => x.id)
+                            )
+                          }
+                          className="shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded border border-amber-500/60 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                        >
+                          查看補單
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -986,6 +1025,32 @@ export function KioskShippingPanel({
       >
         {(activeResGroup || activePickupGroup) && (
           <div className="space-y-3 text-xs">
+            {activePickupGroup && activePickupGroup.total_borrowed_qty > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    欠貨黃標：此單尚有 {activePickupGroup.total_borrowed_qty} 件被現場借調（補單尚未完工歸還），請確認現場實品數量或按「修改數量」調整！
+                  </span>
+                </span>
+                {onJumpToBorrowedRepay && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const bIds = activePickupGroup.items
+                        .filter((x) => (x.borrowed_qty ?? 0) > 0)
+                        .map((x) => x.id);
+                      closeVerifyModal();
+                      onJumpToBorrowedRepay(bIds);
+                    }}
+                    className="shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded border border-amber-500/60 bg-white px-2 py-1 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    查看補單
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            )}
             {/* 第 6 點：個人帳號直接帶本人；「靖聖金屬」公用平板顯示方案 A 篩選人員 */}
             {isPublicKiosk ? (
               <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3">
@@ -1128,12 +1193,19 @@ export function KioskShippingPanel({
                               <div className="font-semibold text-[var(--foreground)] break-words">
                                 {cleanSpec || s.sku || "-"}
                               </div>
-                              <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
-                                {s.factory_code} · 數量{" "}
-                                <strong className="text-[var(--foreground)]">
-                                  {s.main_qty + s.part_qty}
-                                </strong>{" "}
-                                {s.unit || "支"}
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                <span>
+                                  {s.factory_code} · 數量{" "}
+                                  <strong className="text-[var(--foreground)]">
+                                    {s.main_qty + s.part_qty}
+                                  </strong>{" "}
+                                  {s.unit || "支"}
+                                </span>
+                                {(s.borrowed_qty ?? 0) > 0 && (
+                                  <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                                    被借調 {s.borrowed_qty} {s.unit || "支"}（補做中）
+                                  </span>
+                                )}
                               </div>
                             </div>
                           </label>
@@ -1212,9 +1284,20 @@ export function KioskShippingPanel({
         open={confirmShipOpen}
         mode="confirm"
         title="貼心提醒"
-        message={`確定「${
-          activeResGroup?.customer_project || activePickupGroup?.customer_name || ""
-        }」已取貨並結單所勾選的 ${checkedIds.length} 項貨品嗎？（操作人員：${effectiveOperator}）`}
+        message={(() => {
+          const borrowedChecked = activePickupGroup
+            ? activePickupGroup.items
+                .filter((x) => checkedIds.includes(x.id))
+                .reduce((sum, x) => sum + Math.max(0, Number(x.borrowed_qty ?? 0)), 0)
+            : 0;
+          const warnPrefix =
+            borrowedChecked > 0
+              ? `【⚠️ 欠貨黃標提醒：所勾選品項尚有 ${borrowedChecked} 件被借調且補單尚未完工歸還，請確認現場實品無缺件！】`
+              : "";
+          return `${warnPrefix}確定「${
+            activeResGroup?.customer_project || activePickupGroup?.customer_name || ""
+          }」已取貨並結單所勾選的 ${checkedIds.length} 項貨品嗎？（操作人員：${effectiveOperator}）`;
+        })()}
         confirmText="確認取貨結單"
         cancelText="返回核對"
         onConfirm={() => void executeConfirmShip()}

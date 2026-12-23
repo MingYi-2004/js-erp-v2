@@ -17,9 +17,102 @@ export async function GET(req: NextRequest) {
   const sku = (searchParams.get("sku") || "").trim();
   const pickupOnly = searchParams.get("pickupOnly") === "true";
   const shippedPickupOnly = searchParams.get("shippedPickupOnly") === "true";
+  const borrowLinksFor = (searchParams.get("borrowLinksFor") || "").trim();
 
   try {
     const supabase = getSupabaseServerClient();
+
+    // 雙向借調關聯查詢：傳入排程單 IDs，同時回傳「衍生的借調補還單 repayItems」與「綁定的原被借調客戶單 sourceItems」
+    if (borrowLinksFor) {
+      const targetIds = Array.from(
+        new Set(
+          borrowLinksFor
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        )
+      ).slice(0, 30);
+
+      if (targetIds.length === 0) {
+        return NextResponse.json({ repayItems: [], sourceItems: [] });
+      }
+
+      const [{ data: selfRows }, { data: repayData, error: repayErr }] = await Promise.all([
+        supabase
+          .from("production_schedules")
+          .select("id, borrowed_from_schedule_id")
+          .in("id", targetIds),
+        supabase
+          .from("production_schedules")
+          .select("*")
+          .in("borrowed_from_schedule_id", targetIds)
+          .order("created_at", { ascending: false }),
+      ]);
+
+      if (repayErr && repayErr.message.includes("borrowed_from_schedule_id")) {
+        return NextResponse.json({ repayItems: [], sourceItems: [] });
+      }
+
+      const parentIds = Array.from(
+        new Set(
+          (selfRows ?? [])
+            .map((r) => String(r.borrowed_from_schedule_id || "").trim())
+            .filter(Boolean)
+        )
+      );
+
+      let sourceData: Array<Record<string, unknown>> = [];
+      if (parentIds.length > 0) {
+        const { data: pRows } = await supabase
+          .from("production_schedules")
+          .select("*")
+          .in("id", parentIds);
+        sourceData = (pRows as Array<Record<string, unknown>>) ?? [];
+      }
+
+      const repayRows = ((repayData as Array<Record<string, unknown>>) ?? []);
+      const allLinkRows = [...repayRows, ...sourceData];
+      const linkSkus = Array.from(
+        new Set(allLinkRows.map((r) => String(r.sku || "").trim()).filter(Boolean))
+      );
+      const linkCatMap = new Map<
+        string,
+        { spec_summary: string; unit: string; nature: string; attribute: string }
+      >();
+      if (linkSkus.length > 0) {
+        const { data: cats } = await supabase
+          .from("product_catalog")
+          .select("sku, spec_summary, unit, nature, attribute")
+          .in("sku", linkSkus);
+        for (const c of cats ?? []) {
+          linkCatMap.set(c.sku, {
+            spec_summary: c.spec_summary || "",
+            unit: c.unit || "支",
+            nature: c.nature || "",
+            attribute: c.attribute || "",
+          });
+        }
+      }
+
+      const enrichLinkRow = (r: Record<string, unknown>) => {
+        const skuKey = String(r.sku || "").trim();
+        const cat = skuKey ? linkCatMap.get(skuKey) : undefined;
+        return {
+          ...r,
+          delivery_method: r.delivery_method || "公司送貨",
+          sku: skuKey,
+          spec_summary: cat?.spec_summary || "",
+          unit: cat?.unit || "支",
+          nature: cat?.nature || "",
+          attribute: cat?.attribute || "",
+        };
+      };
+
+      return NextResponse.json({
+        repayItems: repayRows.map(enrichLinkRow),
+        sourceItems: sourceData.map(enrichLinkRow),
+      });
+    }
 
     let query = supabase
       .from("production_schedules")

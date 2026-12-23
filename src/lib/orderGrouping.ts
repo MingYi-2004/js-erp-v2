@@ -52,11 +52,15 @@ export interface GroupedScheduleOrder<T extends ProductionScheduleItem = Product
   carrier_batch_id: string;
   shipped_at: string | null;
   shipped_by: string;
+  total_borrowed_qty: number;
   created_at: string;
   items: T[];
 }
 
 export function getScheduleOrderGroupKey(item: ProductionScheduleItem): string {
+  if (item.borrowed_from_schedule_id || item.order_purpose === "repay_customer") {
+    return `repay:${item.id}`;
+  }
   const idem = (item.idempotency_key || "").trim();
   const m = /^(.+)_\d+$/.exec(idem);
   if (m) return `grp:${m[1]}`;
@@ -98,6 +102,7 @@ export function groupScheduleOrders<T extends ProductionScheduleItem>(
       }
       if (!existing.shipped_at && item.shipped_at) existing.shipped_at = item.shipped_at;
       if (!existing.shipped_by && item.shipped_by) existing.shipped_by = item.shipped_by;
+      existing.total_borrowed_qty += Math.max(0, Number(item.borrowed_qty ?? 0));
     } else {
       map.set(gk, {
         groupKey: gk,
@@ -115,6 +120,7 @@ export function groupScheduleOrders<T extends ProductionScheduleItem>(
         carrier_batch_id: item.carrier_batch_id || "",
         shipped_at: item.shipped_at || null,
         shipped_by: item.shipped_by || "",
+        total_borrowed_qty: Math.max(0, Number(item.borrowed_qty ?? 0)),
         created_at: item.created_at,
         items: [item],
       });

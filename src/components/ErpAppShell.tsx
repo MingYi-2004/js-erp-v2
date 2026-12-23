@@ -41,6 +41,7 @@ import {
   PackageCheck,
   ClipboardCheck,
   History,
+  ExternalLink,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
@@ -345,6 +346,10 @@ export function ErpAppShell() {
   const [selectedReservationGroup, setSelectedReservationGroup] = useState<ReservationItem[]>([]);
   const [selectedSchedule, setSelectedSchedule] = useState<ProductionScheduleItem | null>(null);
   const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
+  const [borrowLinks, setBorrowLinks] = useState<{
+    repayItems: ProductionScheduleItem[];
+    sourceItems: ProductionScheduleItem[];
+  }>({ repayItems: [], sourceItems: [] });
   const [scheduleSubTab, setScheduleSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
   const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
   const [selectedPoGroup, setSelectedPoGroup] = useState<PurchaseOrderItem[]>([]);
@@ -997,6 +1002,85 @@ export function ErpAppShell() {
     }
     void loadSkuLiveDetails(focusedSku);
   }, [focusedSku, inventoryRefreshSignal, loadSkuLiveDetails]);
+
+  // 載入該排程單雙向借調關聯（原客戶單 ↔ 借調補還製單，供一鍵雙向跳轉與即時查看補單進度）
+  const selectedScheduleGroupSig = useMemo(() => {
+    if (!selectedSchedule) return "";
+    const ids =
+      selectedScheduleGroup.length > 0 &&
+      selectedScheduleGroup.some((x) => x.id === selectedSchedule.id)
+        ? selectedScheduleGroup.map((x) => x.id)
+        : [selectedSchedule.id];
+    return Array.from(new Set(ids)).join(",");
+  }, [selectedSchedule, selectedScheduleGroup]);
+
+  useEffect(() => {
+    if (!selectedScheduleGroupSig) {
+      setBorrowLinks({ repayItems: [], sourceItems: [] });
+      return;
+    }
+    let cancelled = false;
+    fetch(
+      `/api/schedules/lookup?borrowLinksFor=${encodeURIComponent(selectedScheduleGroupSig)}`,
+      { cache: "no-store" }
+    )
+      .then((r) => r.json())
+      .then(
+        (j: {
+          repayItems?: ProductionScheduleItem[];
+          sourceItems?: ProductionScheduleItem[];
+        }) => {
+          if (!cancelled) {
+            setBorrowLinks({
+              repayItems: j.repayItems ?? [],
+              sourceItems: j.sourceItems ?? [],
+            });
+          }
+        }
+      )
+      .catch(() => {
+        if (!cancelled) {
+          setBorrowLinks({ repayItems: [], sourceItems: [] });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedScheduleGroupSig, scheduleRefreshSignal]);
+
+  const jumpToLinkedSchedule = useCallback((target: ProductionScheduleItem) => {
+    setScheduleFocusDate(target.ship_date);
+    setSelectedSchedule(target);
+    setSelectedScheduleGroup([target]);
+    setActiveTab("schedules");
+    setMobileSheetOpen(true);
+  }, []);
+
+  const handleJumpToBorrowedRepay = useCallback(
+    async (sourceIds: string[]) => {
+      if (!canViewSchedules || sourceIds.length === 0) return;
+      try {
+        const res = await fetch(
+          `/api/schedules/lookup?borrowLinksFor=${encodeURIComponent(sourceIds.join(","))}`,
+          { cache: "no-store" }
+        );
+        const json = (await res.json()) as {
+          repayItems?: ProductionScheduleItem[];
+        };
+        const activeRepay =
+          (json.repayItems ?? []).find((r) => !r.is_voided && r.status !== "已完成") ??
+          (json.repayItems ?? [])[0];
+        if (activeRepay) {
+          jumpToLinkedSchedule(activeRepay);
+          return;
+        }
+      } catch {
+        // fallback to schedules tab
+      }
+      setActiveTab("schedules");
+    },
+    [canViewSchedules, jumpToLinkedSchedule]
+  );
 
   // 載入該預扣單的歷次出貨／異動歷史（供客戶預扣與平板出貨站右側詳情顯示）
   useEffect(() => {
@@ -3129,17 +3213,143 @@ export function ErpAppShell() {
             )}
           </div>
 
-          {/* 補單自動入庫結單 / 被借調追蹤提示 */}
+          {/* 補單自動入庫結單 / 原單 ↔ 借調補單雙向連動卡片 */}
           {items.some((x) => x.shipping_status === "closed_restock") && (
             <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--success)]">
-              {items.some((x) => x.order_purpose === "repay_customer")
-                ? "已完工歸還原客戶訂單（自動結單）"
+              {items.some((x) => x.order_purpose === "repay_customer" || Boolean(x.borrowed_from_schedule_id))
+                ? "已完工歸還原客戶訂單（自動結單並消除原單黃標）"
                 : "已完工並自動入庫廠房庫存（結單）"}
             </div>
           )}
-          {items.some((x) => (x.borrowed_qty ?? 0) > 0) && (
-            <div className="rounded-lg border border-amber-400 bg-amber-50 px-2.5 py-1.5 text-[11px] font-bold text-amber-800">
-              已被現場借調 {items.reduce((sum, x) => sum + (x.borrowed_qty ?? 0), 0)} 件（補單製作中）
+
+          {/* (A) 原被借調客戶單 → 顯示借調黃標 ＋ 所有關聯補單即時進度與一鍵跳轉 */}
+          {(() => {
+            const totalBorrowed = items.reduce((sum, x) => sum + Math.max(0, x.borrowed_qty ?? 0), 0);
+            const repays = borrowLinks.repayItems;
+            if (totalBorrowed <= 0 && repays.length === 0) return null;
+            return (
+              <div
+                className={`rounded-xl border p-2.5 space-y-2 ${
+                  totalBorrowed > 0
+                    ? "border-amber-400 bg-amber-50/90"
+                    : "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)]/60"
+                }`}
+              >
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] font-bold ${
+                    totalBorrowed > 0 ? "text-amber-900" : "text-[var(--success)]"
+                  }`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    {totalBorrowed > 0
+                      ? `已被現場借調 ${totalBorrowed} 件（補單製作中，尚未歸還）`
+                      : "借調品項已由補單完工歸還"}
+                  </span>
+                </div>
+
+                {repays.length > 0 && (
+                  <div className="space-y-1.5">
+                    {repays.map((rp) => {
+                      const rpDone = !rp.is_voided && isScheduleCompleted(rp.status);
+                      const { cleanSpec: rpSpec } = parseScheduleSpecMeta(rp.spec_note, rp.spec_summary);
+                      return (
+                        <div
+                          key={rp.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-[var(--card)] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold text-[var(--foreground)]">
+                              補單：{rpSpec || rp.sku || "-"}
+                            </div>
+                            <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                              {rp.factory_code} · 預交 {rp.ship_date} ·{" "}
+                              <strong className="text-[var(--foreground)]">
+                                {rp.main_qty + rp.part_qty} {rp.unit || "支"}
+                              </strong>{" "}
+                              ·{" "}
+                              <span
+                                className={`font-sans font-bold ${
+                                  rp.is_voided
+                                    ? "text-[var(--muted-foreground)]"
+                                    : rpDone
+                                    ? "text-[var(--success)]"
+                                    : getScheduleStatusTextClass(rp.status, rp.confirmed_by)
+                                }`}
+                              >
+                                {rp.is_voided
+                                  ? "已作廢"
+                                  : rpDone
+                                  ? "已完工歸還"
+                                  : getScheduleStatusLabel(rp.status, rp.confirmed_by)}
+                              </span>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => jumpToLinkedSchedule(rp)}
+                            className="shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded-md border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-1 text-[10px] font-bold text-[var(--site-js1-text)] hover:opacity-90"
+                          >
+                            查看補單
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* (B) 借調補還製單 → 顯示綁定的「原被借調客戶單」與一鍵跳回 */}
+          {borrowLinks.sourceItems.length > 0 && (
+            <div className="rounded-xl border border-amber-400/80 bg-amber-50/75 p-2.5 space-y-1.5">
+              <div className="text-[11px] font-bold text-amber-900">
+                借調補還對象（綁定原客戶訂單）
+              </div>
+              {borrowLinks.sourceItems.map((src) => {
+                const srcShipLabel =
+                  src.shipping_status === "shipped"
+                    ? "已出貨結單"
+                    : src.shipping_status === "dispatched"
+                    ? `外務已派單(${src.assigned_driver || "外務"})`
+                    : isScheduleCompleted(src.status)
+                    ? `待出貨(${normalizeDeliveryMethod(src.delivery_method)})`
+                    : getScheduleStatusLabel(src.status, src.confirmed_by);
+                return (
+                  <div
+                    key={src.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-[var(--card)] px-2.5 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-bold text-[var(--foreground)]">
+                        {src.customer_name}
+                        {src.shanghua_mo_no ? ` · ${src.shanghua_mo_no}` : ""}
+                      </div>
+                      <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                        {src.factory_code} · 原交期 {src.ship_date} ·{" "}
+                        <span className="font-sans font-semibold text-[var(--foreground)]">
+                          {srcShipLabel}
+                        </span>
+                        {(src.borrowed_qty ?? 0) > 0 && (
+                          <span className="ml-1 font-sans font-bold text-amber-800">
+                            (尚欠 {src.borrowed_qty})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => jumpToLinkedSchedule(src)}
+                      className="shrink-0 whitespace-nowrap inline-flex items-center gap-0.5 rounded-md border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-1 text-[10px] font-bold text-[var(--site-js1-text)] hover:opacity-90"
+                    >
+                      跳回原單
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -4189,6 +4399,9 @@ export function ErpAppShell() {
                 onNegativeStockDetected={(alerts) => {
                   if (alerts.length > 0) setNegativeStockAlerts(alerts);
                 }}
+                onJumpToBorrowedRepay={
+                  canViewSchedules ? (ids) => void handleJumpToBorrowedRepay(ids) : undefined
+                }
               />
             ) : activeTab === "driver_delivery" ? (
               <DriverDeliveryPanel
@@ -4207,6 +4420,9 @@ export function ErpAppShell() {
                 onNegativeStockDetected={(alerts) => {
                   if (alerts.length > 0) setNegativeStockAlerts(alerts);
                 }}
+                onJumpToBorrowedRepay={
+                  canViewSchedules ? (ids) => void handleJumpToBorrowedRepay(ids) : undefined
+                }
               />
             ) : activeTab === "carrier_delivery" ? (
               <CarrierDeliveryPanel
@@ -4223,6 +4439,9 @@ export function ErpAppShell() {
                   setCommsRefreshSignal((n) => n + 1);
                   refreshSummaryCounts();
                 }}
+                onJumpToBorrowedRepay={
+                  canViewSchedules ? (ids) => void handleJumpToBorrowedRepay(ids) : undefined
+                }
               />
             ) : activeTab === "calendar" ? (
               <CalendarPanel

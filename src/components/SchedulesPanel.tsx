@@ -121,6 +121,9 @@ interface ScheduleOrderGroup {
 }
 
 function getScheduleGroupKey(item: ProductionScheduleItem): string {
+  if (item.borrowed_from_schedule_id || item.order_purpose === "repay_customer") {
+    return `repay:${item.id}`;
+  }
   const idem = (item.idempotency_key || "").trim();
   const m = /^(.+)_\d+$/.exec(idem);
   if (m) return `grp:${m[1]}`;
@@ -1926,6 +1929,18 @@ export function SchedulesPanel({
                                         <span className="font-semibold text-[var(--foreground)] truncate">
                                           {cleanSpec || "-"}
                                         </span>
+                                        {!r.is_voided && (r.borrowed_qty ?? 0) > 0 && (
+                                          <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                            被借調 {r.borrowed_qty}
+                                          </span>
+                                        )}
+                                        {!r.is_voided &&
+                                          (r.order_purpose === "repay_customer" ||
+                                            Boolean(r.borrowed_from_schedule_id)) && (
+                                            <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                              借調補還
+                                            </span>
+                                          )}
                                         {r.has_issue && !r.is_voided && (
                                           <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
                                             異常
@@ -2163,6 +2178,18 @@ export function SchedulesPanel({
                                               {r.original_ship_date ? `[原${r.original_ship_date.slice(5)}] ` : ""}
                                               {cleanSpec || "-"}
                                             </span>
+                                            {!r.is_voided && (r.borrowed_qty ?? 0) > 0 && (
+                                              <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                                被借調 {r.borrowed_qty}
+                                              </span>
+                                            )}
+                                            {!r.is_voided &&
+                                              (r.order_purpose === "repay_customer" ||
+                                                Boolean(r.borrowed_from_schedule_id)) && (
+                                                <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                                  借調補還
+                                                </span>
+                                              )}
                                             {r.has_issue && !r.is_voided && (
                                               <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
                                                 異常
@@ -2688,6 +2715,17 @@ export function SchedulesPanel({
                                           <span className="ml-2 inline-block whitespace-nowrap font-mono font-bold text-[var(--foreground)]">
                                             {item.main_qty + item.part_qty} {item.unit || "支"}
                                           </span>
+                                          {(item.borrowed_qty ?? 0) > 0 && (
+                                            <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800 align-middle">
+                                              被借調 {item.borrowed_qty}
+                                            </span>
+                                          )}
+                                          {(item.order_purpose === "repay_customer" ||
+                                            Boolean(item.borrowed_from_schedule_id)) && (
+                                            <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800 align-middle">
+                                              借調補還
+                                            </span>
+                                          )}
                                           {item.has_issue && !isScheduleCompleted(item.status) && (
                                             <span className="ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap align-middle text-[10px] font-bold text-[var(--error)]">
                                               <AlertTriangle className="h-2.5 w-2.5" />
