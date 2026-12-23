@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireAnySession } from "@/lib/serverAuth";
-import { recordAuditLog } from "@/lib/auditLog";
+import { recordAuditLog, recordAuditLogsBatch } from "@/lib/auditLog";
 
 export async function PATCH(
   req: NextRequest,
@@ -19,6 +19,7 @@ export async function PATCH(
   try {
     const body = (await req.json()) as {
       action?: "confirm" | "edit" | "close" | "void";
+      batch_ids?: string[];
       due_date?: string;
       ordered_qty?: number;
       order_type?: "一般庫存下訂" | "急件下訂";
@@ -28,24 +29,32 @@ export async function PATCH(
       void_reason?: string;
     };
 
+    const targetIds = Array.from(
+      new Set(
+        [id, ...(Array.isArray(body.batch_ids) ? body.batch_ids : [])]
+          .map((x) => String(x || "").trim())
+          .filter(Boolean)
+      )
+    );
+
     const supabase = getSupabaseServerClient();
 
-    // 協力廠帳號僅允許對「自家未作廢訂單」執行 confirm 接單確認
+    // 協力廠帳號僅允許對「自家未作廢訂單」執行 confirm 接單確認（支援同批次多品項整單確認）
     if (session.kind === "supplier") {
       if (body.action !== "confirm") {
         return NextResponse.json({ error: "協力廠僅可執行接單確認" }, { status: 403 });
       }
       const ownName = (session.supplier_name || session.display_name || "").trim();
-      const { data: targetPo } = await supabase
+      const { data: targetPos } = await supabase
         .from("purchase_orders")
         .select("id, supplier_name, is_voided")
-        .eq("id", id)
-        .maybeSingle();
+        .in("id", targetIds);
 
-      if (!targetPo || targetPo.supplier_name !== ownName) {
+      if (!targetPos || targetPos.length === 0 || targetPos.some((p) => p.supplier_name !== ownName)) {
         return NextResponse.json({ error: "無權限操作此訂單" }, { status: 403 });
       }
-      if (targetPo.is_voided) {
+      const validIds = targetPos.filter((p) => !p.is_voided).map((p) => p.id);
+      if (validIds.length === 0) {
         return NextResponse.json({ error: "已作廢訂單無法確認" }, { status: 400 });
       }
 
@@ -55,21 +64,25 @@ export async function PATCH(
           is_confirmed: true,
           confirmed_at: new Date().toISOString(),
         })
-        .eq("id", id)
-        .select()
-        .single();
+        .in("id", validIds)
+        .select();
 
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
-      await recordAuditLog(supabase, {
-        ref_type: "po",
-        ref_id: id,
-        action_label: "協力廠接單",
-        detail_text: `${ownName} 已確認接單`,
-        operator_name: ownName,
-      });
-      return NextResponse.json({ ok: true, item: { ...data, internal_note: "" } });
+      await recordAuditLogsBatch(
+        supabase,
+        validIds.map((poId) => ({
+          ref_type: "po" as const,
+          ref_id: poId,
+          action_label: "協力廠接單",
+          detail_text: `${ownName} 已確認接單`,
+          operator_name: ownName,
+        }))
+      );
+      const safeItems = (data ?? []).map((row) => ({ ...row, internal_note: "" }));
+      const primary = safeItems.find((r) => r.id === id) ?? safeItems[0] ?? null;
+      return NextResponse.json({ ok: true, item: primary, items: safeItems });
     }
 
     // 內部同仁權限把關
@@ -105,12 +118,16 @@ export async function PATCH(
       if (body.internal_note !== undefined) patch.internal_note = body.internal_note.trim();
     }
 
+    const applyIds =
+      body.action === "confirm" || body.action === "close" || body.action === "void"
+        ? targetIds
+        : [id];
+
     const { data, error } = await supabase
       .from("purchase_orders")
       .update(patch)
-      .eq("id", id)
-      .select()
-      .single();
+      .in("id", applyIds)
+      .select();
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -136,14 +153,31 @@ export async function PATCH(
           ]
             .filter(Boolean)
             .join("｜");
-    await recordAuditLog(supabase, {
-      ref_type: "po",
-      ref_id: id,
-      action_label: poActionLabel,
-      detail_text: poDetail,
-      operator_name: session.display_name,
-    });
-    return NextResponse.json({ ok: true, item: data });
+
+    if (applyIds.length > 1) {
+      await recordAuditLogsBatch(
+        supabase,
+        applyIds.map((poId) => ({
+          ref_type: "po" as const,
+          ref_id: poId,
+          action_label: poActionLabel,
+          detail_text: poDetail,
+          operator_name: session.display_name,
+        }))
+      );
+    } else {
+      await recordAuditLog(supabase, {
+        ref_type: "po",
+        ref_id: id,
+        action_label: poActionLabel,
+        detail_text: poDetail,
+        operator_name: session.display_name,
+      });
+    }
+
+    const updatedRows = data ?? [];
+    const primary = updatedRows.find((r) => r.id === id) ?? updatedRows[0] ?? null;
+    return NextResponse.json({ ok: true, item: primary, items: updatedRows });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "更新協力廠訂單失敗" },

@@ -2,6 +2,7 @@ import {
   normalizeDeliveryMethod,
   type DeliveryMethod,
   type ProductionScheduleItem,
+  type PurchaseOrderItem,
   type ReservationItem,
 } from "@/types/erp";
 
@@ -173,4 +174,117 @@ export function groupReservationOrders(list: ReservationItem[]): GroupedReservat
     }
   }
   return Array.from(map.values());
+}
+
+export function extractBasePoNo(poNo?: string | null): string {
+  const raw = (poNo || "").trim();
+  const m = /^(PO-?\d{8}-\d{3,})-\d+$/i.exec(raw);
+  return m ? m[1] : raw;
+}
+
+export interface GroupedPurchaseOrder {
+  groupKey: string;
+  display_po_no: string;
+  supplier_name: string;
+  order_type: "一般庫存下訂" | "急件下訂";
+  order_date: string;
+  due_date: string;
+  supplier_note: string;
+  internal_note: string;
+  created_by: string;
+  created_at: string;
+  is_all_confirmed: boolean;
+  is_all_closed: boolean;
+  is_all_voided: boolean;
+  is_partially_received: boolean;
+  delivered_at: string | null;
+  items: PurchaseOrderItem[];
+}
+
+export function getPurchaseOrderGroupKey(po: PurchaseOrderItem): string {
+  const rawNo = (po.po_no || "").trim();
+  const batchMatch = /^(PO-?\d{8}-\d{3,})-\d+$/i.exec(rawNo);
+  if (batchMatch) {
+    return `po:${batchMatch[1].toUpperCase()}__${po.supplier_name}`;
+  }
+  const idem = (po.idempotency_key || "").trim();
+  const autoMatch = /^auto_po_(\d{4}-\d{2})_/.exec(idem);
+  if (autoMatch) {
+    return `autopo:${autoMatch[1]}__${po.supplier_name}__${po.due_date}`;
+  }
+  const grpMatch = /^(.+)_\d+$/.exec(idem);
+  if (grpMatch) {
+    return `grp:${grpMatch[1]}`;
+  }
+  return `id:${po.id}`;
+}
+
+export function groupPurchaseOrders(list: PurchaseOrderItem[]): GroupedPurchaseOrder[] {
+  const map = new Map<string, PurchaseOrderItem[]>();
+  for (const po of list) {
+    const gk = getPurchaseOrderGroupKey(po);
+    const arr = map.get(gk);
+    if (arr) {
+      arr.push(po);
+    } else {
+      map.set(gk, [po]);
+    }
+  }
+
+  const groups: GroupedPurchaseOrder[] = [];
+  for (const [groupKey, items] of map.entries()) {
+    const first = items[0];
+    const activeItems = items.filter((x) => !x.is_voided);
+    const isAllVoided = items.every((x) => x.is_voided);
+    const isAllClosed =
+      activeItems.length > 0 &&
+      activeItems.every((x) => x.is_closed || x.received_qty >= x.ordered_qty);
+    const isAllConfirmed =
+      activeItems.length > 0 && activeItems.every((x) => x.is_confirmed || x.is_closed);
+    const isPartiallyReceived =
+      !isAllVoided &&
+      !isAllClosed &&
+      activeItems.some((x) => (x.received_qty ?? 0) > 0 || x.is_closed);
+
+    let latestDelivered: string | null = null;
+    for (const it of activeItems) {
+      const recAt = it.last_received_info?.received_at || null;
+      if (recAt && (!latestDelivered || recAt > latestDelivered)) {
+        latestDelivered = recAt;
+      }
+    }
+
+    const baseNos = Array.from(new Set(items.map((x) => extractBasePoNo(x.po_no)).filter(Boolean)));
+    const displayPoNo =
+      baseNos.length <= 1
+        ? baseNos[0] || first.po_no
+        : `${baseNos[0]} 等 ${items.length} 項`;
+
+    const hasUrgent = activeItems.some((x) => x.order_type === "急件下訂");
+
+    groups.push({
+      groupKey,
+      display_po_no: displayPoNo,
+      supplier_name: first.supplier_name,
+      order_type: hasUrgent ? "急件下訂" : first.order_type,
+      order_date: first.order_date || first.created_at,
+      due_date:
+        activeItems.reduce(
+          (minDate, x) => (x.due_date && x.due_date < minDate ? x.due_date : minDate),
+          first.due_date
+        ) || first.due_date,
+      supplier_note: items.map((x) => x.supplier_note).find(Boolean) || "",
+      internal_note: items.map((x) => x.internal_note).find(Boolean) || "",
+      created_by: items.map((x) => x.created_by).find(Boolean) || "",
+      created_at: first.created_at,
+      is_all_confirmed: isAllConfirmed,
+      is_all_closed: isAllClosed,
+      is_all_voided: isAllVoided,
+      is_partially_received: isPartiallyReceived,
+      delivered_at: latestDelivered || (isAllClosed ? first.due_date : null),
+      items,
+    });
+  }
+
+  return groups;
 }

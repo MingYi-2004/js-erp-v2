@@ -53,6 +53,7 @@ import {
   getScheduleStatusTextClass,
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
+import { extractBasePoNo } from "@/lib/orderGrouping";
 import {
   ACTIVE_DELIVERY_METHODS,
   DEFAULT_SITES,
@@ -346,6 +347,7 @@ export function ErpAppShell() {
   const [selectedScheduleGroup, setSelectedScheduleGroup] = useState<ProductionScheduleItem[]>([]);
   const [scheduleSubTab, setScheduleSubTab] = useState<"weekly" | "pending_mo" | "leader">("weekly");
   const [selectedPo, setSelectedPo] = useState<PurchaseOrderItem | null>(null);
+  const [selectedPoGroup, setSelectedPoGroup] = useState<PurchaseOrderItem[]>([]);
   const [poPrefillItem, setPoPrefillItem] = useState<{
     sku: string;
     spec_summary: string;
@@ -1504,14 +1506,22 @@ export function ErpAppShell() {
     if (sku && sku === focusedSku) {
       void loadSkuLiveDetails(sku);
     }
-    // 若正開啟協力廠訂單詳情，入庫後立即同步更新該筆狀態（例如轉為「交貨完成」與實際交貨日）
+    // 若正開啟協力廠訂單詳情，入庫後立即同步更新該筆與同批次所有品項狀態
     if (selectedPo) {
       const targetId = selectedPo.id;
+      const groupIds = new Set(
+        selectedPoGroup.length > 0 ? selectedPoGroup.map((x) => x.id) : [targetId]
+      );
       fetch("/api/purchase-orders?pendingOnly=false&includeVoided=true", { cache: "no-store" })
         .then((r) => r.json())
         .then((j: { items?: PurchaseOrderItem[] }) => {
-          const fresh = (j.items ?? []).find((x) => x.id === targetId);
+          const all = j.items ?? [];
+          const fresh = all.find((x) => x.id === targetId);
           if (fresh) setSelectedPo(fresh);
+          if (groupIds.size > 0) {
+            const freshGroup = all.filter((x) => groupIds.has(x.id));
+            if (freshGroup.length > 0) setSelectedPoGroup(freshGroup);
+          }
         })
         .catch(() => {});
     }
@@ -1870,19 +1880,31 @@ export function ErpAppShell() {
   const handlePoAction = async (
     po: PurchaseOrderItem,
     action: "confirm" | "close" | "void",
-    reason?: string
+    reason?: string,
+    batchItems?: PurchaseOrderItem[]
   ) => {
     try {
+      const targets =
+        batchItems && batchItems.length > 0
+          ? batchItems.filter((x) => (action === "void" ? !x.is_voided : !x.is_voided && !x.is_closed))
+          : [po];
+      const targetIds = Array.from(new Set([po.id, ...targets.map((x) => x.id)]));
       const res = await fetch(`/api/purchase-orders/${encodeURIComponent(po.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
+          batch_ids: targetIds,
           voided_by: currentUserName,
           void_reason: reason,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; item?: PurchaseOrderItem; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: PurchaseOrderItem;
+        items?: PurchaseOrderItem[];
+        error?: string;
+      };
       if (!res.ok || !json.ok || !json.item) {
         setNoticeState({
           open: true,
@@ -1893,7 +1915,16 @@ export function ErpAppShell() {
         });
         return;
       }
-      setSelectedPo({ ...po, ...json.item });
+      const updatedMap = new Map<string, PurchaseOrderItem>();
+      for (const u of json.items ?? [json.item]) {
+        updatedMap.set(u.id, u);
+      }
+      setSelectedPo((prev) =>
+        prev && updatedMap.has(prev.id) ? { ...prev, ...updatedMap.get(prev.id)! } : { ...po, ...json.item! }
+      );
+      setSelectedPoGroup((prev) =>
+        prev.map((x) => (updatedMap.has(x.id) ? { ...x, ...updatedMap.get(x.id)! } : x))
+      );
       setSupplierRefreshSignal((n) => n + 1);
       setInventoryRefreshSignal((n) => n + 1);
       setCalendarRefreshSignal((n) => n + 1);
@@ -1908,11 +1939,17 @@ export function ErpAppShell() {
     }
   };
 
-  const handleVoidPo = (po: PurchaseOrderItem) => {
+  const handleVoidPo = (po: PurchaseOrderItem, batchItems?: PurchaseOrderItem[]) => {
+    const activeBatch = (batchItems && batchItems.length > 0 ? batchItems : [po]).filter(
+      (x) => !x.is_voided
+    );
+    const displayNo = extractBasePoNo(po.po_no);
     setNoticeState({
       open: true,
       mode: "prompt",
-      message: `確定要作廢協力廠訂單「${po.po_no} · ${po.supplier_name}」嗎？紀錄將保留並加上刪除線。`,
+      message: `確定要作廢協力廠訂單「${displayNo} · ${po.supplier_name}」${
+        activeBatch.length > 1 ? `（共 ${activeBatch.length} 項品項一併作廢）` : ""
+      }嗎？紀錄將保留並加上刪除線。`,
       placeholder: "輸入作廢原因（必填）",
       confirmText: "確定作廢",
       cancelText: "取消",
@@ -1920,7 +1957,7 @@ export function ErpAppShell() {
       requiredInput: true,
       onConfirm: async (reason) => {
         closeNotice();
-        await handlePoAction(po, "void", (reason || "").trim());
+        await handlePoAction(po, "void", (reason || "").trim(), activeBatch);
       },
     });
   };
@@ -3234,33 +3271,67 @@ export function ErpAppShell() {
   };
 
   const renderPoInfoPanel = (po: PurchaseOrderItem) => {
-    const isDelivered = po.is_closed && !po.is_voided;
-    const deliveredDateText = isDelivered
-      ? formatDateYmd(po.last_received_info?.received_at || po.due_date)
+    const groupItems =
+      selectedPoGroup.length > 0 && selectedPoGroup.some((x) => x.id === po.id)
+        ? selectedPoGroup
+        : [po];
+    const isMulti = groupItems.length > 1;
+    const activeItems = groupItems.filter((x) => !x.is_voided);
+    const allVoided = groupItems.every((x) => x.is_voided);
+    const allClosed =
+      activeItems.length > 0 &&
+      activeItems.every((x) => x.is_closed || x.received_qty >= x.ordered_qty);
+    const allConfirmed =
+      activeItems.length > 0 && activeItems.every((x) => x.is_confirmed || x.is_closed);
+    const anyVoidedItem = groupItems.find((x) => x.is_voided) ?? null;
+
+    let latestDeliveredIso: string | null = null;
+    for (const it of activeItems) {
+      const recAt = it.last_received_info?.received_at || null;
+      if (recAt && (!latestDeliveredIso || recAt > latestDeliveredIso)) {
+        latestDeliveredIso = recAt;
+      }
+    }
+    const deliveredDateText = allClosed
+      ? formatDateYmd(latestDeliveredIso || po.due_date)
       : "-";
-    const orderTypeLabel = po.order_type === "急件下訂" ? "急件下訂" : "一般庫存";
+    const hasUrgent = activeItems.some((x) => x.order_type === "急件下訂");
+    const orderTypeLabel = hasUrgent || po.order_type === "急件下訂" ? "急件下訂" : "一般庫存";
+    const displayPoNo = extractBasePoNo(po.po_no);
+    const canReceivePo = canStockTx || canOrderSupplier;
+
     return (
       <div className="space-y-3.5 text-xs">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className={`flex items-center gap-1.5 ${po.is_voided ? "doc-voided" : ""}`}>
+              <div className={`flex items-center gap-1.5 flex-wrap ${allVoided ? "doc-voided" : ""}`}>
                 <span className="text-[11px] text-[var(--muted-foreground)]">訂單編號</span>
                 <span className="font-mono text-sm font-bold text-[var(--foreground)]">
-                  {po.po_no}
+                  {displayPoNo}
                 </span>
+                {isMulti && (
+                  <span className="rounded border border-[var(--primary)]/30 bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                    共 {groupItems.length} 項
+                  </span>
+                )}
               </div>
-              <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] break-words ${po.is_voided ? "doc-voided" : ""}`}>
-                {po.spec_summary || po.sku}
-              </p>
-              <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
-                {po.sku}
-              </p>
+              {!isMulti && (
+                <>
+                  <p className={`mt-1 text-xs font-semibold text-[var(--foreground)] break-words ${po.is_voided ? "doc-voided" : ""}`}>
+                    {po.spec_summary || po.sku}
+                  </p>
+                  <p className={`mt-0.5 font-mono text-[11px] text-[var(--muted-foreground)] ${po.is_voided ? "doc-voided" : ""}`}>
+                    {po.sku}
+                  </p>
+                </>
+              )}
             </div>
             <button
               type="button"
               onClick={() => {
                 setSelectedPo(null);
+                setSelectedPoGroup([]);
                 setMobileSheetOpen(false);
               }}
               aria-label="取消選取"
@@ -3288,7 +3359,7 @@ export function ErpAppShell() {
               <div className="text-[10px] text-[var(--muted-foreground)]">交貨完成日</div>
               <div
                 className={`mt-0.5 font-mono text-[11px] font-bold ${
-                  isDelivered ? "text-[var(--success)]" : "text-[var(--muted-foreground)]"
+                  allClosed ? "text-[var(--success)]" : "text-[var(--muted-foreground)]"
                 }`}
               >
                 {deliveredDateText}
@@ -3306,44 +3377,51 @@ export function ErpAppShell() {
               <dd className="flex items-center gap-1.5">
                 <span
                   className={`font-bold ${
-                    po.order_type === "急件下訂" ? "text-[var(--error)]" : "text-[var(--muted-foreground)]"
+                    orderTypeLabel === "急件下訂"
+                      ? "text-[var(--error)]"
+                      : "text-[var(--muted-foreground)]"
                   }`}
                 >
                   {orderTypeLabel}
                 </span>
                 <span
                   className={`font-bold ${
-                    po.is_voided
+                    allVoided
                       ? "text-[var(--muted-foreground)]"
-                      : po.is_closed
+                      : allClosed
                       ? "text-[var(--success)]"
-                      : po.is_confirmed
+                      : allConfirmed
                       ? "text-[var(--primary)]"
                       : "text-[var(--muted-foreground)]"
                   }`}
                 >
-                  {po.is_voided
+                  {allVoided
                     ? "已作廢"
-                    : po.is_closed
+                    : allClosed
                     ? "交貨完成"
-                    : po.is_confirmed
+                    : allConfirmed
                     ? "已接單"
                     : "待確認"}
                 </span>
               </dd>
             </div>
-            <div className="col-span-2 flex items-center justify-between border-t border-[var(--border)]/60 pt-2">
-              <dt className="text-[var(--muted-foreground)]">已交 / 總訂購</dt>
-              <dd className="font-mono font-bold text-[var(--foreground)]">
-                <span className={po.received_qty >= po.ordered_qty ? "text-[var(--success)]" : ""}>
-                  {po.received_qty}
-                </span>{" "}
-                / {po.ordered_qty} {po.unit || "支"}
-              </dd>
-            </div>
+            {!isMulti && (
+              <div className="col-span-2 flex items-center justify-between border-t border-[var(--border)]/60 pt-2">
+                <dt className="text-[var(--muted-foreground)]">已交 / 總訂購</dt>
+                <dd className="font-mono font-bold text-[var(--foreground)]">
+                  <span className={po.received_qty >= po.ordered_qty ? "text-[var(--success)]" : ""}>
+                    {po.received_qty}
+                  </span>{" "}
+                  / {po.ordered_qty} {po.unit || "支"}
+                </dd>
+              </div>
+            )}
             <div className="col-span-2">
-              <dt className="text-[var(--muted-foreground)]">給協力廠備註</dt>
-              <dd className="text-[var(--foreground)] break-words">{po.supplier_note || "-"}</dd>
+              <dt className="text-[var(--muted-foreground)]">建單人 / 給協力廠備註</dt>
+              <dd className="text-[var(--foreground)] break-words">
+                {po.created_by ? `${po.created_by} · ` : ""}
+                {po.supplier_note || "-"}
+              </dd>
             </div>
             <div className="col-span-2">
               <dt className="text-[var(--muted-foreground)]">內部備註</dt>
@@ -3352,28 +3430,115 @@ export function ErpAppShell() {
           </dl>
         </div>
 
+        {/* 同單多品項分項點收明細 */}
+        {isMulti && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-[var(--foreground)]">
+                本單品項明細（可分項進貨點收）
+              </span>
+              <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                共 {groupItems.length} 項
+              </span>
+            </div>
+            <div className="space-y-1.5">
+              {groupItems.map((it) => {
+                const remain = Math.max(0, it.ordered_qty - it.received_qty);
+                const itemDone = !it.is_voided && (it.is_closed || remain === 0);
+                const isFocused = it.id === po.id;
+                return (
+                  <div
+                    key={it.id}
+                    onClick={() => setSelectedPo(it)}
+                    className={`cursor-pointer rounded-lg border p-2.5 space-y-1.5 transition-colors ${
+                      isFocused
+                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45"
+                        : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]/45"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`font-semibold text-[var(--foreground)] leading-snug break-words ${
+                            it.is_voided ? "doc-voided" : ""
+                          }`}
+                        >
+                          {it.spec_summary || it.sku}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {it.sku}
+                        </div>
+                      </div>
+                      <div className="shrink-0 font-mono text-right whitespace-nowrap">
+                        <span className={itemDone ? "font-bold text-[var(--success)]" : "font-bold text-[var(--foreground)]"}>
+                          交 {it.received_qty}
+                        </span>
+                        <span className="text-[var(--muted-foreground)]">
+                          {" "}
+                          / 總 {it.ordered_qty} {it.unit || "支"}
+                        </span>
+                      </div>
+                    </div>
+
+                    {!it.is_voided && (
+                      <div
+                        className="flex items-center justify-end gap-1.5 pt-0.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {itemDone ? (
+                          <span className="text-[11px] font-bold text-[var(--success)]">
+                            已交貨完成
+                          </span>
+                        ) : canReceivePo ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileSheetOpen(false);
+                              openStockActionModal(
+                                it.sku,
+                                it.spec_summary || it.sku,
+                                "入庫",
+                                it.id,
+                                Math.max(1, remain)
+                              );
+                            }}
+                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 py-1 text-[11px] font-bold text-[var(--primary-foreground)]"
+                          >
+                            <ArrowRightLeft className="h-3 w-3" />
+                            進貨入庫（剩 {remain}）
+                          </button>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* 操作異動歷史 */}
         <DocumentAuditHistoryCard
           refType="po"
-          refIds={[po.id]}
+          refIds={groupItems.map((x) => x.id)}
           refreshKey={supplierRefreshSignal}
         />
 
-        {po.is_voided ? (
+        {allVoided && anyVoidedItem ? (
           <div className="rounded-xl border border-[var(--error)] bg-red-50/70 p-3.5 space-y-1.5">
             <div className="flex items-center gap-1.5 font-bold text-[var(--error)]">
               <Ban className="h-3.5 w-3.5" />
               此單已作廢
             </div>
-            <div className="text-[var(--foreground)]">作廢人：{po.voided_by || "-"}</div>
+            <div className="text-[var(--foreground)]">作廢人：{anyVoidedItem.voided_by || "-"}</div>
             <div className="font-mono text-[11px] text-[var(--muted-foreground)]">
-              作廢時間：{formatDateTimeShort(po.voided_at)}
+              作廢時間：{formatDateTimeShort(anyVoidedItem.voided_at)}
             </div>
-            <div className="text-[var(--foreground)]">原因：{po.void_reason || "-"}</div>
+            <div className="text-[var(--foreground)]">原因：{anyVoidedItem.void_reason || "-"}</div>
           </div>
         ) : (
           <div className="space-y-2">
-            {!po.is_closed && canStockTx && (
+            {!isMulti && !po.is_closed && canReceivePo && (
               <button
                 type="button"
                 onClick={() => {
@@ -3387,32 +3552,32 @@ export function ErpAppShell() {
                 進貨入庫（剩 {Math.max(0, po.ordered_qty - po.received_qty)}）
               </button>
             )}
-            {!po.is_confirmed && !po.is_closed && (
+            {!allConfirmed && !allClosed && canOrderSupplier && (
               <button
                 type="button"
-                onClick={() => void handlePoAction(po, "confirm")}
+                onClick={() => void handlePoAction(po, "confirm", undefined, groupItems)}
                 className="w-full rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-js1-text)]"
               >
-                標記協力廠已接單
+                {isMulti ? `標記協力廠整單已接單` : "標記協力廠已接單"}
               </button>
             )}
-            {!po.is_closed && (
+            {!allClosed && canOrderSupplier && (
               <button
                 type="button"
-                onClick={() => void handlePoAction(po, "close")}
+                onClick={() => void handlePoAction(po, "close", undefined, groupItems)}
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold hover:bg-[var(--secondary)]"
               >
-                手動結案
+                {isMulti ? "整單手動結案" : "手動結案"}
               </button>
             )}
             {canVoidDocs && (
               <button
                 type="button"
-                onClick={() => handleVoidPo(po)}
+                onClick={() => handleVoidPo(po, groupItems)}
                 className="w-full rounded-lg border border-[var(--error)] bg-[var(--card)] px-3.5 py-2 text-xs font-semibold text-[var(--error)] hover:bg-red-50 flex items-center justify-center gap-1.5"
               >
                 <Ban className="h-3.5 w-3.5" />
-                作廢此單
+                {isMulti ? `作廢此單（共 ${activeItems.length} 項）` : "作廢此單"}
               </button>
             )}
           </div>
@@ -4085,9 +4250,10 @@ export function ErpAppShell() {
                     setActiveTab("kiosk");
                   }
                 }}
-                onJumpToPo={(po) => {
+                onJumpToPo={(po, group) => {
                   if (!canViewSuppliers) return;
                   setSelectedPo(po);
+                  setSelectedPoGroup(group && group.length > 0 ? group : [po]);
                   setActiveTab("suppliers");
                   setMobileSheetOpen(true);
                 }}
@@ -4095,8 +4261,9 @@ export function ErpAppShell() {
             ) : activeTab === "suppliers" ? (
               <SuppliersPanel
                 selectedPoId={selectedPo?.id ?? null}
-                onSelectPo={(po) => {
+                onSelectPo={(po, groupItems) => {
                   setSelectedPo(po);
+                  setSelectedPoGroup(groupItems && groupItems.length > 0 ? groupItems : po ? [po] : []);
                   if (po) setMobileSheetOpen(true);
                 }}
                 isOnline={isOnline}

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import { getScheduleStatusLabel, getScheduleStatusTextClass } from "@/lib/scheduleStatus";
+import { groupPurchaseOrders } from "@/lib/orderGrouping";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
 import {
   SITE_LABELS,
@@ -42,7 +43,7 @@ interface CalendarPanelProps {
   canViewSuppliers?: boolean;
   onJumpToSchedule: (s: ProductionScheduleItem, group?: ProductionScheduleItem[]) => void;
   onJumpToReservation: (r: ReservationItem) => void;
-  onJumpToPo: (po: PurchaseOrderItem) => void;
+  onJumpToPo: (po: PurchaseOrderItem, group?: PurchaseOrderItem[]) => void;
 }
 
 export function CalendarPanel({
@@ -173,8 +174,9 @@ export function CalendarPanel({
   const visibleReservations =
     filter === "all" || filter === "reservations" ? selectedDayData.reservations : [];
   const visiblePos = filter === "all" || filter === "pos" ? selectedDayData.pos : [];
+  const visiblePoGroups = useMemo(() => groupPurchaseOrders(visiblePos), [visiblePos]);
   const totalSelectedCount =
-    visibleSchedules.length + visibleReservations.length + visiblePos.length;
+    visibleSchedules.length + visibleReservations.length + visiblePoGroups.length;
 
   const mobileSelectedWeekRowIndex = useMemo(() => {
     const idx = calendarCells.findIndex((c) => c.iso === selectedDate);
@@ -513,48 +515,62 @@ export function CalendarPanel({
               </button>
             ))}
 
-            {visiblePos.map((po) => (
-              <button
-                key={`po-${po.id}`}
-                type="button"
-                onClick={() => onJumpToPo(po)}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-w3-text)]">
-                      協力 · {po.supplier_name}
-                    </span>
-                    <span className="font-mono font-bold text-[var(--foreground)]">
-                      {po.po_no}
-                    </span>
-                    {po.order_type === "急件下訂" && (
-                      <span className="text-[10px] font-bold text-[var(--error)]">急件</span>
+            {visiblePoGroups.map((grp) => {
+              const firstPo = grp.items[0];
+              return (
+                <button
+                  key={`po-${grp.groupKey}`}
+                  type="button"
+                  onClick={() => onJumpToPo(firstPo, grp.items)}
+                  className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="rounded border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-w3-text)]">
+                        協力 · {grp.supplier_name}
+                      </span>
+                      <span className="font-mono font-bold text-[var(--foreground)]">
+                        {grp.display_po_no}
+                      </span>
+                      {grp.items.length > 1 && (
+                        <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                          共 {grp.items.length} 項
+                        </span>
+                      )}
+                      {grp.order_type === "急件下訂" && (
+                        <span className="text-[10px] font-bold text-[var(--error)]">急件</span>
+                      )}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
+                      {grp.items
+                        .slice(0, 2)
+                        .map((it) => it.spec_summary || it.sku)
+                        .join("、")}
+                      {grp.items.length > 2 ? ` 等 ${grp.items.length} 項` : ""}
+                    </div>
+                  </div>
+                  <div className="shrink-0 flex items-center gap-3">
+                    {grp.items.length === 1 && (
+                      <span className="font-mono font-bold">
+                        收 {firstPo.received_qty} / {firstPo.ordered_qty} {firstPo.unit || "支"}
+                      </span>
                     )}
+                    <span
+                      className={`text-[11px] font-bold ${
+                        grp.is_all_closed
+                          ? "text-[var(--success)]"
+                          : grp.is_all_confirmed
+                          ? "text-[var(--primary)]"
+                          : "text-[var(--muted-foreground)]"
+                      }`}
+                    >
+                      {grp.is_all_closed ? "已結案" : grp.is_all_confirmed ? "已接單" : "待確認"}
+                    </span>
+                    <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                   </div>
-                  <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
-                    {po.spec_summary || po.sku}
-                  </div>
-                </div>
-                <div className="shrink-0 flex items-center gap-3">
-                  <span className="font-mono font-bold">
-                    收 {po.received_qty} / {po.ordered_qty} {po.unit || "支"}
-                  </span>
-                  <span
-                    className={`text-[11px] font-bold ${
-                      po.is_closed
-                        ? "text-[var(--success)]"
-                        : po.is_confirmed
-                        ? "text-[var(--primary)]"
-                        : "text-[var(--muted-foreground)]"
-                    }`}
-                  >
-                    {po.is_closed ? "已結案" : po.is_confirmed ? "已接單" : "待確認"}
-                  </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         )}
         </div>

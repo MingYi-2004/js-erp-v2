@@ -332,23 +332,45 @@ export async function PATCH(req: NextRequest) {
         supIdByName.set(String(s.name), String(s.id));
       }
 
-      const prefix = `PO-${getTaiwanCompactDate()}-`;
-      const { data: lastRows } = await supabase
-        .from("purchase_orders")
-        .select("po_no")
-        .like("po_no", `${prefix}%`)
-        .order("po_no", { ascending: false })
-        .limit(1);
+      const compactDate = getTaiwanCompactDate();
+      const prefix = `PO${compactDate}-`;
+      const [{ data: lastRowsA }, { data: lastRowsB }] = await Promise.all([
+        supabase
+          .from("purchase_orders")
+          .select("po_no")
+          .like("po_no", `PO${compactDate}%`)
+          .order("po_no", { ascending: false })
+          .limit(30),
+        supabase
+          .from("purchase_orders")
+          .select("po_no")
+          .like("po_no", `PO-${compactDate}%`)
+          .order("po_no", { ascending: false })
+          .limit(30),
+      ]);
 
       let seq = 0;
-      if (lastRows && lastRows.length > 0) {
-        const tail = String(lastRows[0].po_no || "").slice(prefix.length);
-        const parsed = parseInt(tail, 10);
-        if (Number.isFinite(parsed)) seq = parsed;
+      const seqRe = new RegExp(`^PO-?${compactDate}-(\\d+)`, "i");
+      for (const r of [...(lastRowsA ?? []), ...(lastRowsB ?? [])]) {
+        const m = seqRe.exec(String(r.po_no || "").trim());
+        if (m) {
+          const parsed = Number.parseInt(m[1], 10);
+          if (Number.isFinite(parsed) && parsed > seq) seq = parsed;
+        }
       }
 
       const createdPos: Array<Record<string, unknown>> = [];
       const skippedSkus: string[] = [];
+
+      // 先依「同一協力廠 ＋ 同一預計交期」分批，使同批次多品項共用同一主單號（POYYYYMMDD-001-1, -2...）
+      interface PendingRuleEntry {
+        rule: Record<string, unknown>;
+        finalQty: number;
+        idemKey: string;
+        dueDate: string;
+        supName: string;
+      }
+      const batchBuckets = new Map<string, PendingRuleEntry[]>();
 
       for (const rule of rules ?? []) {
         if (rule.last_submitted_ym === currentYm) {
@@ -375,51 +397,68 @@ export async function PATCH(req: NextRequest) {
 
         const dueDate = addDaysToIso(todayIso, Number(rule.lead_days) || 7);
         const supName = String(rule.supplier_name || "").trim();
-        let inserted: Record<string, unknown> | null = null;
+        const bucketKey = `${supName}__${dueDate}`;
+        const list = batchBuckets.get(bucketKey) ?? [];
+        list.push({
+          rule: rule as Record<string, unknown>,
+          finalQty,
+          idemKey,
+          dueDate,
+          supName,
+        });
+        batchBuckets.set(bucketKey, list);
+      }
 
+      for (const entries of batchBuckets.values()) {
+        let batchInserted = false;
         for (let attempt = 0; attempt < 5; attempt++) {
           seq += 1;
-          const poNo = `${prefix}${String(seq).padStart(3, "0")}`;
+          const batchBaseNo = `${prefix}${String(seq).padStart(3, "0")}`;
+          const rows = entries.map((e, idx) => ({
+            po_no: entries.length > 1 ? `${batchBaseNo}-${idx + 1}` : batchBaseNo,
+            supplier_id: supIdByName.get(e.supName) || null,
+            supplier_name: e.supName,
+            sku: e.rule.sku,
+            ordered_qty: e.finalQty,
+            received_qty: 0,
+            order_type: "一般庫存下訂",
+            due_date: e.dueDate,
+            supplier_note: String(e.rule.supplier_note || "").trim() || `${currentYm} 每月例行備料`,
+            internal_note: String(e.rule.internal_note || "").trim() || "由每月定期下訂確認送出",
+            created_by: auth.session.display_name,
+            idempotency_key: e.idemKey,
+          }));
+
           const { data: poData, error: insErr } = await supabase
             .from("purchase_orders")
-            .insert({
-              po_no: poNo,
-              supplier_id: supIdByName.get(supName) || null,
-              supplier_name: supName,
-              sku: rule.sku,
-              ordered_qty: finalQty,
-              received_qty: 0,
-              order_type: "一般庫存下訂",
-              due_date: dueDate,
-              supplier_note: rule.supplier_note || `${currentYm} 每月例行備料`,
-              internal_note: rule.internal_note || "由每月定期下訂確認送出",
-              created_by: auth.session.display_name,
-              idempotency_key: idemKey,
-            })
-            .select()
-            .single();
+            .insert(rows)
+            .select();
 
           if (!insErr && poData) {
-            inserted = poData as Record<string, unknown>;
+            for (const row of poData) {
+              createdPos.push(row as Record<string, unknown>);
+            }
+            for (const e of entries) {
+              await supabase
+                .from("recurring_po_rules")
+                .update({
+                  last_submitted_ym: currentYm,
+                  month_override_qty: null,
+                  override_ym: "",
+                  skip_ym: "",
+                  updated_at: new Date().toISOString(),
+                })
+                .eq("id", e.rule.id);
+            }
+            batchInserted = true;
             break;
           }
           if (insErr && insErr.code !== "23505") {
             return NextResponse.json({ error: insErr.message }, { status: 500 });
           }
         }
-
-        if (inserted) {
-          createdPos.push(inserted);
-          await supabase
-            .from("recurring_po_rules")
-            .update({
-              last_submitted_ym: currentYm,
-              month_override_qty: null,
-              override_ym: "",
-              skip_ym: "",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", rule.id);
+        if (!batchInserted) {
+          return NextResponse.json({ error: "單號產生衝突，請重試" }, { status: 500 });
         }
       }
 

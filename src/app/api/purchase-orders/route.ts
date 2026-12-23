@@ -2,9 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { canSessionViewTab, requireAnySession, requireStaffPerm } from "@/lib/serverAuth";
 import { getTaiwanCompactDate, getTaiwanDateIso } from "@/lib/taiwanTime";
+import { recordAuditLogsBatch } from "@/lib/auditLog";
 
 function formatPoPrefix(): string {
   return `PO${getTaiwanCompactDate()}`;
+}
+
+function extractTodayPoSeq(poNo: string, compactDate: string): number {
+  const m = new RegExp(`^PO-?${compactDate}-(\\d+)`, "i").exec((poNo || "").trim());
+  if (!m) return 0;
+  const n = Number.parseInt(m[1], 10);
+  return Number.isFinite(n) ? n : 0;
 }
 
 export async function GET(req: NextRequest) {
@@ -159,29 +167,42 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const compactDate = getTaiwanCompactDate();
     const prefix = formatPoPrefix();
     const taiwanToday = getTaiwanDateIso();
+    const effectiveBatchKey =
+      baseKey || `pobatch_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    // 併發下單單號衝突時自動重試（最多 4 次）
-    let insertedRows = null;
+    // 併發下單單號衝突時自動重試（最多 4 次）；同批次多品項共用同一主單號（POYYYYMMDD-001-1, -2...）
+    let insertedRows: Array<Record<string, unknown>> | null = null;
     let lastInsertErr: { message: string; code?: string } | null = null;
     for (let attempt = 0; attempt < 4; attempt++) {
-      const { data: todayPos } = await supabase
-        .from("purchase_orders")
-        .select("po_no")
-        .like("po_no", `${prefix}%`)
-        .order("po_no", { ascending: false })
-        .limit(1);
+      const [{ data: todayPosA }, { data: todayPosB }] = await Promise.all([
+        supabase
+          .from("purchase_orders")
+          .select("po_no")
+          .like("po_no", `PO${compactDate}%`)
+          .order("po_no", { ascending: false })
+          .limit(30),
+        supabase
+          .from("purchase_orders")
+          .select("po_no")
+          .like("po_no", `PO-${compactDate}%`)
+          .order("po_no", { ascending: false })
+          .limit(30),
+      ]);
 
-      let seq = 1;
-      if (todayPos && todayPos.length > 0) {
-        const lastSuffix = todayPos[0].po_no.replace(prefix, "").replace(/^[-_]/, "");
-        const parsed = Number.parseInt(lastSuffix, 10);
-        if (Number.isFinite(parsed)) seq = parsed + 1;
+      let maxSeq = 0;
+      for (const r of [...(todayPosA ?? []), ...(todayPosB ?? [])]) {
+        const s = extractTodayPoSeq(String(r.po_no || ""), compactDate);
+        if (s > maxSeq) maxSeq = s;
       }
+      const seq = maxSeq + 1 + attempt;
+      const batchBaseNo = `${prefix}-${String(seq).padStart(3, "0")}`;
 
       const rows = validItems.map((line, idx) => {
-        const poNo = `${prefix}-${String(seq + idx).padStart(3, "0")}`;
+        const poNo =
+          validItems.length > 1 ? `${batchBaseNo}-${idx + 1}` : batchBaseNo;
         return {
           po_no: poNo,
           supplier_id: supplierId,
@@ -195,13 +216,13 @@ export async function POST(req: NextRequest) {
           supplier_note: supplierNote,
           internal_note: internalNote,
           created_by: createdBy,
-          idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
+          idempotency_key: `${effectiveBatchKey}_${idx}`,
         };
       });
 
       const { data, error } = await supabase.from("purchase_orders").insert(rows).select();
       if (!error) {
-        insertedRows = data ?? [];
+        insertedRows = (data as Array<Record<string, unknown>>) ?? [];
         lastInsertErr = null;
         break;
       }
@@ -213,6 +234,19 @@ export async function POST(req: NextRequest) {
 
     if (lastInsertErr) {
       return NextResponse.json({ error: lastInsertErr.message }, { status: 500 });
+    }
+
+    if (insertedRows && insertedRows.length > 0) {
+      await recordAuditLogsBatch(
+        supabase,
+        insertedRows.map((row) => ({
+          ref_type: "po" as const,
+          ref_id: String(row.id),
+          action_label: "建立協力廠訂單",
+          detail_text: `${supplierName} · ${row.sku} × ${row.ordered_qty} · 預交 ${dueDate}`,
+          operator_name: createdBy,
+        }))
+      );
     }
 
     return NextResponse.json({ ok: true, items: insertedRows ?? [] });

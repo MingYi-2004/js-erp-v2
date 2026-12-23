@@ -404,6 +404,7 @@ export interface PurchaseOrderItem {
   created_by: string;
   created_at: string;
   updated_at?: string;
+  idempotency_key?: string | null;
   last_received_info?: {
     qty?: number;
     site_code?: string;
