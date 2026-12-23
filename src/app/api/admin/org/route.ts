@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { DEFAULT_STAFF_VISIBLE_TABS, requireAdmin, requireStaff } from "@/lib/serverAuth";
+import {
+  DEFAULT_STAFF_VISIBLE_TABS,
+  invalidateLiveSessionCache,
+  requireAdmin,
+  requireStaff,
+} from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
 
 const FALLBACK_DEPARTMENTS = [
@@ -550,6 +555,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    invalidateLiveSessionCache(body.id);
     if (!(Object.keys(patch).length === 1 && patch.sort_order !== undefined)) {
       const actionLabel =
         body.is_active !== undefined && Object.keys(patch).length === 1
@@ -620,6 +626,7 @@ export async function DELETE(req: NextRequest) {
       }
       const { error } = await supabase.from("staff_members").delete().eq("id", body.id);
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      invalidateLiveSessionCache(body.id);
       await recordAuditLog(supabase, {
         ref_type: "system",
         ref_id: body.id,

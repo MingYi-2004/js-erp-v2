@@ -907,11 +907,48 @@ export function SchedulesPanel({
     }
   };
 
-  // === 組長看板（統一三階段推進：接單確認 → 安排製作 → 製作完成；就地更新狀態不閃爍、不重整跳頁）===
+  // === 組長看板（統一三階段推進：0 秒樂觀即時變色，背景同步資料庫，失敗自動回彈）===
   const handleLeaderAdvance = async (item: ProductionScheduleItem) => {
     const step = getNextScheduleStep(item.status, item.confirmed_by);
     if (!step || advancingId === item.id) return;
     setAdvancingId(item.id);
+    setErrorMsg("");
+
+    const prevSnapshot: ProductionScheduleItem = { ...item };
+    const optimisticPatch: Partial<ProductionScheduleItem> =
+      step.action === "confirm"
+        ? {
+            status: "已確認接單",
+            confirmed_by: operatorName || item.confirmed_by || "現場組長",
+            confirmed_at: new Date().toISOString(),
+          }
+        : {
+            status: step.dbStatus,
+            confirmed_by: item.confirmed_by || operatorName || "現場組長",
+            ...(step.dbStatus === "已完成"
+              ? { produced_main_qty: item.main_qty, produced_part_qty: item.part_qty }
+              : {}),
+          };
+
+    const applyLocalPatch = (patch: Partial<ProductionScheduleItem>) => {
+      const updater = (cur: ProductionScheduleItem) =>
+        cur.id === item.id
+          ? {
+              ...cur,
+              ...patch,
+              nature: cur.nature,
+              attribute: cur.attribute,
+              unit: cur.unit,
+              spec_summary: cur.spec_summary,
+            }
+          : cur;
+      setWeekItems((prev) => prev.map(updater));
+      setPendingMoItems((prev) => prev.map(updater));
+    };
+
+    // 0ms 隨手動立即變色
+    applyLocalPatch(optimisticPatch);
+
     try {
       const res =
         step.action === "confirm"
@@ -932,26 +969,26 @@ export function SchedulesPanel({
               }),
             });
 
-      const json = (await res.json()) as { ok?: boolean; item?: Partial<ProductionScheduleItem> };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: Partial<ProductionScheduleItem>;
+        error?: string;
+      };
       if (res.ok && json.ok && json.item) {
-        const patchItem = (cur: ProductionScheduleItem) =>
-          cur.id === item.id
-            ? {
-                ...cur,
-                ...json.item,
-                nature: cur.nature,
-                attribute: cur.attribute,
-                unit: cur.unit,
-                spec_summary: cur.spec_summary,
-              }
-            : cur;
-        setWeekItems((prev) => prev.map(patchItem));
-        setPendingMoItems((prev) => prev.map(patchItem));
+        applyLocalPatch(json.item);
+        if (step.dbStatus === "已完成") {
+          onChanged();
+        }
+        if (item.has_issue) {
+          void fetchIssueAlerts();
+        }
       } else {
-        void fetchSchedules(true);
+        applyLocalPatch(prevSnapshot);
+        setErrorMsg(json.error || "狀態更新失敗，已還原");
       }
-      onChanged();
-      void fetchIssueAlerts();
+    } catch {
+      applyLocalPatch(prevSnapshot);
+      setErrorMsg("連線失敗，狀態已還原，請稍後重試");
     } finally {
       setAdvancingId(null);
     }

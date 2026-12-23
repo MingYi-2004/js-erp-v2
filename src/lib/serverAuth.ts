@@ -12,8 +12,35 @@ export const DEFAULT_STAFF_VISIBLE_TABS = ["catalog", "calendar", "comms"] as co
 const SYSTEM_CONFIG_OWNER = "__SYSTEM_CONFIG__";
 const FORCE_LOGOUT_TITLE = "staff_force_logout_at";
 
-/** 讀取最後一次「全員強制登出」時間戳（毫秒）；0 代表尚未觸發過 */
-export async function getStaffForceLogoutAt(supabase: SupabaseClient): Promise<number> {
+// 輕量記憶體快取：大幅降低連續點擊與多人盤點時的重複驗證資料庫往返
+const FORCE_LOGOUT_CACHE_TTL_MS = 20_000;
+const SESSION_CACHE_TTL_MS = 10_000;
+const SESSION_CACHE_MAX_ENTRIES = 200;
+
+let forceLogoutCache: { value: number; expiresAt: number } | null = null;
+const liveSessionCache = new Map<
+  string,
+  { session: SessionPayload | null; expiresAt: number }
+>();
+
+export function invalidateLiveSessionCache(userId?: string): void {
+  if (!userId) {
+    liveSessionCache.clear();
+    return;
+  }
+  liveSessionCache.delete(`staff:${userId}`);
+  liveSessionCache.delete(`supplier:${userId}`);
+}
+
+/** 讀取最後一次「全員強制登出」時間戳（毫秒）；0 代表尚未觸發過（附 20 秒記憶體快取） */
+export async function getStaffForceLogoutAt(
+  supabase: SupabaseClient,
+  options?: { bypassCache?: boolean }
+): Promise<number> {
+  const now = Date.now();
+  if (!options?.bypassCache && forceLogoutCache && forceLogoutCache.expiresAt > now) {
+    return forceLogoutCache.value;
+  }
   try {
     const { data } = await supabase
       .from("team_memos")
@@ -24,13 +51,15 @@ export async function getStaffForceLogoutAt(supabase: SupabaseClient): Promise<n
       .limit(1)
       .maybeSingle();
     const parsed = Number(data?.content || 0);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    const val = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    forceLogoutCache = { value: val, expiresAt: now + FORCE_LOGOUT_CACHE_TTL_MS };
+    return val;
   } catch {
     return 0;
   }
 }
 
-/** 寫入「全員強制登出」時間戳（毫秒），立即作廢所有同事既有登入狀態 */
+/** 寫入「全員強制登出」時間戳（毫秒），立即作廢所有同事既有登入狀態並清空驗證快取 */
 export async function setStaffForceLogoutAt(
   supabase: SupabaseClient,
   timestampMs: number
@@ -59,6 +88,8 @@ export async function setStaffForceLogoutAt(
     });
     if (error) throw new Error(error.message);
   }
+  forceLogoutCache = { value: timestampMs, expiresAt: Date.now() + FORCE_LOGOUT_CACHE_TTL_MS };
+  liveSessionCache.clear();
 }
 
 /**
@@ -74,25 +105,41 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
     return cookieSession;
   }
 
+  const now = Date.now();
+  const cacheKey = `${cookieSession.kind}:${cookieSession.id}`;
+  const cached = liveSessionCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    const hit = cached.session;
+    if (!hit) return null;
+    if (!hit.is_admin && forceLogoutCache && forceLogoutCache.value > 0 && (cookieSession.iat ?? 0) < forceLogoutCache.value) {
+      return null;
+    }
+    return { ...hit, iat: cookieSession.iat, exp: cookieSession.exp };
+  }
+
   try {
     const supabase = getSupabaseServerClient();
 
     if (cookieSession.kind === "supplier") {
-      const { data: sup } = await supabase
-        .from("suppliers")
-        .select("id, name, is_active")
-        .eq("id", cookieSession.id)
-        .maybeSingle();
+      const [{ data: sup }, revokedAt] = await Promise.all([
+        supabase
+          .from("suppliers")
+          .select("id, name, is_active")
+          .eq("id", cookieSession.id)
+          .maybeSingle(),
+        getStaffForceLogoutAt(supabase),
+      ]);
 
-      if (!sup || !sup.is_active) return null;
+      if (!sup || !sup.is_active) {
+        liveSessionCache.set(cacheKey, { session: null, expiresAt: now + SESSION_CACHE_TTL_MS });
+        return null;
+      }
 
-      // 若管理者執行過「全員強制登出」，一併踢除所有協力廠既有登入狀態
-      const revokedAt = await getStaffForceLogoutAt(supabase);
       if (revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
         return null;
       }
 
-      return {
+      const resolved: SessionPayload = {
         ...cookieSession,
         kind: "supplier",
         display_name: sup.name,
@@ -116,26 +163,31 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         can_unship: false,
         visible_tabs: null,
       };
+      if (liveSessionCache.size >= SESSION_CACHE_MAX_ENTRIES) liveSessionCache.clear();
+      liveSessionCache.set(cacheKey, { session: resolved, expiresAt: now + SESSION_CACHE_TTL_MS });
+      return resolved;
     }
 
-    const { data: member } = await supabase
-      .from("staff_members")
-      .select("*")
-      .eq("id", cookieSession.id)
-      .maybeSingle();
+    const [{ data: member }, revokedAt] = await Promise.all([
+      supabase
+        .from("staff_members")
+        .select("*")
+        .eq("id", cookieSession.id)
+        .maybeSingle(),
+      getStaffForceLogoutAt(supabase),
+    ]);
 
-    if (!member || !member.is_active) return null;
+    if (!member || !member.is_active) {
+      liveSessionCache.set(cacheKey, { session: null, expiresAt: now + SESSION_CACHE_TTL_MS });
+      return null;
+    }
 
     const isAdmin = Boolean(
       member.is_admin || String(member.display_name || "").trim() === "陳明義"
     );
 
-    // 若管理者執行過「全員強制登出」，踢除所有在該時間點之前登入的非管理者同事
-    if (!isAdmin) {
-      const revokedAt = await getStaffForceLogoutAt(supabase);
-      if (revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
-        return null;
-      }
+    if (!isAdmin && revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
+      return null;
     }
 
     const visibleTabs = isAdmin
@@ -144,7 +196,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       ? member.visible_tabs
       : [...DEFAULT_STAFF_VISIBLE_TABS];
 
-    return {
+    const resolved: SessionPayload = {
       ...cookieSession,
       kind: "staff",
       display_name: member.display_name,
@@ -170,6 +222,9 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       can_unship: isAdmin || Boolean(member.can_unship),
       visible_tabs: visibleTabs,
     };
+    if (liveSessionCache.size >= SESSION_CACHE_MAX_ENTRIES) liveSessionCache.clear();
+    liveSessionCache.set(cacheKey, { session: resolved, expiresAt: now + SESSION_CACHE_TTL_MS });
+    return resolved;
   } catch {
     return null;
   }

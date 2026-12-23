@@ -323,7 +323,7 @@ export function StocktakePanel({
       } finally {
         setAddSkuSearching(false);
       }
-    }, 180);
+    }, 110);
   };
 
   const handleSaveEntry = async (continueNext: boolean) => {
@@ -366,16 +366,24 @@ export function StocktakePanel({
           note: finalNote,
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        entry?: StocktakeEntryItem;
+        error?: string;
+      };
       if (!res.ok || !json.ok) {
         setAddError(json.error || "新增盤點紀錄失敗");
         return;
+      }
+      if (json.entry) {
+        setEntries((prev) => [json.entry!, ...prev]);
+      } else {
+        void loadData();
       }
       setBanner({
         kind: "ok",
         text: `已新增盤點：${addSpec.trim() || addSku} × ${addQty} ${addUnit}`,
       });
-      void loadData();
       if (continueNext) {
         setAddSku("");
         setAddSpec("");
@@ -400,6 +408,7 @@ export function StocktakePanel({
 
   const handleUpdateDetailEntry = async () => {
     if (!detailEntry) return;
+    const prevQty = detailEntry.qty;
     setDetailSaving(true);
     try {
       const res = await fetch("/api/stocktake", {
@@ -422,32 +431,82 @@ export function StocktakePanel({
         setBanner({ kind: "err", text: json.error || "修正失敗" });
         return;
       }
-      setBanner({ kind: "ok", text: `已更新盤點數量為 ${json.entry.qty} ${json.entry.unit}` });
-      await loadData();
-      await openEntryDetail(json.entry);
+      const freshEntry = json.entry;
+      setEntries((prev) => prev.map((e) => (e.id === freshEntry.id ? freshEntry : e)));
+      setDetailEntry(freshEntry);
+      setDetailLogs((prev) => [
+        {
+          id: `local_${Date.now()}`,
+          session_id: freshEntry.session_id,
+          entry_id: freshEntry.id,
+          action: "修正數量",
+          actor_name: operatorName,
+          prev_qty: prevQty,
+          next_qty: freshEntry.qty,
+          note: detailNote.trim(),
+          created_at: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      setBanner({ kind: "ok", text: `已更新盤點數量為 ${freshEntry.qty} ${freshEntry.unit}` });
     } finally {
       setDetailSaving(false);
     }
   };
 
   const handleToggleCheck = async (entry: StocktakeEntryItem) => {
-    const res = await fetch("/api/stocktake", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "toggle_check", entry_id: entry.id }),
-    });
-    const json = (await res.json()) as {
-      ok?: boolean;
-      entry?: StocktakeEntryItem;
-      error?: string;
+    const nextChecked = !entry.is_checked;
+    const optimisticEntry: StocktakeEntryItem = {
+      ...entry,
+      is_checked: nextChecked,
+      checked_by: nextChecked ? operatorName : "",
+      checked_at: nextChecked ? new Date().toISOString() : null,
     };
-    if (!res.ok || !json.ok || !json.entry) {
-      setBanner({ kind: "err", text: json.error || "更新抽查狀態失敗" });
-      return;
-    }
-    await loadData();
+    setEntries((prev) => prev.map((e) => (e.id === entry.id ? optimisticEntry : e)));
     if (detailEntry?.id === entry.id) {
-      await openEntryDetail(json.entry);
+      setDetailEntry(optimisticEntry);
+    }
+
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "toggle_check", entry_id: entry.id }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        entry?: StocktakeEntryItem;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.entry) {
+        setEntries((prev) => prev.map((e) => (e.id === entry.id ? entry : e)));
+        if (detailEntry?.id === entry.id) setDetailEntry(entry);
+        setBanner({ kind: "err", text: json.error || "更新抽查狀態失敗" });
+        return;
+      }
+      const fresh = json.entry;
+      setEntries((prev) => prev.map((e) => (e.id === fresh.id ? fresh : e)));
+      if (detailEntry?.id === fresh.id) {
+        setDetailEntry(fresh);
+        setDetailLogs((prev) => [
+          {
+            id: `local_chk_${Date.now()}`,
+            session_id: fresh.session_id,
+            entry_id: fresh.id,
+            action: fresh.is_checked ? "抽查確認" : "取消抽查",
+            actor_name: operatorName,
+            prev_qty: fresh.qty,
+            next_qty: fresh.qty,
+            note: "",
+            created_at: new Date().toISOString(),
+          },
+          ...prev,
+        ]);
+      }
+    } catch {
+      setEntries((prev) => prev.map((e) => (e.id === entry.id ? entry : e)));
+      if (detailEntry?.id === entry.id) setDetailEntry(entry);
+      setBanner({ kind: "err", text: "連線失敗，抽查狀態已還原" });
     }
   };
 
@@ -455,42 +514,69 @@ export function StocktakePanel({
     if (!deleteEntryConfirm) return;
     const target = deleteEntryConfirm;
     setDeleteEntryConfirm(null);
-    const res = await fetch("/api/stocktake", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete_entry", entry_id: target.id }),
-    });
-    const json = (await res.json()) as { ok?: boolean; error?: string };
-    if (!res.ok || !json.ok) {
-      setBanner({ kind: "err", text: json.error || "刪除失敗" });
-      return;
-    }
     setDetailEntry(null);
-    setBanner({ kind: "ok", text: `已移除「${target.spec_summary}」盤點紀錄` });
-    void loadData();
+    const prevEntries = entries;
+    setEntries((prev) => prev.filter((e) => e.id !== target.id));
+
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete_entry", entry_id: target.id }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setEntries(prevEntries);
+        setBanner({ kind: "err", text: json.error || "刪除失敗" });
+        return;
+      }
+      setBanner({ kind: "ok", text: `已移除「${target.spec_summary}」盤點紀錄` });
+    } catch {
+      setEntries(prevEntries);
+      setBanner({ kind: "err", text: "連線失敗，已還原該筆盤點紀錄" });
+    }
   };
 
   const handleConfirmGroup = async (group: StocktakeGroupItem, confirm: boolean) => {
-    const res = await fetch("/api/stocktake", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: confirm ? "confirm_group" : "unconfirm_group",
-        group_id: group.id,
-      }),
-    });
-    const json = (await res.json()) as { ok?: boolean; error?: string };
-    if (!res.ok || !json.ok) {
-      setBanner({ kind: "err", text: json.error || "操作失敗" });
-      return;
+    const prevGroups = groups;
+    setGroups((prev) =>
+      prev.map((g) =>
+        g.id === group.id
+          ? {
+              ...g,
+              is_confirmed: confirm,
+              confirmed_by: confirm ? operatorName : "",
+              confirmed_at: confirm ? new Date().toISOString() : null,
+            }
+          : g
+      )
+    );
+
+    try {
+      const res = await fetch("/api/stocktake", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: confirm ? "confirm_group" : "unconfirm_group",
+          group_id: group.id,
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setGroups(prevGroups);
+        setBanner({ kind: "err", text: json.error || "操作失敗" });
+        return;
+      }
+      setBanner({
+        kind: "ok",
+        text: confirm
+          ? `「${group.group_name}」已由組長確認無誤並鎖定`
+          : `「${group.group_name}」已解鎖，可重新修正`,
+      });
+    } catch {
+      setGroups(prevGroups);
+      setBanner({ kind: "err", text: "連線失敗，已還原鎖定狀態" });
     }
-    setBanner({
-      kind: "ok",
-      text: confirm
-        ? `「${group.group_name}」已由組長確認無誤並鎖定`
-        : `「${group.group_name}」已解鎖，可重新修正`,
-    });
-    void loadData();
   };
 
   const handleCreateSession = async () => {

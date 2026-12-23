@@ -1428,33 +1428,104 @@ export function ErpAppShell() {
     patch: Record<string, unknown>,
     applyToGroupItems?: ProductionScheduleItem[]
   ) => {
-    const targets = applyToGroupItems && applyToGroupItems.length > 0 ? applyToGroupItems : [s];
+    const targets = (
+      applyToGroupItems && applyToGroupItems.length > 0 ? applyToGroupItems : [s]
+    ).filter((t) => !t.is_voided);
+    if (targets.length === 0) return;
+
+    const prevPrimary = selectedSchedule;
+    const prevGroup = selectedScheduleGroup;
+
+    // 0ms 樂觀更新詳情介面，手指按下立即反映狀態
+    const buildOptimistic = (target: ProductionScheduleItem): ProductionScheduleItem => {
+      const next: ProductionScheduleItem = { ...target };
+      if (patch.action === "confirm") {
+        next.status = "已確認接單";
+        next.confirmed_by = currentUserName || target.confirmed_by;
+      } else if (patch.action === "report") {
+        if (typeof patch.status === "string") {
+          next.status = patch.status as ProductionScheduleItem["status"];
+          if (patch.status === "待排") {
+            next.confirmed_by = null;
+          } else if (!next.confirmed_by) {
+            next.confirmed_by = currentUserName;
+          }
+        }
+        if (typeof patch.has_issue === "boolean") next.has_issue = patch.has_issue;
+        if (typeof patch.issue_note === "string") next.issue_note = patch.issue_note;
+      }
+      if (patch.delivery_method) {
+        next.delivery_method = patch.delivery_method as DeliveryMethod;
+      }
+      return next;
+    };
+
+    const optMap = new Map<string, ProductionScheduleItem>();
+    for (const t of targets) optMap.set(t.id, buildOptimistic(t));
+    setSelectedSchedule((prev) => (prev && optMap.has(prev.id) ? optMap.get(prev.id)! : prev));
+    setSelectedScheduleGroup((prev) =>
+      prev.map((it) => (optMap.has(it.id) ? optMap.get(it.id)! : it))
+    );
+
+    const results = await Promise.all(
+      targets.map(async (target) => {
+        try {
+          const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          });
+          const json = (await res.json()) as {
+            ok?: boolean;
+            item?: ProductionScheduleItem;
+            error?: string;
+          };
+          return { target, ok: res.ok && Boolean(json.ok) && Boolean(json.item), item: json.item, error: json.error };
+        } catch {
+          return { target, ok: false, item: undefined, error: "連線失敗，請稍後重試" };
+        }
+      })
+    );
+
+    const firstFailed = results.find((r) => !r.ok);
     const updatedMap = new Map<string, ProductionScheduleItem>();
-    for (const target of targets) {
-      if (target.is_voided) continue;
-      const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-      const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
-      if (res.ok && json.ok && json.item) {
-        updatedMap.set(target.id, {
-          ...target,
-          ...json.item,
+    for (const r of results) {
+      if (r.ok && r.item) {
+        updatedMap.set(r.target.id, {
+          ...r.target,
+          ...r.item,
           ...(patch.delivery_method
             ? { delivery_method: patch.delivery_method as DeliveryMethod }
             : {}),
         });
       }
     }
+
+    if (firstFailed && updatedMap.size === 0) {
+      setSelectedSchedule(prevPrimary);
+      setSelectedScheduleGroup(prevGroup);
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: firstFailed.error || "狀態更新失敗，已還原",
+        confirmText: "知道了",
+        onConfirm: closeNotice,
+      });
+      return;
+    }
+
     if (updatedMap.size > 0) {
       setSelectedSchedule((prev) => (prev && updatedMap.has(prev.id) ? updatedMap.get(prev.id)! : prev));
       setSelectedScheduleGroup((prev) =>
         prev.map((it) => (updatedMap.has(it.id) ? updatedMap.get(it.id)! : it))
       );
       setScheduleRefreshSignal((n) => n + 1);
-      setInventoryRefreshSignal((n) => n + 1);
+      if (
+        patch.status === "已完成" ||
+        targets.some((t) => t.status === "已完成")
+      ) {
+        setInventoryRefreshSignal((n) => n + 1);
+      }
     }
   };
 

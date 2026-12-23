@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
 import type {
@@ -7,6 +7,15 @@ import type {
   StocktakeGroupItem,
   StocktakeSessionItem,
 } from "@/types/erp";
+
+function runStocktakeLogBackground(task: () => Promise<void>): Promise<void> {
+  try {
+    after(task);
+    return Promise.resolve();
+  } catch {
+    return task();
+  }
+}
 
 function isMissingTableError(msg?: string | null): boolean {
   if (!msg) return false;
@@ -294,18 +303,22 @@ export async function POST(req: NextRequest) {
       }
       const qty = Math.max(0, Math.round(Number(body.qty ?? 0)));
 
-      // 自動解析所屬小組
-      const { data: groupsData } = await supabase
-        .from("stocktake_groups")
-        .select("*")
-        .eq("session_id", sessionId);
-      const groups = (groupsData ?? []) as StocktakeGroupItem[];
-
+      // 自動解析所屬小組（若前端已帶 group_id 直接單筆查詢，省去掃描整張分組表）
       let targetGroup: StocktakeGroupItem | null = null;
       if (body.group_id) {
-        targetGroup = groups.find((g) => g.id === body.group_id) ?? null;
+        const { data: oneGroup } = await supabase
+          .from("stocktake_groups")
+          .select("*")
+          .eq("id", body.group_id)
+          .maybeSingle();
+        targetGroup = (oneGroup as StocktakeGroupItem | null) ?? null;
       }
       if (!targetGroup) {
+        const { data: groupsData } = await supabase
+          .from("stocktake_groups")
+          .select("*")
+          .eq("session_id", sessionId);
+        const groups = (groupsData ?? []) as StocktakeGroupItem[];
         targetGroup =
           groups.find((g) => Array.isArray(g.member_names) && g.member_names.includes(userName)) ??
           groups.find((g) => Array.isArray(g.leader_names) && g.leader_names.includes(userName)) ??
@@ -356,14 +369,20 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      await supabase.from("stocktake_entry_logs").insert({
-        session_id: sessionId,
-        entry_id: entry.id,
-        action: "新增",
-        actor_name: userName,
-        prev_qty: null,
-        next_qty: qty,
-        note: (body.note || "").trim(),
+      await runStocktakeLogBackground(async () => {
+        try {
+          await supabase.from("stocktake_entry_logs").insert({
+            session_id: sessionId,
+            entry_id: entry.id,
+            action: "新增",
+            actor_name: userName,
+            prev_qty: null,
+            next_qty: qty,
+            note: (body.note || "").trim(),
+          });
+        } catch {
+          // 靜默容錯
+        }
       });
 
       return NextResponse.json({ ok: true, entry });
@@ -509,14 +528,20 @@ export async function PATCH(req: NextRequest) {
         .single();
       if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
 
-      await supabase.from("stocktake_entry_logs").insert({
-        session_id: entry.session_id,
-        entry_id: entry.id,
-        action: nextChecked ? "抽查確認" : "取消抽查",
-        actor_name: userName,
-        prev_qty: entry.qty,
-        next_qty: entry.qty,
-        note: (body.reason || "").trim(),
+      await runStocktakeLogBackground(async () => {
+        try {
+          await supabase.from("stocktake_entry_logs").insert({
+            session_id: entry.session_id,
+            entry_id: entry.id,
+            action: nextChecked ? "抽查確認" : "取消抽查",
+            actor_name: userName,
+            prev_qty: entry.qty,
+            next_qty: entry.qty,
+            note: (body.reason || "").trim(),
+          });
+        } catch {
+          // 靜默容錯
+        }
       });
       return NextResponse.json({ ok: true, entry: updated });
     }
@@ -554,14 +579,20 @@ export async function PATCH(req: NextRequest) {
       if (nextNote !== entry.note) changeNotes.push(`備註：${nextNote || "(清空)"}`);
       if (body.reason?.trim()) changeNotes.push(body.reason.trim());
 
-      await supabase.from("stocktake_entry_logs").insert({
-        session_id: entry.session_id,
-        entry_id: entry.id,
-        action: "修正數量",
-        actor_name: userName,
-        prev_qty: entry.qty,
-        next_qty: nextQty,
-        note: changeNotes.join("｜"),
+      await runStocktakeLogBackground(async () => {
+        try {
+          await supabase.from("stocktake_entry_logs").insert({
+            session_id: entry.session_id,
+            entry_id: entry.id,
+            action: "修正數量",
+            actor_name: userName,
+            prev_qty: entry.qty,
+            next_qty: nextQty,
+            note: changeNotes.join("｜"),
+          });
+        } catch {
+          // 靜默容錯
+        }
       });
 
       return NextResponse.json({ ok: true, entry: updated });
@@ -587,14 +618,20 @@ export async function PATCH(req: NextRequest) {
         .eq("id", entry.id);
       if (delErr) return NextResponse.json({ error: delErr.message }, { status: 500 });
 
-      await supabase.from("stocktake_entry_logs").insert({
-        session_id: entry.session_id,
-        entry_id: entry.id,
-        action: "刪除",
-        actor_name: userName,
-        prev_qty: entry.qty,
-        next_qty: 0,
-        note: (body.reason || "組員／抽查移除誤植").trim(),
+      await runStocktakeLogBackground(async () => {
+        try {
+          await supabase.from("stocktake_entry_logs").insert({
+            session_id: entry.session_id,
+            entry_id: entry.id,
+            action: "刪除",
+            actor_name: userName,
+            prev_qty: entry.qty,
+            next_qty: 0,
+            note: (body.reason || "組員／抽查移除誤植").trim(),
+          });
+        } catch {
+          // 靜默容錯
+        }
       });
       return NextResponse.json({ ok: true });
     }
