@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { cleanupSpawnedSchedulesOnUnship } from "@/lib/scheduleAutoRestock";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -131,7 +132,9 @@ export async function POST(req: NextRequest) {
       .update({ is_reversed: true, reversed_by_tx_id: newTxId })
       .eq("id", txId);
 
-    // 若原單為關聯預扣單的出貨，沖銷時自動回補預扣剩餘量
+    // 若原單為關聯預扣單的出貨，沖銷時自動回補預扣剩餘量，並檢查是否需連動取消衍生追加／借調補單
+    let voidedSpawnedCount = 0;
+    let spawnedWarning = "";
     if (orig.ref_type === "RESERVATION" && orig.ref_id && orig.delta_qty < 0) {
       const { data: resRow } = await supabase
         .from("reservations")
@@ -148,6 +151,17 @@ export async function POST(req: NextRequest) {
             status: restored > 0 ? "進行中" : "已出完",
           })
           .eq("id", resRow.id);
+      }
+
+      if (orig.action === "出貨") {
+        const spawnClean = await cleanupSpawnedSchedulesOnUnship(
+          supabase,
+          String(orig.ref_id),
+          operator,
+          reason
+        );
+        voidedSpawnedCount = spawnClean.voidedCount;
+        spawnedWarning = spawnClean.completedWarnings.join("；");
       }
     }
 
@@ -187,7 +201,12 @@ export async function POST(req: NextRequest) {
       operator_name: operator,
     });
 
-    return NextResponse.json({ ok: true, reversedTxId: newTxId });
+    return NextResponse.json({
+      ok: true,
+      reversedTxId: newTxId,
+      voidedSpawnedCount,
+      spawnedWarning,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "沖銷失敗" },

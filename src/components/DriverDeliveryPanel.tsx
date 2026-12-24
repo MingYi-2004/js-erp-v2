@@ -29,12 +29,14 @@ import {
 import {
   formatOrderMmDd,
   groupScheduleOrders,
+  parseActualShippedQty,
   parseProjectAndSpecText,
   type GroupedScheduleOrder,
 } from "@/lib/orderGrouping";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
+  getSiteLabel,
   type NegativeStockAlertItem,
   type ProductionScheduleItem,
   type SiteItem,
@@ -132,15 +134,28 @@ export function DriverDeliveryPanel({
         operator_name: operatorName,
       }),
     });
-    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      voidedSpawnedCount?: number;
+      spawnedWarning?: string;
+    };
     if (!res.ok || !json.ok) {
       setBanner({ kind: "err", text: json.error || "撤銷出貨失敗" });
       return;
     }
+    const extraMsg = [
+      json.voidedSpawnedCount
+        ? `（已連動自動作廢 ${json.voidedSpawnedCount} 張未完工衍生單）`
+        : "",
+      json.spawnedWarning ? `⚠️ ${json.spawnedWarning}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     setActiveOrderKey(null);
     setBanner({
       kind: "ok",
-      text: `已撤銷「${target.customer_name}」送達狀態並退回已派單`,
+      text: `已撤銷「${target.customer_name}」送達狀態並退回已派單${extraMsg}`,
     });
     void loadData(true);
     onChanged();
@@ -194,6 +209,13 @@ export function DriverDeliveryPanel({
     () => groupScheduleOrders(filteredAll.filter((it) => it.shipping_status === "shipped")),
     [filteredAll]
   );
+  const shippedCountByGroup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ord of shippedAllOrders) {
+      map.set(ord.groupKey, ord.items.length);
+    }
+    return map;
+  }, [shippedAllOrders]);
   const shippedOrders = useMemo(
     () =>
       shippedAllOrders.filter((ord) =>
@@ -562,6 +584,8 @@ export function DriverDeliveryPanel({
         <div className="space-y-2">
           {currentOrders.map((ord) => {
             const busy = busyKey === ord.groupKey;
+            const alreadyShippedCount =
+              subTab !== "shipped" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
             return (
               <div
                 key={ord.groupKey}
@@ -575,6 +599,11 @@ export function DriverDeliveryPanel({
                       <span className="text-xs font-bold text-[var(--foreground)] truncate">
                         {ord.customer_name}
                       </span>
+                      {alreadyShippedCount > 0 && (
+                        <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                          分批配送（已送 {alreadyShippedCount} 項，剩 {ord.items.length} 項）
+                        </span>
+                      )}
                       {ord.project_name && (
                         <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
                           工程：{ord.project_name}
@@ -593,7 +622,7 @@ export function DriverDeliveryPanel({
                           activeSites
                         )}`}
                       >
-                        {ord.factory_codes.join("/")}
+                        {ord.factory_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
                       </span>
                       {subTab === "assigned" && (canDriver || canDispatch) && (
                         <button
@@ -661,6 +690,12 @@ export function DriverDeliveryPanel({
                 <div className="space-y-1">
                   {ord.items.slice(0, 3).map((it) => {
                     const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                    const orderedQty = it.main_qty + it.part_qty;
+                    const shippedInfo =
+                      subTab === "shipped" ? parseActualShippedQty(it.dispatch_note) : null;
+                    const isReduced = Boolean(
+                      shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty
+                    );
                     return (
                       <div
                         key={it.id}
@@ -670,6 +705,11 @@ export function DriverDeliveryPanel({
                           <span className="font-semibold text-[var(--foreground)] truncate">
                             {cleanSpec || it.sku || "-"}
                           </span>
+                          {isReduced && (
+                            <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                              現場減量
+                            </span>
+                          )}
                           {subTab !== "shipped" && (it.borrowed_qty ?? 0) > 0 && (
                             <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
                               被借調 {it.borrowed_qty}
@@ -682,7 +722,9 @@ export function DriverDeliveryPanel({
                           )}
                         </div>
                         <span className="shrink-0 font-mono font-bold text-[var(--foreground)] whitespace-nowrap">
-                          {it.main_qty + it.part_qty} {it.unit || "支"}
+                          {isReduced && shippedInfo
+                            ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
+                            : `${orderedQty} ${it.unit || "支"}`}
                         </span>
                       </div>
                     );
@@ -868,7 +910,9 @@ export function DriverDeliveryPanel({
             <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-[11px]">
               <div>
                 <span className="text-[var(--muted-foreground)]">廠區：</span>
-                <strong className="font-mono">{activeOrder.factory_codes.join(" / ")}</strong>
+                <strong className="font-mono">
+                  {activeOrder.factory_codes.map((c) => getSiteLabel(c, activeSites)).join(" / ")}
+                </strong>
               </div>
               <div className="text-right">
                 <span className="text-[var(--muted-foreground)]">預交日：</span>
@@ -966,6 +1010,13 @@ export function DriverDeliveryPanel({
                 {activeOrder.items.map((it) => {
                   const checked = checkedItemIds.includes(it.id);
                   const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                  const orderedQty = it.main_qty + it.part_qty;
+                  const shippedInfo = activeOrderIsShipped
+                    ? parseActualShippedQty(it.dispatch_note)
+                    : null;
+                  const isReduced = Boolean(
+                    shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty
+                  );
                   return (
                     <div
                       key={it.id}
@@ -988,12 +1039,26 @@ export function DriverDeliveryPanel({
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--muted-foreground)]">
                             <span>
-                              {it.factory_code} · 數量{" "}
-                              <strong className="text-[var(--foreground)]">
-                                {it.main_qty + it.part_qty}
-                              </strong>{" "}
+                              {getSiteLabel(it.factory_code, activeSites)} ·{" "}
+                              {isReduced && shippedInfo ? (
+                                <strong className="text-amber-800">
+                                  實出 {shippedInfo.actualQty}（原 {shippedInfo.orderedQty}）
+                                </strong>
+                              ) : (
+                                <>
+                                  數量{" "}
+                                  <strong className="text-[var(--foreground)]">
+                                    {orderedQty}
+                                  </strong>
+                                </>
+                              )}{" "}
                               {it.unit || "支"}
                             </span>
+                            {isReduced && (
+                              <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                                現場減量
+                              </span>
+                            )}
                             {!activeOrderIsShipped && (it.borrowed_qty ?? 0) > 0 && (
                               <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
                                 被借調 {it.borrowed_qty} {it.unit || "支"}（補做中）
@@ -1017,6 +1082,33 @@ export function DriverDeliveryPanel({
                   );
                 })}
               </div>
+
+              {(() => {
+                const alreadyShippedCount = !activeOrderIsShipped
+                  ? shippedCountByGroup.get(activeOrder.groupKey) ?? 0
+                  : 0;
+                const partialSelect =
+                  activeOrderIsAssigned &&
+                  checkedItemIds.length > 0 &&
+                  checkedItemIds.length < activeOrder.items.length;
+                if (!partialSelect && alreadyShippedCount === 0) return null;
+                return (
+                  <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--site-js1-text)] space-y-0.5">
+                    {alreadyShippedCount > 0 && (
+                      <div>
+                        ※ 此單屬於「分批配送」：先前已送達 {alreadyShippedCount} 項，目前尚餘{" "}
+                        {activeOrder.items.length} 項待送。
+                      </div>
+                    )}
+                    {partialSelect && (
+                      <div>
+                        ※ 本次僅勾選 {checkedItemIds.length} / {activeOrder.items.length} 項，未勾選的{" "}
+                        {activeOrder.items.length - checkedItemIds.length} 項將保留於已派單（分車趟配送）。
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {activeOrderIsAssigned && (canDriver || canDispatch) && (

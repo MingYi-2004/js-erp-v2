@@ -39,6 +39,8 @@ interface BorrowCandidate {
   status: string;
   spec_summary: string;
   unit: string;
+  match_type?: "exact" | "bom_parent" | "bom_child";
+  match_hint?: string;
 }
 
 export interface FulfillTarget {
@@ -198,6 +200,9 @@ export function ShippingFulfillModal({
         if (list.length > 0 && !list.some((x) => x.id === selectedBorrowId)) {
           setSelectedBorrowId(list[0].id);
           setAdjShipDate(list[0].ship_date);
+          setAdjQty((prev) =>
+            list[0].available_to_borrow > 0 ? Math.min(prev, list[0].available_to_borrow) : prev
+          );
         }
       })
       .catch(() => {
@@ -247,6 +252,13 @@ export function ShippingFulfillModal({
   const selectedSiteAvail = adjStock[adjSite] ?? 0;
   const carrierStockInsufficient =
     channel === "carrier" && adjMode === "stock_add" && selectedSiteAvail < adjQty;
+  const selectedBorrowCandidate =
+    adjMode === "borrow_customer"
+      ? borrowCandidates.find((c) => c.id === selectedBorrowId) ?? null
+      : null;
+  const borrowExceedsAvailable = Boolean(
+    selectedBorrowCandidate && adjQty > selectedBorrowCandidate.available_to_borrow
+  );
 
   const handleSubmit = async () => {
     setErrorMsg("");
@@ -260,6 +272,12 @@ export function ShippingFulfillModal({
     }
     if (adjMode === "borrow_customer" && !selectedBorrowId) {
       setErrorMsg("請選擇要借調的來源客戶製單");
+      return;
+    }
+    if (borrowExceedsAvailable && selectedBorrowCandidate) {
+      setErrorMsg(
+        `借調數量（${adjQty}）不可超過「${selectedBorrowCandidate.customer_name}」目前可借餘額（${selectedBorrowCandidate.available_to_borrow} ${selectedBorrowCandidate.unit}）`
+      );
       return;
     }
     setSubmitting(true);
@@ -367,7 +385,7 @@ export function ShippingFulfillModal({
             </button>
             <button
               type="button"
-              disabled={submitting || !isOnline}
+              disabled={submitting || !isOnline || borrowExceedsAvailable}
               onClick={() => void handleSubmit()}
               className="whitespace-nowrap inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
             >
@@ -559,13 +577,25 @@ export function ShippingFulfillModal({
             </div>
 
             {/* 追加數量 */}
-            <QuantityInput
-              size="sm"
-              min={1}
-              value={adjQty}
-              rightLabel={`追加數量 (${target.unit})`}
-              onChange={setAdjQty}
-            />
+            <div className="space-y-1">
+              <QuantityInput
+                size="sm"
+                min={1}
+                value={adjQty}
+                rightLabel={
+                  selectedBorrowCandidate
+                    ? `借調上限 ${selectedBorrowCandidate.available_to_borrow} ${selectedBorrowCandidate.unit}`
+                    : `追加數量 (${target.unit})`
+                }
+                onChange={setAdjQty}
+              />
+              {borrowExceedsAvailable && selectedBorrowCandidate && (
+                <div className="rounded-lg border border-[var(--error)] bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-[var(--error)]">
+                  借調數量（{adjQty}）已超過來源單「{selectedBorrowCandidate.customer_name}」可借餘額（
+                  {selectedBorrowCandidate.available_to_borrow} {selectedBorrowCandidate.unit}），請調降數量。
+                </div>
+              )}
+            </div>
 
             {/* 分支 2：有庫存追加 → 選擇扣帳廠區 */}
             {adjMode === "stock_add" && (
@@ -742,6 +772,9 @@ export function ShippingFulfillModal({
                           onClick={() => {
                             setSelectedBorrowId(c.id);
                             setAdjShipDate(c.ship_date);
+                            if (c.available_to_borrow > 0 && adjQty > c.available_to_borrow) {
+                              setAdjQty(c.available_to_borrow);
+                            }
                           }}
                           className={`w-full rounded-lg border p-2 text-left text-[11px] transition-colors ${
                             picked
@@ -754,21 +787,33 @@ export function ShippingFulfillModal({
                               {c.customer_name}
                               {c.shanghua_mo_no ? ` · ${c.shanghua_mo_no}` : ""}
                             </span>
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                c.status === "已完成"
-                                  ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                  : "bg-[var(--secondary)] text-[var(--muted-foreground)]"
-                              }`}
-                            >
-                              {c.status}
-                            </span>
+                            <div className="shrink-0 flex items-center gap-1">
+                              {c.match_hint && (
+                                <span className="rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                                  {c.match_hint}
+                                </span>
+                              )}
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  c.status === "已完成"
+                                    ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                    : "bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                                }`}
+                              >
+                                {c.status}
+                              </span>
+                            </div>
                           </div>
+                          {c.match_type && c.match_type !== "exact" && (
+                            <div className="mt-0.5 truncate text-[10px] text-[var(--secondary-foreground)]">
+                              來源品項：<span className="font-mono font-semibold">{c.sku}</span> · {c.spec_summary}
+                            </div>
+                          )}
                           <div className="mt-0.5 flex items-center justify-between font-mono text-[10px] text-[var(--muted-foreground)]">
                             <span>
                               {c.factory_code} · 交期 {c.ship_date}
                             </span>
-                            <span>
+                            <span className="font-bold text-[var(--foreground)]">
                               可借 {c.available_to_borrow} / {c.total_qty} {c.unit}
                             </span>
                           </div>

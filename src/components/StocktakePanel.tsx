@@ -241,6 +241,18 @@ export function StocktakePanel({
   }, [groups, myGroupIds, myLeaderGroupIds]);
 
   const canManageImportExport = isAdmin || canApproveAudit || myLeaderGroupIds.length > 0;
+  const myAssignedGroups = useMemo(
+    () =>
+      groups.filter(
+        (g) => myGroupIds.includes(g.id) || myLeaderGroupIds.includes(g.id)
+      ),
+    [groups, myGroupIds, myLeaderGroupIds]
+  );
+  const isMemberFullyLocked = Boolean(
+    !isAdmin &&
+      myAssignedGroups.length > 0 &&
+      myAssignedGroups.every((g) => g.is_confirmed)
+  );
 
   const openEntryDetail = async (entry: StocktakeEntryItem) => {
     setDetailEntry(entry);
@@ -267,7 +279,18 @@ export function StocktakePanel({
       setBanner({ kind: "err", text: "請先建立盤點批次" });
       return;
     }
-    const defGroup = myPrimaryGroup ?? groups[0] ?? null;
+    if (isMemberFullyLocked) {
+      setBanner({
+        kind: "err",
+        text: "您所屬的盤點小組已由組長確認無誤並鎖定，組員不可再新增盤點內容（如需調整請聯繫組長解鎖）",
+      });
+      return;
+    }
+    const defGroup = isAdmin
+      ? myPrimaryGroup ?? groups[0] ?? null
+      : myAssignedGroups.find((g) => !g.is_confirmed) ??
+        groups.find((g) => !g.is_confirmed) ??
+        null;
     setAddGroupId(defGroup?.id ?? "");
     setAddSite(defGroup?.default_site_code || activeSites[0]?.code || "JS1");
     setAddUnlisted(false);
@@ -329,6 +352,11 @@ export function StocktakePanel({
   const handleSaveEntry = async (continueNext: boolean) => {
     if (!activeSession) return;
     setAddError("");
+    const pickedGrp = groups.find((g) => g.id === addGroupId);
+    if (!isAdmin && pickedGrp?.is_confirmed) {
+      setAddError(`「${pickedGrp.group_name}」已由組長確認鎖定，組員不可再新增盤點紀錄`);
+      return;
+    }
     if (!addUnlisted && !addSku) {
       setAddError("請先搜尋並點選產品編號");
       return;
@@ -926,7 +954,9 @@ export function StocktakePanel({
             detailEntry.counted_by === operatorName)))
   );
   const canCheckDetail = Boolean(
-    detailEntry && (isAdmin || myLeaderGroupIds.includes(detailEntry.group_id || ""))
+    detailEntry &&
+      (isAdmin ||
+        (!detailGroup?.is_confirmed && myLeaderGroupIds.includes(detailEntry.group_id || "")))
   );
 
   // 未分組紀錄（供小組概況最下方顯示）
@@ -992,12 +1022,21 @@ export function StocktakePanel({
 
             <button
               type="button"
-              disabled={!isOnline || !activeSession}
+              disabled={!isOnline || !activeSession || isMemberFullyLocked}
               onClick={openAddModal}
               className="hidden md:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
             >
-              <Plus className="h-3.5 w-3.5" />
-              新增盤點
+              {isMemberFullyLocked ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  已確認鎖定
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" />
+                  新增盤點
+                </>
+              )}
             </button>
           </div>
 
@@ -1078,6 +1117,16 @@ export function StocktakePanel({
           <div>
             請至 Supabase SQL Editor 執行 <code>supabase/migrations/014_stocktake_sessions.sql</code> 後重新整理。
           </div>
+        </div>
+      )}
+
+      {/* 組長確認鎖定提示條（鎖定後組員不可新增、修改或刪除） */}
+      {isMemberFullyLocked && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
+          <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+          <span>
+            您所屬的盤點小組已由組長確認無誤並鎖定，組員不可再新增、修改或刪除盤點內容（如需調整請聯繫組長解鎖）。
+          </span>
         </div>
       )}
 
@@ -1556,8 +1605,9 @@ export function StocktakePanel({
                   className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold disabled:opacity-80"
                 >
                   {groups.map((g) => (
-                    <option key={g.id} value={g.id}>
+                    <option key={g.id} value={g.id} disabled={!isAdmin && g.is_confirmed}>
                       {g.group_name}
+                      {g.is_confirmed ? "（組長已鎖定）" : ""}
                     </option>
                   ))}
                 </select>
@@ -1858,8 +1908,11 @@ export function StocktakePanel({
             </div>
 
             {detailGroup?.is_confirmed && !isAdmin && (
-              <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-800">
-                此小組已由組長（{detailGroup.confirmed_by}）確認鎖定，如需修正請聯繫組長解鎖。
+              <div className="flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                <span>
+                  本組已由組長（{detailGroup.confirmed_by}）確認無誤並鎖定，組員不可再修改或刪除盤點內容（如需調整請聯繫組長解鎖）。
+                </span>
               </div>
             )}
 
@@ -2407,12 +2460,21 @@ export function StocktakePanel({
       {activeSession && (
         <button
           type="button"
-          disabled={!isOnline}
+          disabled={!isOnline || isMemberFullyLocked}
           onClick={openAddModal}
-          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-40"
+          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-45"
         >
-          <Plus className="h-4 w-4" />
-          新增盤點
+          {isMemberFullyLocked ? (
+            <>
+              <Lock className="h-4 w-4" />
+              已確認鎖定
+            </>
+          ) : (
+            <>
+              <Plus className="h-4 w-4" />
+              新增盤點
+            </>
+          )}
         </button>
       )}
     </div>

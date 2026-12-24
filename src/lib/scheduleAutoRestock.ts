@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getBomComponents } from "@/lib/bom";
+import { recordAuditLog } from "@/lib/auditLog";
 import {
   normalizeDeliveryMethod,
   type DeliveryMethod,
@@ -210,4 +211,67 @@ export async function adjustBorrowedScheduleOnRepay(
     .from("production_schedules")
     .update({ borrowed_qty: nextBorrowed })
     .eq("id", sourceId);
+}
+
+/**
+ * 撤銷出貨（排程或臨單自取退回）時，自動檢查當初出貨衍生開立之「追加排程 / 借調補單」：
+ * - 尚未完工（status !== "已完成"）→ 自動作廢；若為借調補單並同步扣回原客戶單之 borrowed_qty（消除黃標）
+ * - 已製作完成 → 保留不硬作廢，回傳提醒文字供生管／管理者手動核對
+ */
+export async function cleanupSpawnedSchedulesOnUnship(
+  supabase: SupabaseClient,
+  sourceId: string,
+  operatorName: string,
+  reason: string
+): Promise<{ voidedCount: number; completedWarnings: string[] }> {
+  const cleanSourceId = (sourceId || "").trim();
+  if (!cleanSourceId) return { voidedCount: 0, completedWarnings: [] };
+
+  const { data: spawnedRows } = await supabase
+    .from("production_schedules")
+    .select("*")
+    .eq("is_voided", false)
+    .like("idempotency_key", `spawn_%_${cleanSourceId}_%`);
+
+  let voidedCount = 0;
+  const completedWarnings: string[] = [];
+
+  for (const row of spawnedRows ?? []) {
+    const qty = Math.max(0, (row.main_qty ?? 0) + (row.part_qty ?? 0));
+    const isRepay = isRepayCustomerSchedule(row);
+    const kindLabel = isRepay ? "借調補單" : "追加排程";
+
+    if (row.status === "已完成") {
+      completedWarnings.push(
+        `「${row.customer_name || "客戶"}」之衍生${kindLabel}（${row.sku || "-"} ×${qty}）已完工，未自動作廢，請生管手動確認`
+      );
+      continue;
+    }
+
+    const { error: voidErr } = await supabase
+      .from("production_schedules")
+      .update({
+        is_voided: true,
+        voided_by: operatorName,
+        void_reason: `原出貨單撤銷出貨自動取消衍生${kindLabel}：${reason}`,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", row.id);
+
+    if (!voidErr) {
+      if (isRepay) {
+        await adjustBorrowedScheduleOnRepay(supabase, row as ScheduleRestockRow, "close");
+      }
+      await recordAuditLog(supabase, {
+        ref_type: "schedule",
+        ref_id: String(row.id),
+        action_label: `連動取消${kindLabel}`,
+        detail_text: `因原出貨單撤銷出貨自動作廢（${row.customer_name || "-"} · ${row.sku || "-"} ×${qty}）｜原因：${reason}`,
+        operator_name: operatorName,
+      });
+      voidedCount += 1;
+    }
+  }
+
+  return { voidedCount, completedWarnings };
 }

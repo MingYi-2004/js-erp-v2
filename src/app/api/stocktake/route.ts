@@ -303,7 +303,7 @@ export async function POST(req: NextRequest) {
       }
       const qty = Math.max(0, Math.round(Number(body.qty ?? 0)));
 
-      // 自動解析所屬小組（若前端已帶 group_id 直接單筆查詢，省去掃描整張分組表）
+      // 自動解析所屬小組（非管理者須受所屬分組與組長確認鎖定限制）
       let targetGroup: StocktakeGroupItem | null = null;
       if (body.group_id) {
         const { data: oneGroup } = await supabase
@@ -313,7 +313,31 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
         targetGroup = (oneGroup as StocktakeGroupItem | null) ?? null;
       }
-      if (!targetGroup) {
+      if (!isAdmin) {
+        const { data: groupsData } = await supabase
+          .from("stocktake_groups")
+          .select("*")
+          .eq("session_id", sessionId);
+        const allSessGroups = (groupsData ?? []) as StocktakeGroupItem[];
+        const myAssigned = allSessGroups.filter(
+          (g) =>
+            (Array.isArray(g.member_names) && g.member_names.includes(userName)) ||
+            (Array.isArray(g.leader_names) && g.leader_names.includes(userName))
+        );
+        if (
+          targetGroup &&
+          myAssigned.length > 0 &&
+          !myAssigned.some((g) => g.id === targetGroup?.id)
+        ) {
+          return NextResponse.json(
+            { error: "您僅可新增自己所屬盤點小組的盤點紀錄" },
+            { status: 403 }
+          );
+        }
+        if (!targetGroup && myAssigned.length > 0) {
+          targetGroup = myAssigned.find((g) => !g.is_confirmed) ?? myAssigned[0] ?? null;
+        }
+      } else if (!targetGroup) {
         const { data: groupsData } = await supabase
           .from("stocktake_groups")
           .select("*")
@@ -327,7 +351,9 @@ export async function POST(req: NextRequest) {
 
       if (targetGroup?.is_confirmed && !isAdmin) {
         return NextResponse.json(
-          { error: `「${targetGroup.group_name}」已由組長確認鎖定，如需補登請聯繫組長或管理者解鎖` },
+          {
+            error: `「${targetGroup.group_name}」已由組長確認鎖定，組員不可再新增、修改或刪除盤點內容`,
+          },
           { status: 400 }
         );
       }
@@ -513,6 +539,12 @@ export async function PATCH(req: NextRequest) {
     if (body.action === "toggle_check") {
       if (!isAdmin && !isGroupLeader) {
         return NextResponse.json({ error: "僅指派組長或管理者可標記抽查" }, { status: 403 });
+      }
+      if (groupRow?.is_confirmed && !isAdmin) {
+        return NextResponse.json(
+          { error: `「${groupRow.group_name}」已確認鎖定，如需變更抽查狀態請先解鎖` },
+          { status: 400 }
+        );
       }
       const nextChecked = !entry.is_checked;
       const { data: updated, error: upErr } = await supabase

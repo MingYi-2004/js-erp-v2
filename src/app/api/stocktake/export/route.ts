@@ -130,7 +130,90 @@ export async function GET(req: NextRequest) {
       return row;
     });
 
-    // 工作表 2：逐筆盤點紀錄明細（含抽查狀態與修正前原數）
+    // 工作表 2：已盤點數量彙總（僅含實際有盤點紀錄的品項，同產編多筆自動加總，含臨時新品）
+    interface CountedAgg {
+      key: string;
+      isUnlisted: boolean;
+      sku: string;
+      nature: string;
+      attribute: string;
+      spec_summary: string;
+      unit: string;
+      entryCount: number;
+      siteQtys: Map<string, number>;
+      totalQty: number;
+      groups: string[];
+      counters: string[];
+      notes: string[];
+    }
+    const countedAggMap = new Map<string, CountedAgg>();
+    const catalogBySku = new Map<string, CatalogExportRow>();
+    for (const c of catalogRes.data) {
+      catalogBySku.set(c.sku, c);
+    }
+
+    for (const e of entries) {
+      const isUnlisted = Boolean(e.is_unlisted || !e.sku);
+      const key = isUnlisted ? `UNLISTED::${e.spec_summary}` : e.sku;
+      const cat = !isUnlisted ? catalogBySku.get(e.sku) : undefined;
+      let agg = countedAggMap.get(key);
+      if (!agg) {
+        agg = {
+          key,
+          isUnlisted,
+          sku: isUnlisted ? "(臨時新品)" : e.sku,
+          nature: cat?.nature || e.nature || "",
+          attribute: cat?.attribute || e.attribute || "",
+          spec_summary: cat?.spec_summary || e.spec_summary || e.sku,
+          unit: cat?.unit || e.unit || "只",
+          entryCount: 0,
+          siteQtys: new Map<string, number>(),
+          totalQty: 0,
+          groups: [],
+          counters: [],
+          notes: [],
+        };
+        countedAggMap.set(key, agg);
+      }
+      const qVal = Number(e.qty ?? 0);
+      agg.entryCount += 1;
+      agg.siteQtys.set(e.site_code, (agg.siteQtys.get(e.site_code) ?? 0) + qVal);
+      agg.totalQty += qVal;
+      const grpName = (e.group_name || "未分組").trim();
+      if (grpName && !agg.groups.includes(grpName)) agg.groups.push(grpName);
+      const counter = (e.counted_by || "").trim();
+      if (counter && !agg.counters.includes(counter)) agg.counters.push(counter);
+      const note = (e.note || "").trim();
+      if (note && !agg.notes.includes(note)) agg.notes.push(note);
+    }
+
+    const countedSummaryRows = Array.from(countedAggMap.values())
+      .sort((a, b) => {
+        if (a.isUnlisted !== b.isUnlisted) return a.isUnlisted ? 1 : -1;
+        return a.sku.localeCompare(b.sku);
+      })
+      .map((agg, idx) => {
+        const row: Record<string, string | number> = {
+          序號: idx + 1,
+          產品編號: agg.sku,
+          類別: agg.nature,
+          屬性: agg.attribute,
+          產品規格: agg.spec_summary,
+          單位: agg.unit,
+          盤點筆數: agg.entryCount,
+        };
+        for (const s of activeSites) {
+          const colName = `${s.name}(${s.code})`;
+          row[colName] = agg.siteQtys.has(s.code) ? agg.siteQtys.get(s.code) ?? 0 : "";
+        }
+        row["總盤點數量"] = agg.totalQty;
+        row["盤點小組"] = agg.groups.join("、");
+        row["盤點人員"] = agg.counters.join("、");
+        row["備註彙整"] = agg.notes.join("；");
+        return row;
+      });
+
+    // 工作表 3：逐筆盤點紀錄明細（含抽查狀態與修正前原數）
     const detailRows = entries.map((e, idx) => ({
       序號: idx + 1,
       盤點時間: formatTwTime(e.created_at),
@@ -164,6 +247,27 @@ export async function GET(req: NextRequest) {
       { wch: 24 },
     ];
     XLSX.utils.book_append_sheet(wb, wsSummary, "數量統整");
+
+    const wsCountedSummary = XLSX.utils.json_to_sheet(
+      countedSummaryRows.length > 0
+        ? countedSummaryRows
+        : [{ 說明: "目前本批次尚無任何已盤點紀錄，開始盤點後此分頁將自動彙總同產編總數量。" }]
+    );
+    wsCountedSummary["!cols"] = [
+      { wch: 7 },
+      { wch: 18 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 42 },
+      { wch: 6 },
+      { wch: 10 },
+      ...activeSites.map(() => ({ wch: 12 })),
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 26 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsCountedSummary, "已盤點數量彙總");
 
     const wsDetail = XLSX.utils.json_to_sheet(
       detailRows.length > 0

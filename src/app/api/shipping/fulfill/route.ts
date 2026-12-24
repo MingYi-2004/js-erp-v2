@@ -4,6 +4,8 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
 import { getBomComponents } from "@/lib/bom";
 import { recordAuditLog } from "@/lib/auditLog";
+import { stripActualShippedTag } from "@/lib/orderGrouping";
+import { cleanupSpawnedSchedulesOnUnship } from "@/lib/scheduleAutoRestock";
 
 type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer" | "notify_planner";
 
@@ -122,11 +124,12 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      action?: "fulfill" | "switch_to_driver" | "unship";
+      action?: "fulfill" | "switch_to_driver" | "unship" | "convert_reservation_delivery";
       channel?: "pickup" | "driver" | "carrier";
       source_type?: "schedule" | "reservation";
       source_id?: string;
       source_ids?: string[];
+      target_method?: "外務配送" | "外車配送";
       reason?: string;
       operator_name?: string;
       note?: string;
@@ -185,6 +188,9 @@ export async function POST(req: NextRequest) {
       }
 
       let reversedTxCount = 0;
+      let voidedSpawnedCount = 0;
+      const completedSpawnedWarnings: string[] = [];
+
       for (const sched of shippedRows) {
         const method = String(sched.delivery_method || "");
         const nextShippingStatus =
@@ -196,6 +202,7 @@ export async function POST(req: NextRequest) {
             ? "dispatched"
             : "ready_dispatch";
 
+        const cleanedDispatchNote = stripActualShippedTag(sched.dispatch_note);
         const { error: updErr } = await supabase
           .from("production_schedules")
           .update({
@@ -203,6 +210,7 @@ export async function POST(req: NextRequest) {
             shipped_at: null,
             shipped_by: "",
             carrier_batch_id: "",
+            dispatch_note: cleanedDispatchNote,
             updated_at: new Date().toISOString(),
           })
           .eq("id", sched.id);
@@ -246,6 +254,16 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        // 若當初出貨同時開立了「追加排程／借調補單」，未完工者一併自動作廢並還原借調黃標
+        const spawnClean = await cleanupSpawnedSchedulesOnUnship(
+          supabase,
+          String(sched.id),
+          operator,
+          reason
+        );
+        voidedSpawnedCount += spawnClean.voidedCount;
+        completedSpawnedWarnings.push(...spawnClean.completedWarnings);
+
         await recordAuditLog(supabase, {
           ref_type: "schedule",
           ref_id: sched.id,
@@ -260,7 +278,9 @@ export async function POST(req: NextRequest) {
               : nextShippingStatus === "dispatched"
               ? "已派單"
               : "待派單"
-          }」｜原因：${reason}`,
+          }」｜原因：${reason}${
+            spawnClean.voidedCount > 0 ? `｜連動取消衍生單 ${spawnClean.voidedCount} 筆` : ""
+          }`,
           operator_name: operator,
         });
       }
@@ -269,6 +289,159 @@ export async function POST(req: NextRequest) {
         ok: true,
         count: shippedRows.length,
         reversedTxCount,
+        voidedSpawnedCount,
+        spawnedWarning: completedSpawnedWarnings.join("；"),
+      });
+    }
+
+    // 臨單自取（客戶預扣）臨時改轉「外務配送」或「外車配送」：扣庫備貨並直接轉入對應配送清單
+    if (body.action === "convert_reservation_delivery") {
+      const targetMethod = body.target_method;
+      if (targetMethod !== "外務配送" && targetMethod !== "外車配送") {
+        return NextResponse.json(
+          { error: "轉派目標僅支援「外務配送」或「外車配送」" },
+          { status: 400 }
+        );
+      }
+      const targetIds = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(body.source_ids) ? body.source_ids : []),
+            ...(body.source_id ? [body.source_id] : []),
+          ]
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        )
+      );
+      if (targetIds.length === 0) {
+        return NextResponse.json({ error: "請至少勾選一筆臨單自取項目" }, { status: 400 });
+      }
+
+      const { data: resvRows, error: resvErr } = await supabase
+        .from("reservations")
+        .select("*")
+        .in("id", targetIds);
+      if (resvErr) return NextResponse.json({ error: resvErr.message }, { status: 500 });
+
+      const activeResvs = (resvRows ?? []).filter(
+        (r) => !r.is_voided && Number(r.remaining_qty ?? 0) > 0 && r.status !== "已出完"
+      );
+      if (activeResvs.length === 0) {
+        return NextResponse.json(
+          { error: "找不到可轉派的有效臨單自取項目（可能已結單或作廢）" },
+          { status: 400 }
+        );
+      }
+
+      const { allActive: validSites, factories: validFactories } = await getActiveSiteSets(supabase);
+      const defaultFactory = Array.from(validFactories)[0] || "JS1";
+      const skus = Array.from(
+        new Set(activeResvs.map((r) => String(r.sku || "").trim()).filter(Boolean))
+      );
+      const catMap = new Map<string, { attribute: string; spec_summary: string }>();
+      if (skus.length > 0) {
+        const { data: cats } = await supabase
+          .from("product_catalog")
+          .select("sku, attribute, spec_summary")
+          .in("sku", skus);
+        for (const c of cats ?? []) {
+          catMap.set(c.sku, { attribute: c.attribute || "", spec_summary: c.spec_summary || c.sku });
+        }
+      }
+
+      const batchKey = `res2del_${Date.now()}`;
+      const extraNote = (body.note || "").trim();
+      const targetShippingStatus =
+        targetMethod === "外車配送" ? "ready_carrier" : "ready_dispatch";
+
+      let convertedCount = 0;
+      for (let i = 0; i < activeResvs.length; i += 1) {
+        const r = activeResvs[i];
+        const qty = Math.max(1, Math.floor(Number(r.remaining_qty ?? 0)));
+        const sku = String(r.sku || "").trim();
+        const siteCode = validSites.has(String(r.site_code || "").toUpperCase())
+          ? String(r.site_code).toUpperCase()
+          : defaultFactory;
+        const cat = catMap.get(sku);
+        const isPart = cat?.attribute === "配件";
+        const specText = cat?.spec_summary || sku;
+
+        // 1. 立即自廠房／倉庫扣庫備貨
+        await execBomAwareStock({
+          supabase,
+          sku,
+          siteCode,
+          action: "出貨",
+          qty,
+          operatorName: operator,
+          refType: "RESERVATION",
+          refId: r.id,
+          note: `臨單自取改轉${targetMethod}扣庫備貨 · ${r.customer_project}${
+            extraNote ? `｜${extraNote}` : ""
+          }`,
+        });
+
+        // 2. 預扣單結案
+        await supabase
+          .from("reservations")
+          .update({
+            remaining_qty: 0,
+            status: "已出完",
+          })
+          .eq("id", r.id);
+
+        // 3. 建立已完工待派／待裝車之配送單據（同批共用 idempotency_key 保持合併卡片）
+        const { data: createdSched, error: insErr } = await supabase
+          .from("production_schedules")
+          .insert({
+            factory_code: siteCode,
+            ship_date: r.due_date || getTaiwanTodayIso(),
+            customer_name: r.customer_project || "臨單客戶",
+            shanghua_mo_no: r.mo_no || r.sales_order_no || "",
+            main_qty: isPart ? 0 : qty,
+            part_qty: isPart ? qty : 0,
+            spec_note: `${specText}｜臨單轉${targetMethod}（已由 ${siteCode} 扣庫備貨）${
+              extraNote ? `｜${extraNote}` : ""
+            }`,
+            delivery_method: targetMethod,
+            order_purpose: "customer",
+            shipping_status: targetShippingStatus,
+            status: "已完成",
+            confirmed_by: operator,
+            created_by: operator,
+            sku,
+            idempotency_key: `${batchKey}_${i}`,
+          })
+          .select("id")
+          .single();
+
+        if (insErr) {
+          return NextResponse.json({ error: insErr.message }, { status: 500 });
+        }
+
+        await recordAuditLog(supabase, {
+          ref_type: "reservation",
+          ref_id: r.id,
+          action_label: `臨單改轉${targetMethod}`,
+          detail_text: `${r.customer_project} · ${sku} ×${qty} 已由 ${siteCode} 扣庫並轉入${targetMethod}`,
+          operator_name: operator,
+        });
+        if (createdSched?.id) {
+          await recordAuditLog(supabase, {
+            ref_type: "schedule",
+            ref_id: String(createdSched.id),
+            action_label: `由臨單自取轉入${targetMethod}`,
+            detail_text: `${r.customer_project} · ${sku} ×${qty}（已由 ${siteCode} 扣庫備貨）`,
+            operator_name: operator,
+          });
+        }
+        convertedCount += 1;
+      }
+
+      return NextResponse.json({
+        ok: true,
+        count: convertedCount,
+        target_method: targetMethod,
       });
     }
 
@@ -381,6 +554,54 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // 若選擇借調其他客戶單，先於結單原單前驗證來源單存在且借調數量未超過可借餘額（防呆）
+    let preloadedBorrowSrc: {
+      id: string;
+      factory_code: string;
+      ship_date: string;
+      customer_name: string;
+      shanghua_mo_no: string | null;
+      sku: string | null;
+      main_qty: number | null;
+      part_qty: number | null;
+      spec_note: string | null;
+      borrowed_qty: number | null;
+      is_voided: boolean;
+    } | null = null;
+    if (adjMode === "borrow_customer") {
+      const preBorrowId = (body.borrow_from_schedule_id || "").trim();
+      const preBorrowQty = Math.max(0, Math.floor(Number(body.adj_qty || 0)));
+      if (!preBorrowId || preBorrowQty <= 0) {
+        return NextResponse.json(
+          { error: "請選擇被借調的客戶製單並填寫大於 0 的借調數量" },
+          { status: 400 }
+        );
+      }
+      const { data: borrowSrc } = await supabase
+        .from("production_schedules")
+        .select(
+          "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, borrowed_qty, is_voided"
+        )
+        .eq("id", preBorrowId)
+        .maybeSingle();
+
+      if (!borrowSrc || borrowSrc.is_voided) {
+        return NextResponse.json({ error: "找不到被借調的來源客戶製單" }, { status: 404 });
+      }
+      const totalQty = Math.max(0, (borrowSrc.main_qty ?? 0) + (borrowSrc.part_qty ?? 0));
+      const alreadyBorrowed = Math.max(0, Number(borrowSrc.borrowed_qty ?? 0));
+      const maxBorrowable = Math.max(0, totalQty - alreadyBorrowed);
+      if (preBorrowQty > maxBorrowable) {
+        return NextResponse.json(
+          {
+            error: `借調數量（${preBorrowQty}）超過「${borrowSrc.customer_name}」目前可借餘額（${maxBorrowable}），請調降數量或改選其他客戶單`,
+          },
+          { status: 400 }
+        );
+      }
+      preloadedBorrowSrc = borrowSrc;
+    }
+
     let customerName = "";
     let primarySku = "";
     let primarySite = defaultFactory;
@@ -438,6 +659,10 @@ export async function POST(req: NextRequest) {
           : orderedQty;
 
       if (shipOriginalNow) {
+        const cleanExistingDispatchNote = stripActualShippedTag(sched.dispatch_note);
+        const qtyTag = actualQty !== orderedQty ? `[實出:${actualQty}/${orderedQty}]` : "";
+        const nextDispatchNote = [cleanExistingDispatchNote, qtyTag].filter(Boolean).join("｜");
+
         const { error: updErr } = await supabase
           .from("production_schedules")
           .update({
@@ -445,11 +670,16 @@ export async function POST(req: NextRequest) {
             shipped_at: new Date().toISOString(),
             shipped_by: operator,
             delivery_issue: "",
+            ...(qtyTag ? { dispatch_note: nextDispatchNote } : {}),
           })
           .eq("id", sourceId);
         if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
 
-        summaryParts.push(`${channelLabel}出貨結單（實出 ${actualQty}）`);
+        summaryParts.push(
+          actualQty !== orderedQty
+            ? `${channelLabel}出貨結單（實出 ${actualQty}／原訂 ${orderedQty}）`
+            : `${channelLabel}出貨結單（實出 ${actualQty}）`
+        );
 
         // 排程成品現場減量 → 多出來的自動入回廠房庫存
         const reducedDiff = orderedQty - actualQty;
@@ -642,6 +872,7 @@ export async function POST(req: NextRequest) {
           sku: adjSku,
           status: "待排",
           created_by: operator,
+          idempotency_key: `spawn_add_${sourceId}_${Date.now()}`,
         })
         .select()
         .single();
@@ -657,25 +888,29 @@ export async function POST(req: NextRequest) {
       }
       summaryParts.push(`已自動開立排程製單（${targetFactory} · ${adjQty}）`);
     } else if (adjMode === "borrow_customer") {
-      const borrowId = (body.borrow_from_schedule_id || "").trim();
-      if (!borrowId || adjQty <= 0) {
+      const borrowSrc = preloadedBorrowSrc;
+      if (!borrowSrc || adjQty <= 0) {
         return NextResponse.json(
           { error: "請選擇被借調的客戶製單並填寫借調數量" },
           { status: 400 }
         );
       }
 
-      const { data: borrowSrc } = await supabase
-        .from("production_schedules")
-        .select("*")
-        .eq("id", borrowId)
-        .maybeSingle();
-
-      if (!borrowSrc || borrowSrc.is_voided) {
-        return NextResponse.json({ error: "找不到被借調的來源客戶製單" }, { status: 404 });
+      const srcSku = (borrowSrc.sku || "").trim();
+      let repaySku = srcSku || adjSku;
+      let crossBomNote = "";
+      if (srcSku && adjSku && srcSku !== adjSku) {
+        const srcBom = await getBomComponents(supabase, srcSku);
+        if (srcBom.some((c) => c.child_sku === adjSku)) {
+          // 從套件（A/A-）中拆借單體（B 槽體 / C 蓋板）：僅需補製該單體，無須重做整套
+          repaySku = adjSku;
+          crossBomNote = `（自套件 ${srcSku} 拆借單體 ${adjSku}）`;
+        } else {
+          repaySku = srcSku;
+          crossBomNote = `（跨規格借調 ${srcSku}）`;
+        }
       }
 
-      const repaySku = (borrowSrc.sku || adjSku || "").trim();
       const { data: cat } = repaySku
         ? await supabase
             .from("product_catalog")
@@ -704,7 +939,7 @@ export async function POST(req: NextRequest) {
           shanghua_mo_no: borrowSrc.shanghua_mo_no || "",
           main_qty: isPart ? 0 : adjQty,
           part_qty: isPart ? adjQty : 0,
-          spec_note: `${specText}｜借調補單（被 ${customerName} 現場借調 ${adjQty}）${
+          spec_note: `${specText}｜借調補單（被 ${customerName} 現場借調 ${adjQty}${crossBomNote}）${
             note ? `｜${note}` : ""
           }`,
           delivery_method: "補單製作",
@@ -714,6 +949,7 @@ export async function POST(req: NextRequest) {
           sku: repaySku,
           status: "待排",
           created_by: operator,
+          idempotency_key: `spawn_borrow_${sourceId}_${Date.now()}`,
         })
         .select()
         .single();

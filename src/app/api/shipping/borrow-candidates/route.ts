@@ -20,6 +20,39 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = getSupabaseServerClient();
+
+    // 支援線槽套件（A / A-）與單體（B 槽體 / C 蓋板）跨編碼借調搜尋
+    const relatedSkus = new Set<string>();
+    const bomParentSkus = new Set<string>();
+    const bomChildSkus = new Set<string>();
+    if (sku) {
+      relatedSkus.add(sku);
+      const [asParentRes, asChildRes] = await Promise.all([
+        supabase
+          .from("sku_bom_components")
+          .select("child_sku")
+          .eq("parent_sku", sku),
+        supabase
+          .from("sku_bom_components")
+          .select("parent_sku")
+          .eq("child_sku", sku),
+      ]);
+      for (const row of asParentRes.data ?? []) {
+        const child = String(row.child_sku || "").trim();
+        if (child && child !== sku) {
+          relatedSkus.add(child);
+          bomChildSkus.add(child);
+        }
+      }
+      for (const row of asChildRes.data ?? []) {
+        const parent = String(row.parent_sku || "").trim();
+        if (parent && parent !== sku) {
+          relatedSkus.add(parent);
+          bomParentSkus.add(parent);
+        }
+      }
+    }
+
     let query = supabase
       .from("production_schedules")
       .select(
@@ -30,10 +63,10 @@ export async function GET(req: NextRequest) {
       .neq("shipping_status", "shipped")
       .neq("shipping_status", "closed_restock")
       .order("ship_date", { ascending: false })
-      .limit(80);
+      .limit(100);
 
-    if (sku) {
-      query = query.eq("sku", sku);
+    if (relatedSkus.size > 0) {
+      query = query.in("sku", Array.from(relatedSkus));
     }
     if (excludeId) {
       query = query.neq("id", excludeId);
@@ -59,20 +92,39 @@ export async function GET(req: NextRequest) {
 
     const enriched = rows
       .map((r) => {
+        const rowSku = String(r.sku || "").trim();
         const totalQty = (r.main_qty ?? 0) + (r.part_qty ?? 0);
         const alreadyBorrowed = Number(r.borrowed_qty ?? 0);
         const availableToBorrow = Math.max(0, totalQty - alreadyBorrowed);
-        const cat = catMap.get(String(r.sku || "").trim());
+        const cat = catMap.get(rowSku);
+        const matchType: "exact" | "bom_parent" | "bom_child" =
+          !sku || rowSku === sku
+            ? "exact"
+            : bomParentSkus.has(rowSku)
+            ? "bom_parent"
+            : "bom_child";
+        const matchHint =
+          matchType === "bom_parent"
+            ? "套件含此單體"
+            : matchType === "bom_child"
+            ? "同規格單體"
+            : "";
         return {
           ...r,
           total_qty: totalQty,
           available_to_borrow: availableToBorrow,
           spec_summary: cat?.spec_summary || r.spec_note || r.sku,
           unit: cat?.unit || "支",
+          match_type: matchType,
+          match_hint: matchHint,
         };
       })
       .filter((r) => r.available_to_borrow > 0)
       .sort((a, b) => {
+        // 同料號精準比對優先於跨套件／單體
+        const exactA = a.match_type === "exact" ? 0 : 1;
+        const exactB = b.match_type === "exact" ? 0 : 1;
+        if (exactA !== exactB) return exactA - exactB;
         const doneA = a.status === "已完成" ? 0 : 1;
         const doneB = b.status === "已完成" ? 0 : 1;
         if (doneA !== doneB) return doneA - doneB;

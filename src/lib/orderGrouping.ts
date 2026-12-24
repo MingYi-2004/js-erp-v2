@@ -36,6 +36,21 @@ export function formatOrderMmDd(iso?: string | null): string {
   return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
+export function parseActualShippedQty(
+  dispatchNote?: string | null
+): { actualQty: number; orderedQty: number } | null {
+  const m = /\[實出:(\d+)\/(\d+)\]/.exec(dispatchNote || "");
+  if (!m) return null;
+  return { actualQty: Number(m[1]), orderedQty: Number(m[2]) };
+}
+
+export function stripActualShippedTag(dispatchNote?: string | null): string {
+  return (dispatchNote || "")
+    .replace(/\s*\[實出:\d+\/\d+\]\s*/g, " ")
+    .replace(/^[｜|\s]+|[｜|\s]+$/g, "")
+    .trim();
+}
+
 export interface GroupedScheduleOrder<T extends ProductionScheduleItem = ProductionScheduleItem> {
   groupKey: string;
   customer_name: string;
@@ -89,8 +104,8 @@ export function groupScheduleOrders<T extends ProductionScheduleItem>(
       if (!existing.assigned_driver && item.assigned_driver) {
         existing.assigned_driver = item.assigned_driver;
       }
-      if (!existing.dispatch_note && item.dispatch_note) {
-        existing.dispatch_note = item.dispatch_note;
+      if (!existing.dispatch_note && stripActualShippedTag(item.dispatch_note)) {
+        existing.dispatch_note = stripActualShippedTag(item.dispatch_note);
       }
       if (!existing.delivery_issue && item.delivery_issue) {
         existing.delivery_issue = item.delivery_issue;
@@ -113,7 +128,7 @@ export function groupScheduleOrders<T extends ProductionScheduleItem>(
         delivery_method: normalizeDeliveryMethod(item.delivery_method),
         factory_codes: item.factory_code ? [item.factory_code] : [],
         assigned_driver: item.assigned_driver || "",
-        dispatch_note: item.dispatch_note || "",
+        dispatch_note: stripActualShippedTag(item.dispatch_note),
         delivery_issue: item.delivery_issue || "",
         carrier_name: item.carrier_name || "",
         carrier_plate: item.carrier_plate || "",

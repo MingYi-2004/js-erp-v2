@@ -28,12 +28,14 @@ import {
 import {
   formatOrderMmDd,
   groupScheduleOrders,
+  parseActualShippedQty,
   parseProjectAndSpecText,
   type GroupedScheduleOrder,
 } from "@/lib/orderGrouping";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
+  getSiteLabel,
   type ProductionScheduleItem,
   type SiteItem,
 } from "@/types/erp";
@@ -113,15 +115,28 @@ export function CarrierDeliveryPanel({
         operator_name: operatorName,
       }),
     });
-    const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    const json = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      voidedSpawnedCount?: number;
+      spawnedWarning?: string;
+    };
     if (!res.ok || !json.ok) {
       setBanner({ kind: "err", text: json.error || "撤銷出貨失敗" });
       return;
     }
+    const extraMsg = [
+      json.voidedSpawnedCount
+        ? `（已連動自動作廢 ${json.voidedSpawnedCount} 張未完工衍生單）`
+        : "",
+      json.spawnedWarning ? `⚠️ ${json.spawnedWarning}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     setActiveOrderKey(null);
     setBanner({
       kind: "ok",
-      text: `已撤銷「${target.customer_name}」裝車出廠狀態並退回待裝車`,
+      text: `已撤銷「${target.customer_name}」裝車出廠狀態並退回待裝車${extraMsg}`,
     });
     void loadData(true);
     onChanged();
@@ -164,6 +179,13 @@ export function CarrierDeliveryPanel({
     () => groupScheduleOrders(filtered.filter((it) => it.shipping_status === "shipped")),
     [filtered]
   );
+  const shippedCountByGroup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ord of shippedAllOrders) {
+      map.set(ord.groupKey, ord.items.length);
+    }
+    return map;
+  }, [shippedAllOrders]);
   const shippedOrders = useMemo(
     () =>
       shippedAllOrders.filter((ord) =>
@@ -367,6 +389,8 @@ export function CarrierDeliveryPanel({
         <div className="space-y-2">
           {visibleOrders.map((ord) => {
             const checked = selectedOrderKeys.includes(ord.groupKey);
+            const alreadyShippedCount =
+              subTab === "pending" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
             return (
               <div
                 key={ord.groupKey}
@@ -396,6 +420,11 @@ export function CarrierDeliveryPanel({
                       <span className="text-xs font-bold text-[var(--foreground)] truncate">
                         {ord.customer_name}
                       </span>
+                      {alreadyShippedCount > 0 && (
+                        <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                          分批裝車（已出 {alreadyShippedCount} 項，剩 {ord.items.length} 項）
+                        </span>
+                      )}
                       {ord.project_name && (
                         <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
                           工程：{ord.project_name}
@@ -413,7 +442,7 @@ export function CarrierDeliveryPanel({
                           activeSites
                         )}`}
                       >
-                        {ord.factory_codes.join("/")}
+                        {ord.factory_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
                       </span>
                       {subTab === "pending" && canOperateCarrier ? (
                         <button
@@ -459,6 +488,12 @@ export function CarrierDeliveryPanel({
                 <div className="space-y-1">
                   {ord.items.slice(0, 3).map((it) => {
                     const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                    const orderedQty = it.main_qty + it.part_qty;
+                    const shippedInfo =
+                      subTab === "shipped" ? parseActualShippedQty(it.dispatch_note) : null;
+                    const isReduced = Boolean(
+                      shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty
+                    );
                     return (
                       <div
                         key={it.id}
@@ -468,6 +503,11 @@ export function CarrierDeliveryPanel({
                           <span className="font-semibold text-[var(--foreground)] truncate">
                             {cleanSpec || it.sku || "-"}
                           </span>
+                          {isReduced && (
+                            <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                              現場減量
+                            </span>
+                          )}
                           {subTab === "pending" && (it.borrowed_qty ?? 0) > 0 && (
                             <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
                               被借調 {it.borrowed_qty}
@@ -475,7 +515,9 @@ export function CarrierDeliveryPanel({
                           )}
                         </div>
                         <span className="shrink-0 font-mono font-bold text-[var(--foreground)] whitespace-nowrap">
-                          {it.main_qty + it.part_qty} {it.unit || "支"}
+                          {isReduced && shippedInfo
+                            ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
+                            : `${orderedQty} ${it.unit || "支"}`}
                         </span>
                       </div>
                     );
@@ -636,6 +678,11 @@ export function CarrierDeliveryPanel({
                 const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
                 const isChecked = checkedItemIds.includes(it.id);
                 const qty = it.main_qty + it.part_qty;
+                const shippedInfo =
+                  subTab === "shipped" ? parseActualShippedQty(it.dispatch_note) : null;
+                const isReduced = Boolean(
+                  shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty
+                );
                 return (
                   <div key={it.id} className="p-2.5 flex items-center justify-between gap-2">
                     <div className="flex items-start gap-2 min-w-0 flex-1">
@@ -659,11 +706,23 @@ export function CarrierDeliveryPanel({
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--muted-foreground)]">
                           <span>
-                            {it.factory_code} · 交期 {it.ship_date} ·{" "}
-                            <strong className="text-[var(--foreground)]">
-                              {qty} {it.unit || "支"}
-                            </strong>
+                            {getSiteLabel(it.factory_code, activeSites)} · 交期 {it.ship_date} ·{" "}
+                            {isReduced && shippedInfo ? (
+                              <strong className="text-amber-800">
+                                實出 {shippedInfo.actualQty}（原 {shippedInfo.orderedQty}）{" "}
+                                {it.unit || "支"}
+                              </strong>
+                            ) : (
+                              <strong className="text-[var(--foreground)]">
+                                {qty} {it.unit || "支"}
+                              </strong>
+                            )}
                           </span>
+                          {isReduced && (
+                            <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                              現場減量
+                            </span>
+                          )}
                           {subTab === "pending" && (it.borrowed_qty ?? 0) > 0 && (
                             <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
                               被借調 {it.borrowed_qty} {it.unit || "支"}（補做中）
@@ -696,13 +755,41 @@ export function CarrierDeliveryPanel({
                       </button>
                     ) : (
                       <span className="shrink-0 font-mono font-bold">
-                        {qty} {it.unit || "支"}
+                        {isReduced && shippedInfo
+                          ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
+                          : `${qty} ${it.unit || "支"}`}
                       </span>
                     )}
                   </div>
                 );
               })}
             </div>
+
+            {(() => {
+              const alreadyShippedCount =
+                subTab === "pending" ? shippedCountByGroup.get(activeOrder.groupKey) ?? 0 : 0;
+              const partialSelect =
+                subTab === "pending" &&
+                checkedItemIds.length > 0 &&
+                checkedItemIds.length < activeOrder.items.length;
+              if (!partialSelect && alreadyShippedCount === 0) return null;
+              return (
+                <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--site-js1-text)] space-y-0.5">
+                  {alreadyShippedCount > 0 && (
+                    <div>
+                      ※ 此單屬於「分批裝車」：先前已出廠 {alreadyShippedCount} 項，目前尚餘{" "}
+                      {activeOrder.items.length} 項待裝車。
+                    </div>
+                  )}
+                  {partialSelect && (
+                    <div>
+                      ※ 本次僅勾選 {checkedItemIds.length} / {activeOrder.items.length} 項，未勾選的{" "}
+                      {activeOrder.items.length - checkedItemIds.length} 項將保留於待裝車（分車趟裝載）。
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </SafeFormModal>

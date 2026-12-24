@@ -27,8 +27,10 @@ import {
 } from "@/components/HistoryPeriodFilter";
 import {
   formatOrderMmDd,
+  getScheduleOrderGroupKey,
   groupReservationOrders,
   groupScheduleOrders,
+  parseActualShippedQty,
   parseProjectAndSpecText,
   type GroupedReservationOrder,
   type GroupedScheduleOrder,
@@ -137,6 +139,7 @@ export function KioskShippingPanel({
   const [pickedOperator, setPickedOperator] = useState("");
   const [pickupNote, setPickupNote] = useState("");
   const [confirmShipOpen, setConfirmShipOpen] = useState(false);
+  const [convertResTarget, setConvertResTarget] = useState<"外務配送" | "外車配送" | null>(null);
   const [submittingBatch, setSubmittingBatch] = useState(false);
   const [modalError, setModalError] = useState("");
 
@@ -247,6 +250,16 @@ export function KioskShippingPanel({
     });
     return groupScheduleOrders(matched);
   }, [shippedPickupSchedules, searchText, historyPeriod]);
+
+  // 追蹤同單已先取走的品項數（分批取貨提示）
+  const shippedPickupCountByGroup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of shippedPickupSchedules) {
+      const gk = getScheduleOrderGroupKey(s);
+      map.set(gk, (map.get(gk) ?? 0) + 1);
+    }
+    return map;
+  }, [shippedPickupSchedules]);
 
   const activeResGroup = useMemo<GroupedReservationOrder | null>(
     () => (activeResGroupKey ? resGroups.find((g) => g.groupKey === activeResGroupKey) ?? null : null),
@@ -410,6 +423,62 @@ export function KioskShippingPanel({
     }
   };
 
+  const handleRequestConvertResDelivery = (targetMethod: "外務配送" | "外車配送") => {
+    setModalError("");
+    if (isPublicKiosk && !effectiveOperator) {
+      setModalError("請先點選現場操作人員姓名");
+      return;
+    }
+    if (checkedIds.length === 0) {
+      setModalError("請至少勾選一項要改轉配送的貨品");
+      return;
+    }
+    setConvertResTarget(targetMethod);
+  };
+
+  const executeConvertResDelivery = async () => {
+    if (!activeResGroup || !convertResTarget) return;
+    const targetMethod = convertResTarget;
+    setConvertResTarget(null);
+    setSubmittingBatch(true);
+    setModalError("");
+    setBanner(null);
+    try {
+      const res = await fetch("/api/shipping/fulfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "convert_reservation_delivery",
+          source_ids: checkedIds,
+          target_method: targetMethod,
+          operator_name: effectiveOperator || operatorName,
+          note: pickupNote.trim(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        count?: number;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setModalError(json.error || `改轉${targetMethod}失敗`);
+        return;
+      }
+      const cust = activeResGroup.customer_project;
+      closeVerifyModal();
+      setBanner({
+        kind: "ok",
+        text: `「${cust}」已將 ${json.count ?? checkedIds.length} 項扣庫備貨並改轉「${targetMethod}」${
+          targetMethod === "外務配送" ? "（未派單）" : "（待裝車）"
+        }`,
+      });
+      void loadLists();
+      onShipped(null);
+    } finally {
+      setSubmittingBatch(false);
+    }
+  };
+
   const handleConfirmReturn = async () => {
     if (!returnTarget && !unshipPickupTarget) return;
     const op = isPublicKiosk ? returnOperator : operatorName;
@@ -436,15 +505,28 @@ export function KioskShippingPanel({
             reason: returnReason.trim(),
           }),
         });
-        const json = (await res.json()) as { ok?: boolean; error?: string };
+        const json = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          voidedSpawnedCount?: number;
+          spawnedWarning?: string;
+        };
         if (!res.ok || !json.ok) {
           setReturnError(json.error || "撤銷取貨失敗");
           return;
         }
+        const extraMsg = [
+          json.voidedSpawnedCount
+            ? `（已連動自動作廢 ${json.voidedSpawnedCount} 張未完工衍生單）`
+            : "",
+          json.spawnedWarning ? `⚠️ ${json.spawnedWarning}` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
         setUnshipPickupTarget(null);
         setBanner({
           kind: "ok",
-          text: `已撤銷「${unshipPickupTarget.customer_name}」取貨結單並退回客戶自取清單`,
+          text: `已撤銷「${unshipPickupTarget.customer_name}」取貨結單並退回客戶自取清單${extraMsg}`,
         });
         void loadLists();
         onShipped(null);
@@ -461,13 +543,26 @@ export function KioskShippingPanel({
           reason: returnReason.trim(),
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        voidedSpawnedCount?: number;
+        spawnedWarning?: string;
+      };
       if (!res.ok || !json.ok) {
         setReturnError(json.error || "退回失敗");
         return;
       }
+      const extraMsg = [
+        json.voidedSpawnedCount
+          ? `（已連動自動作廢 ${json.voidedSpawnedCount} 張未完工衍生單）`
+          : "",
+        json.spawnedWarning ? `⚠️ ${json.spawnedWarning}` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
       setReturnTarget(null);
-      setBanner({ kind: "ok", text: "已撤銷出貨並還原該筆庫存與單據狀態" });
+      setBanner({ kind: "ok", text: `已撤銷出貨並還原該筆庫存與單據狀態${extraMsg}` });
       void loadLists();
       onShipped(null);
     } catch {
@@ -595,6 +690,11 @@ export function KioskShippingPanel({
                         <span className="text-xs font-bold text-[var(--foreground)] truncate">
                           {grp.customer_project}
                         </span>
+                        {grp.items.some((r) => r.remaining_qty < r.original_qty) && (
+                          <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                            分批取貨中
+                          </span>
+                        )}
                         {isOverdue && (
                           <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
                             逾期
@@ -677,6 +777,7 @@ export function KioskShippingPanel({
           <div className="space-y-2">
             {pickupGroups.map((grp) => {
               const confirmer = grp.items.map((x) => x.confirmed_by).find(Boolean) || "";
+              const alreadyShippedCount = shippedPickupCountByGroup.get(grp.groupKey) ?? 0;
               return (
                 <div
                   key={grp.groupKey}
@@ -690,6 +791,11 @@ export function KioskShippingPanel({
                         <span className="text-xs font-bold text-[var(--foreground)] truncate">
                           {grp.customer_name}
                         </span>
+                        {alreadyShippedCount > 0 && (
+                          <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                            分批取貨（已出 {alreadyShippedCount} 項，剩 {grp.items.length} 項）
+                          </span>
+                        )}
                         {grp.project_name && (
                           <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
                             工程：{grp.project_name}
@@ -870,13 +976,25 @@ export function KioskShippingPanel({
               <div className="space-y-1 pt-0.5">
                 {grp.items.map((it) => {
                   const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                  const orderedQty = it.main_qty + it.part_qty;
+                  const shippedInfo = parseActualShippedQty(it.dispatch_note);
+                  const isReduced = Boolean(shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty);
                   return (
                     <div key={it.id} className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-semibold text-[var(--foreground)] truncate">
-                        {cleanSpec || it.sku || "-"}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span className="font-semibold text-[var(--foreground)] truncate">
+                          {cleanSpec || it.sku || "-"}
+                        </span>
+                        {isReduced && (
+                          <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                            現場減量
+                          </span>
+                        )}
+                      </div>
                       <strong className="shrink-0 font-mono text-[var(--foreground)] whitespace-nowrap">
-                        {it.main_qty + it.part_qty} {it.unit || "支"}
+                        {isReduced && shippedInfo
+                          ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
+                          : `${orderedQty} ${it.unit || "支"}`}
                       </strong>
                     </div>
                   );
@@ -982,7 +1100,7 @@ export function KioskShippingPanel({
         footer={
           (activeResGroup || activePickupGroup) && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
-              <div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 {activePickupGroup && canShipKiosk && (
                   <button
                     type="button"
@@ -993,6 +1111,28 @@ export function KioskShippingPanel({
                     <Truck className="h-3.5 w-3.5 text-[var(--primary)]" />
                     改轉外務配送
                   </button>
+                )}
+                {activeResGroup && canShipKiosk && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!isOnline || submittingBatch || checkedIds.length === 0}
+                      onClick={() => handleRequestConvertResDelivery("外務配送")}
+                      className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)] disabled:opacity-40"
+                    >
+                      <Truck className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      改轉外務
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isOnline || submittingBatch || checkedIds.length === 0}
+                      onClick={() => handleRequestConvertResDelivery("外車配送")}
+                      className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)] disabled:opacity-40"
+                    >
+                      <Truck className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      改轉外車
+                    </button>
+                  </>
                 )}
               </div>
               <div className="flex items-center gap-1.5 ml-auto">
@@ -1236,6 +1376,33 @@ export function KioskShippingPanel({
                       );
                     })}
               </div>
+
+              {(() => {
+                const totalInGroup = activeResGroup
+                  ? activeResGroup.items.length
+                  : activePickupGroup?.items.length ?? 0;
+                const alreadyShippedCount = activePickupGroup
+                  ? shippedPickupCountByGroup.get(activePickupGroup.groupKey) ?? 0
+                  : 0;
+                const partialSelect = checkedIds.length > 0 && checkedIds.length < totalInGroup;
+                if (!partialSelect && alreadyShippedCount === 0) return null;
+                return (
+                  <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--site-js1-text)] space-y-0.5">
+                    {alreadyShippedCount > 0 && (
+                      <div>
+                        ※ 此單屬於「分批取貨」：先前已取走 {alreadyShippedCount} 項，目前尚餘{" "}
+                        {totalInGroup} 項待取。
+                      </div>
+                    )}
+                    {partialSelect && (
+                      <div>
+                        ※ 本次僅勾選 {checkedIds.length} / {totalInGroup} 項，未勾選的{" "}
+                        {totalInGroup - checkedIds.length} 項將保留於待取清單（分批取貨）。
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {canShipKiosk && (
@@ -1302,6 +1469,20 @@ export function KioskShippingPanel({
         cancelText="返回核對"
         onConfirm={() => void executeConfirmShip()}
         onCancel={() => setConfirmShipOpen(false)}
+      />
+
+      {/* === 臨單自取改轉外務／外車配送二次確認 === */}
+      <NoticeDialog
+        open={Boolean(convertResTarget)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定將「${activeResGroup?.customer_project || ""}」所勾選的 ${checkedIds.length} 項臨單自取貨品自庫存扣帳備貨，並轉入「${
+          convertResTarget === "外務配送" ? "外務配送（未派單）" : "外車配送（待裝車）"
+        }」清單嗎？`}
+        confirmText={`確認轉入${convertResTarget || ""}`}
+        cancelText="返回"
+        onConfirm={() => void executeConvertResDelivery()}
+        onCancel={() => setConvertResTarget(null)}
       />
 
       {/* === 撤銷出貨／退回（沖銷還原）彈窗 === */}
