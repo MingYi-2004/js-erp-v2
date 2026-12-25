@@ -185,6 +185,7 @@ export async function POST(req: NextRequest) {
       can_external_carrier?: boolean;
       can_view_carriers?: boolean;
       can_manage_carriers?: boolean;
+      can_export_carrier_photos?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -261,6 +262,7 @@ export async function POST(req: NextRequest) {
       can_external_carrier: Boolean(body.can_external_carrier),
       can_view_carriers: Boolean(body.can_view_carriers) || Boolean(body.can_manage_carriers),
       can_manage_carriers: Boolean(body.can_manage_carriers),
+      can_export_carrier_photos: Boolean(body.can_export_carrier_photos),
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       can_unship: Boolean(body.can_unship),
@@ -286,14 +288,18 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_external_carrier") ||
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
+        error.message.includes("can_export_carrier_photos") ||
         error.message.includes("can_unship"))
     ) {
-      if (
+      if (error.message.includes("can_export_carrier_photos")) {
+        delete insertRow.can_export_carrier_photos;
+      } else if (
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers")
       ) {
         delete insertRow.can_view_carriers;
         delete insertRow.can_manage_carriers;
+        delete insertRow.can_export_carrier_photos;
       } else if (error.message.includes("can_unship")) {
         delete insertRow.can_unship;
       } else {
@@ -304,6 +310,7 @@ export async function POST(req: NextRequest) {
         delete insertRow.can_external_carrier;
         delete insertRow.can_view_carriers;
         delete insertRow.can_manage_carriers;
+        delete insertRow.can_export_carrier_photos;
         delete insertRow.can_unship;
       }
       const retry = await supabase.from("staff_members").insert(insertRow).select().single();
@@ -378,6 +385,7 @@ export async function PATCH(req: NextRequest) {
       can_external_carrier?: boolean;
       can_view_carriers?: boolean;
       can_manage_carriers?: boolean;
+      can_export_carrier_photos?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -537,6 +545,9 @@ export async function PATCH(req: NextRequest) {
         patch.can_view_carriers = Boolean(viewVal || manageVal);
       }
     }
+    if (body.can_export_carrier_photos !== undefined) {
+      patch.can_export_carrier_photos = Boolean(body.can_export_carrier_photos);
+    }
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.can_unship !== undefined) patch.can_unship = Boolean(body.can_unship);
@@ -560,14 +571,18 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_external_carrier") ||
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
+        error.message.includes("can_export_carrier_photos") ||
         error.message.includes("can_unship"))
     ) {
-      if (
+      if (error.message.includes("can_export_carrier_photos")) {
+        delete patch.can_export_carrier_photos;
+      } else if (
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers")
       ) {
         delete patch.can_view_carriers;
         delete patch.can_manage_carriers;
+        delete patch.can_export_carrier_photos;
       } else if (error.message.includes("can_unship")) {
         delete patch.can_unship;
       } else {
@@ -578,6 +593,7 @@ export async function PATCH(req: NextRequest) {
         delete patch.can_external_carrier;
         delete patch.can_view_carriers;
         delete patch.can_manage_carriers;
+        delete patch.can_export_carrier_photos;
         delete patch.can_unship;
       }
       const retry = await supabase

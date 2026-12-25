@@ -16,10 +16,12 @@ import {
   Plus,
   Phone,
   Camera,
+  FolderArchive,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
+import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
@@ -58,6 +60,7 @@ interface CarrierDeliveryPanelProps {
   canOperateCarrier: boolean;
   canViewCarriers?: boolean;
   canManageCarriers?: boolean;
+  canExportPhotos?: boolean;
   canSchedule?: boolean;
   canUnship?: boolean;
   operatorName?: string;
@@ -82,6 +85,7 @@ export function CarrierDeliveryPanel({
   canOperateCarrier,
   canViewCarriers = false,
   canManageCarriers = false,
+  canExportPhotos = false,
   canSchedule = false,
   canUnship = false,
   operatorName = "",
@@ -137,6 +141,12 @@ export function CarrierDeliveryPanel({
   const [shipNote, setShipNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [unshipTarget, setUnshipTarget] = useState<GroupedScheduleOrder<CarrierScheduleItem> | null>(null);
+  const [photoArchiveOpen, setPhotoArchiveOpen] = useState(false);
+  const [switchConfirmTarget, setSwitchConfirmTarget] = useState<{
+    order: GroupedScheduleOrder<CarrierScheduleItem>;
+    targetMethod: "外務配送" | "客戶自取";
+    photoCount: number;
+  } | null>(null);
 
   const handleConfirmUnship = async (reason?: string) => {
     if (!unshipTarget || !reason?.trim()) return;
@@ -438,6 +448,18 @@ export function CarrierDeliveryPanel({
     }
   };
 
+  const requestSwitchMethod = (
+    order: GroupedScheduleOrder<CarrierScheduleItem>,
+    targetMethod: "外務配送" | "客戶自取"
+  ) => {
+    const photoCount = Math.max(0, ...order.items.map((x) => x.photo_count ?? 0));
+    if (photoCount > 0) {
+      setSwitchConfirmTarget({ order, targetMethod, photoCount });
+      return;
+    }
+    void handleSwitchMethod(order, targetMethod);
+  };
+
   const handleSwitchMethod = async (
     order: GroupedScheduleOrder<CarrierScheduleItem>,
     targetMethod: "外務配送" | "客戶自取"
@@ -452,13 +474,22 @@ export function CarrierDeliveryPanel({
         target_method: targetMethod,
       }),
     });
-    const json = (await res.json()) as { ok?: boolean; error?: string };
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      deletedPhotoCount?: number;
+    };
     if (!res.ok || !json.ok) {
       setBanner({ kind: "err", text: json.error || "轉單失敗" });
       return;
     }
     setActiveOrderKey(null);
-    setBanner({ kind: "ok", text: `已改轉「${targetMethod}」` });
+    setBanner({
+      kind: "ok",
+      text: `已改轉「${targetMethod}」${
+        json.deletedPhotoCount ? `（並同步清除 ${json.deletedPhotoCount} 筆已上傳外車照片）` : ""
+      }`,
+    });
     void loadData(true);
     onChanged();
   };
@@ -502,6 +533,17 @@ export function CarrierDeliveryPanel({
               >
                 <Building2 className="h-3.5 w-3.5 text-[var(--primary)]" />
                 外車檔案
+              </button>
+            )}
+
+            {canExportPhotos && (
+              <button
+                type="button"
+                onClick={() => setPhotoArchiveOpen(true)}
+                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-5"
+              >
+                <FolderArchive className="h-3.5 w-3.5 text-[var(--primary)]" />
+                下載照片歸檔
               </button>
             )}
 
@@ -811,7 +853,7 @@ export function CarrierDeliveryPanel({
                     <button
                       type="button"
                       disabled={!isOnline}
-                      onClick={() => void handleSwitchMethod(activeOrder, "外務配送")}
+                      onClick={() => requestSwitchMethod(activeOrder, "外務配送")}
                       className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
                     >
                       <ArrowRightLeft className="h-3 w-3" />
@@ -820,7 +862,7 @@ export function CarrierDeliveryPanel({
                     <button
                       type="button"
                       disabled={!isOnline}
-                      onClick={() => void handleSwitchMethod(activeOrder, "客戶自取")}
+                      onClick={() => requestSwitchMethod(activeOrder, "客戶自取")}
                       className="h-8 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
                     >
                       改轉自取
@@ -1489,6 +1531,49 @@ export function CarrierDeliveryPanel({
           )}
         </div>
       </SafeFormModal>
+
+      {/* === 授權下載外車拍照分類歸檔 (ZIP + Excel 清冊) === */}
+      <SafeFormModal
+        open={photoArchiveOpen}
+        title="外車出貨照片 · 分類建檔下載"
+        subtitle="下載解壓縮即自動依「年月 / 日期_客戶_單號」分類建檔並附 Excel 清冊"
+        maxWidthClass="max-w-xl"
+        closeOnBackdropClick={true}
+        onClose={() => setPhotoArchiveOpen(false)}
+        footer={
+          <button
+            type="button"
+            onClick={() => setPhotoArchiveOpen(false)}
+            className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+          >
+            關閉
+          </button>
+        }
+      >
+        <CarrierPhotoArchiveSection isAdmin={false} embeddedCard={false} />
+      </SafeFormModal>
+
+      {/* === 轉單刪除已上傳照片防呆二次確認 === */}
+      <NoticeDialog
+        open={Boolean(switchConfirmTarget)}
+        mode="confirm"
+        title="貼心提醒 · 同步清除外車照片"
+        danger
+        message={
+          switchConfirmTarget
+            ? `「${switchConfirmTarget.order.customer_name}」目前已上傳 ${switchConfirmTarget.photoCount} 張外車裝車照。\n\n改轉為「${switchConfirmTarget.targetMethod}」時，系統將同步取消並刪除雲端已上傳的外車照片（若屬併車共用照片則不影響他單），確定要轉單嗎？`
+            : ""
+        }
+        confirmText={`確認改轉${switchConfirmTarget?.targetMethod || ""}`}
+        cancelText="取消"
+        onConfirm={() => {
+          if (!switchConfirmTarget) return;
+          const { order, targetMethod } = switchConfirmTarget;
+          setSwitchConfirmTarget(null);
+          void handleSwitchMethod(order, targetMethod);
+        }}
+        onCancel={() => setSwitchConfirmTarget(null)}
+      />
 
       {/* === 撤銷外車裝車出貨 === */}
       <NoticeDialog

@@ -455,6 +455,7 @@ export interface StaffMemberItem {
   can_external_carrier?: boolean;
   can_view_carriers?: boolean;
   can_manage_carriers?: boolean;
+  can_export_carrier_photos?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   can_unship?: boolean;

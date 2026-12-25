@@ -308,6 +308,9 @@ export function ErpAppShell() {
     sessionUser?.is_admin || sessionUser?.can_view_carriers || sessionUser?.can_manage_carriers
   );
   const canManageCarriers = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_carriers);
+  const canExportCarrierPhotos = Boolean(
+    sessionUser?.is_admin || sessionUser?.can_export_carrier_photos
+  );
   const canUnship = Boolean(sessionUser?.is_admin || sessionUser?.can_unship);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
@@ -4516,6 +4519,7 @@ export function ErpAppShell() {
                 canOperateCarrier={canExternalCarrier}
                 canViewCarriers={canViewCarriers}
                 canManageCarriers={canManageCarriers}
+                canExportPhotos={canExportCarrierPhotos}
                 canSchedule={canSchedule}
                 canUnship={canUnship}
                 operatorName={currentUserName}

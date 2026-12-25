@@ -147,6 +147,9 @@ function getStaffDisplayBadges(
       } else if (m.can_view_carriers) {
         badges.push({ key: "perm_view_carriers", label: "外車檔案(觀看)" });
       }
+      if (m.can_export_carrier_photos) {
+        badges.push({ key: "perm_export_carrier_photos", label: "外車照片下載", highlight: true });
+      }
     }
   }
 
@@ -724,6 +727,7 @@ export function AdminPanel({
       can_external_carrier: Boolean(m?.can_external_carrier),
       can_view_carriers: Boolean(m?.can_view_carriers || m?.can_manage_carriers),
       can_manage_carriers: Boolean(m?.can_manage_carriers),
+      can_export_carrier_photos: Boolean(m?.can_export_carrier_photos),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
       can_unship: Boolean(m?.can_unship),
@@ -822,6 +826,7 @@ export function AdminPanel({
           if (cfg.id === "carrier_delivery") {
             cleanedPerms.can_view_carriers = false;
             cleanedPerms.can_manage_carriers = false;
+            cleanedPerms.can_export_carrier_photos = false;
           }
         }
       }
@@ -2784,6 +2789,7 @@ export function AdminPanel({
                           can_external_carrier: false,
                           can_view_carriers: false,
                           can_manage_carriers: false,
+                          can_export_carrier_photos: false,
                           can_order_supplier: false,
                           can_approve_audit: false,
                           can_reverse_tx: false,
@@ -2852,6 +2858,7 @@ export function AdminPanel({
                             ...prev,
                             can_view_carriers: false,
                             can_manage_carriers: false,
+                            can_export_carrier_photos: false,
                           }));
                         }
                       } else if (next === "view") {
@@ -2940,6 +2947,19 @@ export function AdminPanel({
                                   }}
                                 />
                                 <span>外車檔案建立</span>
+                              </label>
+                              <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(stPerms.can_export_carrier_photos)}
+                                  onChange={(e) =>
+                                    setStPerms((prev) => ({
+                                      ...prev,
+                                      can_export_carrier_photos: e.target.checked,
+                                    }))
+                                  }
+                                />
+                                <span>照片歸檔下載</span>
                               </label>
                             </>
                           )}

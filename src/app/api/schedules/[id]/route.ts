@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { cleanupPhotosForSchedules } from "@/lib/shipmentPhotos";
 import { getScheduleStatusLabel } from "@/lib/scheduleStatus";
 import {
   adjustBorrowedScheduleOnRepay,
@@ -130,6 +131,7 @@ export async function PATCH(
       }
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await cleanupPhotosForSchedules(supabase, [id], session.display_name, "作廢排程同步清除外車照片");
       await recordAuditLog(supabase, {
         ref_type: "schedule",
         ref_id: id,
@@ -175,6 +177,7 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      await cleanupPhotosForSchedules(supabase, [id], session.display_name, "作廢排程同步清除外車照片");
       await recordAuditLog(supabase, {
         ref_type: "schedule",
         ref_id: id,
@@ -559,6 +562,21 @@ export async function PATCH(
         return NextResponse.json({ ok: true, item: fbRes.data });
       }
       return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    }
+
+    if (
+      current &&
+      current.delivery_method === "外車配送" &&
+      patch.delivery_method &&
+      patch.delivery_method !== "外車配送" &&
+      current.shipping_status !== "shipped"
+    ) {
+      await cleanupPhotosForSchedules(
+        supabase,
+        [id],
+        session.display_name,
+        `排程修改配送方式（外車配送→${String(patch.delivery_method)}）`
+      );
     }
 
     const changes: string[] = [];

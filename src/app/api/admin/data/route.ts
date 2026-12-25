@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { fetchAllSupabaseRows, requireAdmin } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { cleanupPhotosForSchedules } from "@/lib/shipmentPhotos";
 
 type CleanupTableKey = "schedules" | "reservations" | "purchase_orders" | "transactions" | "comms";
 
@@ -382,6 +383,21 @@ export async function DELETE(req: NextRequest) {
     const deletedCounts: Record<string, number> = {};
 
     if (tables.includes("schedules")) {
+      const { data: toDeleteScheds } = await supabase
+        .from("production_schedules")
+        .select("id")
+        .gte("ship_date", startDate)
+        .lte("ship_date", endDate)
+        .or("status.eq.已完成,is_voided.eq.true");
+      const targetSchedIds = (toDeleteScheds ?? []).map((r) => String(r.id));
+      if (targetSchedIds.length > 0) {
+        await cleanupPhotosForSchedules(
+          supabase,
+          targetSchedIds,
+          auth.session.display_name,
+          `清理 ${year} 年舊排程同步清除關聯雲端照片`
+        );
+      }
       const { data } = await supabase
         .from("production_schedules")
         .delete()

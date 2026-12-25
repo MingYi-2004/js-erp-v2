@@ -147,6 +147,10 @@ export async function GET(req: NextRequest) {
       can_dispatch: isAdmin || Boolean(liveMember.can_dispatch),
       can_driver: isAdmin || Boolean(liveMember.can_driver),
       can_external_carrier: isAdmin || Boolean(liveMember.can_external_carrier),
+      can_view_carriers:
+        isAdmin || Boolean(liveMember.can_view_carriers) || Boolean(liveMember.can_manage_carriers),
+      can_manage_carriers: isAdmin || Boolean(liveMember.can_manage_carriers),
+      can_export_carrier_photos: isAdmin || Boolean(liveMember.can_export_carrier_photos),
       can_reserve: isAdmin || Boolean(liveMember.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
       can_unship: isAdmin || Boolean(liveMember.can_unship),
@@ -279,6 +283,10 @@ export async function POST(req: NextRequest) {
         can_dispatch: isAdmin || Boolean(member.can_dispatch),
         can_driver: isAdmin || Boolean(member.can_driver),
         can_external_carrier: isAdmin || Boolean(member.can_external_carrier),
+        can_view_carriers:
+          isAdmin || Boolean(member.can_view_carriers) || Boolean(member.can_manage_carriers),
+        can_manage_carriers: isAdmin || Boolean(member.can_manage_carriers),
+        can_export_carrier_photos: isAdmin || Boolean(member.can_export_carrier_photos),
         can_reserve: isAdmin || Boolean(member.can_reserve),
         can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
         can_unship: isAdmin || Boolean(member.can_unship),

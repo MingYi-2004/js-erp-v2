@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import type { DocumentAuditLogItem } from "@/lib/auditLog";
 
 interface OldYearSummary {
@@ -489,6 +490,14 @@ export function DataManagementPanel({
           </div>
         </div>
       </div>
+
+      {/* 區塊 1.5：外車拍照雲端歸檔、一鍵分類下載 ZIP、按月清空與幽靈照片掃描清理 */}
+      <CarrierPhotoArchiveSection
+        isAdmin={true}
+        embeddedCard={true}
+        refreshSignal={refreshSignal}
+        onCleaned={() => void loadOverview()}
+      />
 
       {/* 區塊 2：滿 3 年舊資料清理提醒與指定年度刪除 */}
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">

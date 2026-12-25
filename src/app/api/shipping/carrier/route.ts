@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
+import { cleanupPhotosForSchedules } from "@/lib/shipmentPhotos";
 import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
 import type { ProductionScheduleItem } from "@/types/erp";
 
@@ -207,7 +208,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, count: ids.length, batch_id: batchId, batchId });
     }
 
-    // 2. 緊急改轉外務配送或客戶自取（臨時叫不到回頭車）
+    // 2. 緊急改轉外務配送或客戶自取（臨時叫不到回頭車；同步清除已上傳之外車照片與指定外車）
     if (body.action === "switch_method") {
       const target = body.target_method === "客戶自取" ? "客戶自取" : "外務配送";
       const nextShipping = target === "客戶自取" ? "ready_pickup" : "ready_dispatch";
@@ -217,11 +218,20 @@ export async function PATCH(req: NextRequest) {
         .update({
           delivery_method: target,
           shipping_status: nextShipping,
+          carrier_name: "",
+          carrier_plate: "",
         })
         .in("id", ids)
         .neq("shipping_status", "shipped");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      const photoCleanup = await cleanupPhotosForSchedules(
+        supabase,
+        ids,
+        session.display_name,
+        `外車配送改轉${target}`
+      );
 
       await recordAuditLogsBatch(
         supabase,
@@ -229,11 +239,19 @@ export async function PATCH(req: NextRequest) {
           ref_type: "schedule" as const,
           ref_id: refId,
           action_label: `改轉${target}`,
-          detail_text: `外車配送 → ${target}`,
+          detail_text: `外車配送 → ${target}${
+            photoCleanup.removedRows > 0
+              ? `（同步清除外車照 ${photoCleanup.removedRows} 筆）`
+              : ""
+          }`,
           operator_name: session.display_name,
         }))
       );
-      return NextResponse.json({ ok: true });
+      return NextResponse.json({
+        ok: true,
+        deletedPhotoCount: photoCleanup.removedRows,
+        deletedPhotoFiles: photoCleanup.removedFiles,
+      });
     }
 
     return NextResponse.json({ error: "不支援的操作" }, { status: 400 });
