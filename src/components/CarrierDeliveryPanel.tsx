@@ -23,7 +23,7 @@ import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
 import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
-import { useIsPcDevice } from "@/lib/deviceCheck";
+import { useIsPcDevice, useIsPhoneDevice } from "@/lib/deviceCheck";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -81,6 +81,18 @@ function formatDateTimeShort(iso?: string | null): string {
   )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+function parseVendorPhones(raw?: string | null): string[] {
+  return (raw || "")
+    .split(/[/、,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function formatDialHref(phone: string): string {
+  const cleaned = phone.replace(/[^0-9+*#]/g, "");
+  return `tel:${cleaned || phone}`;
+}
+
 export function CarrierDeliveryPanel({
   sites,
   canOperateCarrier,
@@ -97,6 +109,7 @@ export function CarrierDeliveryPanel({
 }: CarrierDeliveryPanelProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
   const isPcDevice = useIsPcDevice();
+  const isPhoneDevice = useIsPhoneDevice();
   const canOpenVendorBook = canViewCarriers || canManageCarriers;
   const canAssignCarrier =
     canOperateCarrier || canViewCarriers || canManageCarriers || canSchedule;
@@ -118,9 +131,10 @@ export function CarrierDeliveryPanel({
   const [vendorFormOpen, setVendorFormOpen] = useState(false);
   const [vName, setVName] = useState("");
   const [vContact, setVContact] = useState("");
-  const [vPhone, setVPhone] = useState("");
+  const [vPhones, setVPhones] = useState<string[]>([""]);
   const [vPlate, setVPlate] = useState("");
   const [vNote, setVNote] = useState("");
+  const [vendorInitialSnap, setVendorInitialSnap] = useState("");
   const [vSaving, setVSaving] = useState(false);
   const [vError, setVError] = useState("");
 
@@ -243,15 +257,42 @@ export function CarrierDeliveryPanel({
   }, [vendors, vendorSearch]);
 
   const openVendorForm = (v?: CarrierVendorItem) => {
+    const nextName = v?.name || "";
+    const nextContact = v?.contact_name || "";
+    const parsedPhones = parseVendorPhones(v?.phone);
+    const nextPhones = parsedPhones.length > 0 ? parsedPhones : [""];
+    const nextPlate = v?.default_plate || "";
+    const nextNote = v?.note || "";
     setEditingVendor(v ?? null);
-    setVName(v?.name || "");
-    setVContact(v?.contact_name || "");
-    setVPhone(v?.phone || "");
-    setVPlate(v?.default_plate || "");
-    setVNote(v?.note || "");
+    setVName(nextName);
+    setVContact(nextContact);
+    setVPhones(nextPhones);
+    setVPlate(nextPlate);
+    setVNote(nextNote);
+    setVendorInitialSnap(
+      JSON.stringify({
+        name: nextName.trim(),
+        contact: nextContact.trim(),
+        plate: nextPlate.trim(),
+        phones: nextPhones.map((p) => p.trim()).filter(Boolean),
+        note: nextNote.trim(),
+      })
+    );
     setVError("");
     setVendorFormOpen(true);
   };
+
+  const isVendorDirty = useMemo(() => {
+    if (!vendorFormOpen) return false;
+    const cur = JSON.stringify({
+      name: vName.trim(),
+      contact: vContact.trim(),
+      plate: vPlate.trim(),
+      phones: vPhones.map((p) => p.trim()).filter(Boolean),
+      note: vNote.trim(),
+    });
+    return cur !== vendorInitialSnap;
+  }, [vendorFormOpen, vName, vContact, vPlate, vPhones, vNote, vendorInitialSnap]);
 
   const handleSaveVendor = async () => {
     setVError("");
@@ -259,6 +300,10 @@ export function CarrierDeliveryPanel({
       setVError("請填寫外車廠商／車行名稱");
       return;
     }
+    const mergedPhones = vPhones
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .join(" / ");
     setVSaving(true);
     try {
       const res = await fetch("/api/shipping/carrier-vendors", {
@@ -268,7 +313,7 @@ export function CarrierDeliveryPanel({
           ...(editingVendor ? { id: editingVendor.id } : {}),
           name: vName.trim(),
           contact_name: vContact.trim(),
-          phone: vPhone.trim(),
+          phone: mergedPhones,
           default_plate: vPlate.trim(),
           note: vNote.trim(),
         }),
@@ -1492,14 +1537,25 @@ export function CarrierDeliveryPanel({
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
                       {v.contact_name && <span>聯絡人：{v.contact_name}</span>}
-                      {v.phone && (
-                        <a
-                          href={`tel:${v.phone}`}
-                          className="inline-flex items-center gap-0.5 font-mono font-semibold text-[var(--primary)] hover:underline"
-                        >
-                          <Phone className="h-2.5 w-2.5" />
-                          {v.phone}
-                        </a>
+                      {parseVendorPhones(v.phone).map((ph, phIdx) =>
+                        isPhoneDevice ? (
+                          <a
+                            key={`${v.id}_ph_${phIdx}`}
+                            href={formatDialHref(ph)}
+                            className="inline-flex items-center gap-0.5 font-mono font-semibold text-[var(--primary)] hover:underline"
+                          >
+                            <Phone className="h-2.5 w-2.5" />
+                            {ph}
+                          </a>
+                        ) : (
+                          <span
+                            key={`${v.id}_ph_${phIdx}`}
+                            className="inline-flex items-center gap-0.5 font-mono font-semibold text-[var(--foreground)] select-text"
+                          >
+                            <Phone className="h-2.5 w-2.5 text-[var(--muted-foreground)]" />
+                            {ph}
+                          </span>
+                        )
                       )}
                     </div>
                     {v.note && (
@@ -1539,7 +1595,7 @@ export function CarrierDeliveryPanel({
         open={vendorFormOpen}
         title={editingVendor ? "編輯外車廠商檔案" : "新增外車廠商檔案"}
         maxWidthClass="max-w-md"
-        isDirty={Boolean(vName.trim() || vContact.trim() || vPhone.trim() || vPlate.trim() || vNote.trim())}
+        isDirty={isVendorDirty}
         onClose={() => setVendorFormOpen(false)}
         footer={
           <>
@@ -1567,6 +1623,7 @@ export function CarrierDeliveryPanel({
             <label className="mb-1 block font-semibold">外車廠商／車行名稱（必填）</label>
             <input
               type="text"
+              autoComplete="off"
               value={vName}
               onChange={(e) => setVName(e.target.value)}
               placeholder="例如：大榮貨運、張先生回頭車"
@@ -1578,6 +1635,7 @@ export function CarrierDeliveryPanel({
               <label className="mb-1 block font-semibold">聯絡人／司機</label>
               <input
                 type="text"
+                autoComplete="off"
                 value={vContact}
                 onChange={(e) => setVContact(e.target.value)}
                 placeholder="例如：張司機"
@@ -1585,25 +1643,62 @@ export function CarrierDeliveryPanel({
               />
             </div>
             <div>
-              <label className="mb-1 block font-semibold">聯絡電話</label>
+              <label className="mb-1 block font-semibold">常用車牌（選填）</label>
               <input
                 type="text"
-                value={vPhone}
-                onChange={(e) => setVPhone(e.target.value)}
-                placeholder="09xx-xxx-xxx"
+                autoComplete="off"
+                value={vPlate}
+                onChange={(e) => setVPlate(e.target.value)}
+                placeholder="例如：KLA-8888"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
               />
             </div>
           </div>
           <div>
-            <label className="mb-1 block font-semibold">常用車牌（選填）</label>
-            <input
-              type="text"
-              value={vPlate}
-              onChange={(e) => setVPlate(e.target.value)}
-              placeholder="例如：KLA-8888"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
-            />
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="font-semibold">聯絡電話</label>
+              <button
+                type="button"
+                onClick={() => setVPhones((prev) => [...prev, ""])}
+                title="新增一組聯絡電話"
+                aria-label="新增聯絡電話"
+                className="inline-flex h-6 items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--secondary)]"
+              >
+                <Plus className="h-3 w-3" />
+                新增電話
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {vPhones.map((ph, idx) => (
+                <div key={`vphone_${idx}`} className="relative flex items-center">
+                  <input
+                    type="tel"
+                    autoComplete="off"
+                    value={ph}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setVPhones((prev) => prev.map((item, i) => (i === idx ? val : item)));
+                    }}
+                    placeholder={idx === 0 ? "09xx-xxx-xxx" : "第二支電話／市話"}
+                    className={`w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-2.5 font-mono text-xs ${
+                      vPhones.length > 1 ? "pr-7" : "pr-2.5"
+                    }`}
+                  />
+                  {vPhones.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVPhones((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                      aria-label="移除此電話"
+                      className="absolute right-1.5 rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--error)]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
           <div>
             <label className="mb-1 block font-semibold">備註（選填）</label>

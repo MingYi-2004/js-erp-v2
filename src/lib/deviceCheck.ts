@@ -48,3 +48,27 @@ export function useIsPcDevice(): boolean {
 
   return isPc;
 }
+
+/**
+ * 嚴格判斷是否為「手機」裝置（排除電腦 PC、iPad 與 Android 平板）
+ * - 用於聯絡電話 `tel:` 撥號連結，避免電腦或無通話功能的平板誤點
+ */
+export function detectIsPhoneBrowser(): boolean {
+  if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/iPad|Tablet|PlayBook|Silk|Kindle/i.test(ua)) return false;
+  if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints ?? 0) > 1) return false;
+  if (/iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
+  if (/Android/i.test(ua) && /Mobile/i.test(ua)) return true;
+  return false;
+}
+
+export function useIsPhoneDevice(): boolean {
+  const [isPhone, setIsPhone] = useState(false);
+
+  useEffect(() => {
+    setIsPhone(detectIsPhoneBrowser());
+  }, []);
+
+  return isPhone;
+}
