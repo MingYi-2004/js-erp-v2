@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { useIsPcDevice } from "@/lib/deviceCheck";
 
 interface MonthSummaryItem {
   month: string;
@@ -117,6 +118,7 @@ export function CarrierPhotoArchiveSection({
   onCleaned,
 }: CarrierPhotoArchiveSectionProps) {
   const defaultRange = getMonthRangeDefaults();
+  const isPcDevice = useIsPcDevice();
   const [loading, setLoading] = useState(true);
   const [totalPhotos, setTotalPhotos] = useState(0);
   const [totalBytes, setTotalBytes] = useState(0);
@@ -179,6 +181,10 @@ export function CarrierPhotoArchiveSection({
    * 瀏覽器端高速分類打包 ZIP（使用 fflate level 0 不重複壓縮 JPEG，並附上同區間 Excel 索引清冊）
    */
   const handleDownloadArchive = async (opts: { month?: string; from?: string; to?: string }) => {
+    if (!isPcDevice) {
+      setFeedback({ kind: "err", text: "外車照片歸檔下載僅限電腦版（PC）操作，手機與平板不開放下載" });
+      return;
+    }
     setFeedback(null);
     const label = opts.month || `${opts.from || ""}_至_${opts.to || ""}`;
     setPackingLabel(label);
@@ -525,6 +531,15 @@ export function CarrierPhotoArchiveSection({
         )}
       </div>
 
+      {!isPcDevice && (
+        <div className="flex items-start gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--secondary)]/70 px-3 py-2 text-[11px] font-medium text-[var(--secondary-foreground)]">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+          <span>
+            外車照片分類下載僅限<strong>電腦版（PC）</strong>使用，手機與平板已鎖定下載按鈕（請於公司電腦登入後下載歸檔）。
+          </span>
+        </div>
+      )}
+
       {/* 打包進度條 */}
       {packingLabel && (
         <div className="rounded-xl border border-[var(--primary)] bg-[var(--site-js1-bg)] p-3 space-y-1.5">
@@ -597,15 +612,21 @@ export function CarrierPhotoArchiveSection({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    disabled={Boolean(packingLabel) || cleaningMonth}
-                    onClick={() => void handleDownloadArchive({ month: m.month })}
-                    className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-[11px] font-bold text-[var(--primary-foreground)] disabled:opacity-40"
-                  >
-                    <Download className="h-3 w-3" />
-                    下載分類 ZIP
-                  </button>
+                  {isPcDevice ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(packingLabel) || cleaningMonth}
+                      onClick={() => void handleDownloadArchive({ month: m.month })}
+                      className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-[11px] font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+                    >
+                      <Download className="h-3 w-3" />
+                      下載分類 ZIP
+                    </button>
+                  ) : (
+                    <span className="h-7 whitespace-nowrap inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-[10.5px] text-[var(--muted-foreground)]">
+                      僅限 PC 下載
+                    </span>
+                  )}
                   {isAdmin && (
                     <button
                       type="button"
@@ -624,31 +645,33 @@ export function CarrierPhotoArchiveSection({
         </div>
       )}
 
-      {/* 自訂日期區間分類下載 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
-        <div className="font-semibold text-[var(--foreground)]">
-          自訂日期區間打包下載（解壓縮即自動依「年月／日期_客戶_單號」建立資料夾＋Excel 清冊）
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] items-end gap-2">
-          <div>
-            <label className="mb-1 block text-[10.5px] text-[var(--muted-foreground)]">開始日期</label>
-            <DatePickerInput value={customFrom} onChange={setCustomFrom} />
+      {/* 自訂日期區間分類下載（僅限 PC 端操作） */}
+      {isPcDevice && (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
+          <div className="font-semibold text-[var(--foreground)]">
+            自訂日期區間打包下載（解壓縮即自動依「年月／日期_客戶_單號」建立資料夾＋Excel 清冊）
           </div>
-          <div>
-            <label className="mb-1 block text-[10.5px] text-[var(--muted-foreground)]">結束日期</label>
-            <DatePickerInput value={customTo} onChange={setCustomTo} />
+          <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] items-end gap-2">
+            <div>
+              <label className="mb-1 block text-[10.5px] text-[var(--muted-foreground)]">開始日期</label>
+              <DatePickerInput value={customFrom} onChange={setCustomFrom} />
+            </div>
+            <div>
+              <label className="mb-1 block text-[10.5px] text-[var(--muted-foreground)]">結束日期</label>
+              <DatePickerInput value={customTo} onChange={setCustomTo} />
+            </div>
+            <button
+              type="button"
+              disabled={Boolean(packingLabel) || !customFrom || !customTo}
+              onClick={() => void handleDownloadArchive({ from: customFrom, to: customTo })}
+              className="h-9 whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors disabled:opacity-40"
+            >
+              <FolderArchive className="h-3.5 w-3.5" />
+              下載區間 ZIP
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={Boolean(packingLabel) || !customFrom || !customTo}
-            onClick={() => void handleDownloadArchive({ from: customFrom, to: customTo })}
-            className="h-9 whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors disabled:opacity-40"
-          >
-            <FolderArchive className="h-3.5 w-3.5" />
-            下載區間 ZIP
-          </button>
         </div>
-      </div>
+      )}
 
       {/* 管理員專屬：雙向掃描與清理幽靈照片工具 */}
       {isAdmin && (

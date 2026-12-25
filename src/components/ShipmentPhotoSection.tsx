@@ -11,6 +11,7 @@ import {
   ImagePlus,
 } from "lucide-react";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { useIsPcDevice } from "@/lib/deviceCheck";
 import type { ShipmentPhotoItem } from "@/types/erp";
 
 interface ShipmentPhotoSectionProps {
@@ -98,6 +99,7 @@ export function ShipmentPhotoSection({
   isOnline,
   onPhotosChanged,
 }: ShipmentPhotoSectionProps) {
+  const isPcDevice = useIsPcDevice();
   const [photos, setPhotos] = useState<ShipmentPhotoItem[]>([]);
   const [pendingPreviews, setPendingPreviews] = useState<
     Array<{ id: string; url: string; name: string }>
@@ -425,7 +427,7 @@ export function ShipmentPhotoSection({
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {lightboxPhoto.signed_url && (
+                {isPcDevice && lightboxPhoto.signed_url && (
                   <a
                     href={lightboxPhoto.signed_url}
                     target="_blank"

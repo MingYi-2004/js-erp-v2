@@ -23,6 +23,7 @@ import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
 import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
+import { useIsPcDevice } from "@/lib/deviceCheck";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -95,6 +96,7 @@ export function CarrierDeliveryPanel({
   onJumpToBorrowedRepay,
 }: CarrierDeliveryPanelProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
+  const isPcDevice = useIsPcDevice();
   const canOpenVendorBook = canViewCarriers || canManageCarriers;
   const canAssignCarrier =
     canOperateCarrier || canViewCarriers || canManageCarriers || canSchedule;
@@ -536,11 +538,11 @@ export function CarrierDeliveryPanel({
               </button>
             )}
 
-            {canExportPhotos && (
+            {canExportPhotos && isPcDevice && (
               <button
                 type="button"
                 onClick={() => setPhotoArchiveOpen(true)}
-                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-5"
+                className="hidden lg:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-5"
               >
                 <FolderArchive className="h-3.5 w-3.5 text-[var(--primary)]" />
                 下載照片歸檔
