@@ -21,6 +21,7 @@ import {
   ClipboardCheck,
   Package,
   Pencil,
+  GripVertical,
   X,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
@@ -103,6 +104,10 @@ export function StocktakePanel({
   const [checkedFilter, setCheckedFilter] = useState<"ALL" | "CHECKED" | "UNCHECKED">("ALL");
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [draggingGroupId, setDraggingGroupId] = useState<string | null>(null);
+  const groupOrderDirtyRef = useRef(false);
+  const latestGroupsRef = useRef<StocktakeGroupItem[]>([]);
+  latestGroupsRef.current = groups;
 
   // 建立新盤點批次彈窗
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -655,10 +660,63 @@ export function StocktakePanel({
     setGroupModalOpen(true);
   };
 
+  const startGroupPointerDrag = (groupId: string, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!isAdmin || !isOnline) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDraggingGroupId(groupId);
+    groupOrderDirtyRef.current = false;
+
+    const handleMove = (ev: PointerEvent) => {
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const targetCard = el?.closest("[data-stocktake-group-id]") as HTMLElement | null;
+      const targetId = targetCard?.getAttribute("data-stocktake-group-id");
+      if (!targetId || targetId === groupId) return;
+
+      setGroups((prev) => {
+        const fromIdx = prev.findIndex((g) => g.id === groupId);
+        const toIdx = prev.findIndex((g) => g.id === targetId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        groupOrderDirtyRef.current = true;
+        return next;
+      });
+    };
+
+    const handleUp = async () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+      setDraggingGroupId(null);
+
+      if (!groupOrderDirtyRef.current) return;
+      groupOrderDirtyRef.current = false;
+      const orderedIds = latestGroupsRef.current.map((g) => g.id);
+      const res = await fetch("/api/stocktake", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reorder_groups", ordered_ids: orderedIds }),
+      });
+      if (!res.ok) {
+        setBanner({ kind: "err", text: "小組排序儲存失敗，已重新同步" });
+        void loadData(activeSession?.id);
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+  };
+
   const handleSaveGroup = async () => {
     if (!activeSession || !grpName.trim()) return;
+    const isEditing = Boolean(editingGroupId);
+    const trimmedName = grpName.trim();
     setSavingGroup(true);
     try {
+      const maxSort = groups.reduce((mx, g) => Math.max(mx, g.sort_order ?? 0), 0);
       const res = await fetch("/api/stocktake", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -666,23 +724,56 @@ export function StocktakePanel({
           action: "save_group",
           session_id: activeSession.id,
           group_id: editingGroupId || undefined,
-          group_name: grpName.trim(),
+          group_name: trimmedName,
           default_site_code: grpSite,
           member_names: grpMembers,
           leader_names: grpLeaders,
-          sort_order: editingGroupId ? undefined : groups.length * 10,
+          ...(isEditing ? {} : { sort_order: maxSort + 10 }),
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !json.ok) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        group?: StocktakeGroupItem;
+        error?: string;
+      };
+      if (!res.ok || !json.ok || !json.group) {
         setBanner({ kind: "err", text: json.error || "儲存小組失敗" });
         return;
       }
+
+      const savedGroup = json.group;
+      const nextGroups = isEditing
+        ? groups.map((g) => (g.id === savedGroup.id ? savedGroup : g))
+        : [...groups, savedGroup];
+      setGroups(nextGroups);
+
+      // 立即同步登入者自身所屬組員／組長權限狀態與盤點紀錄組名，不需等重整
+      setMyGroupIds(
+        nextGroups
+          .filter((g) => Array.isArray(g.member_names) && g.member_names.includes(operatorName))
+          .map((g) => g.id)
+      );
+      setMyLeaderGroupIds(
+        nextGroups
+          .filter((g) => Array.isArray(g.leader_names) && g.leader_names.includes(operatorName))
+          .map((g) => g.id)
+      );
+      if (isEditing) {
+        setEntries((prev) =>
+          prev.map((e) =>
+            e.group_id === savedGroup.id ? { ...e, group_name: savedGroup.group_name } : e
+          )
+        );
+      }
+
       setEditingGroupId(null);
-      setGrpName("");
-      setGrpMembers([]);
-      setBanner({ kind: "ok", text: `已儲存小組「${grpName.trim()}」` });
-      void loadData();
+      setGroupModalOpen(false);
+      setBanner({
+        kind: "ok",
+        text: isEditing
+          ? `已更新小組「${savedGroup.group_name}」`
+          : `已新增小組「${savedGroup.group_name}」`,
+      });
     } finally {
       setSavingGroup(false);
     }
@@ -1190,27 +1281,64 @@ export function StocktakePanel({
                 const checkedCount = grpEntries.filter((e) => e.is_checked).length;
                 const collapsed = Boolean(collapsedGroups[grp.id]);
                 const canConfirmThisGroup = isAdmin || myLeaderGroupIds.includes(grp.id);
+                const showRightActions = canConfirmThisGroup || isAdmin;
+                const isDragging = draggingGroupId === grp.id;
                 return (
                   <div
                     key={grp.id}
-                    className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
+                    data-stocktake-group-id={grp.id}
+                    className={`rounded-xl border bg-[var(--card)] overflow-hidden transition-shadow ${
+                      isDragging
+                        ? "border-[var(--primary)] shadow-lg ring-2 ring-[var(--primary)]/30 opacity-90"
+                        : "border-[var(--border)]"
+                    }`}
                   >
-                    {/* 小組標頭（點擊可縮放） */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--secondary)]/65 px-3.5 py-2.5 border-b border-[var(--border)]">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCollapsedGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
-                        }
-                        className="flex items-center gap-2 text-left min-w-0 flex-1"
-                      >
-                        {collapsed ? (
-                          <ChevronRight className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
-                        ) : (
-                          <ChevronDown className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-[var(--foreground)]">
+                    {/* 小組標頭：左（拖拉把手＋三排小組資訊）｜細線｜右（確認無誤／編輯分組上下兩顆） */}
+                    <div
+                      className={`flex items-stretch justify-between gap-2 bg-[var(--secondary)]/65 px-2.5 sm:px-3.5 py-2.5 ${
+                        !collapsed ? "border-b border-[var(--border)]" : ""
+                      }`}
+                    >
+                      <div className="flex items-start gap-1.5 sm:gap-2 min-w-0 flex-1">
+                        {/* 左上角拖拉排序把手 ＋ 展開收合箭頭 */}
+                        <div className="flex flex-col items-center gap-1 pt-0.5 shrink-0">
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => startGroupPointerDrag(grp.id, e)}
+                              title="按住上下拖拉調整小組順序"
+                              aria-label="拖拉調整小組順序"
+                              className="touch-none select-none cursor-grab active:cursor-grabbing rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)]"
+                            >
+                              <GripVertical className="h-4 w-4" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
+                            }
+                            aria-label={collapsed ? "展開明細" : "收合明細"}
+                            className="rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--card)] hover:text-[var(--foreground)]"
+                          >
+                            {collapsed ? (
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </div>
+
+                        {/* 左側固定三排資訊（點擊整塊亦可展開／收合） */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({ ...prev, [grp.id]: !prev[grp.id] }))
+                          }
+                          className="min-w-0 flex-1 text-left space-y-1"
+                        >
+                          {/* 第 1 排：組別 (組員 & 組員) [廠區] */}
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-bold text-[var(--foreground)] leading-snug">
                             <span>{grp.group_name}</span>
                             {grp.member_names.length > 0 && (
                               <span className="font-semibold text-[var(--primary)]">
@@ -1218,7 +1346,7 @@ export function StocktakePanel({
                               </span>
                             )}
                             <span
-                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${getSiteBadgeClass(
+                              className={`rounded border px-1.5 py-0 text-[10px] font-bold leading-4 ${getSiteBadgeClass(
                                 grp.default_site_code,
                                 activeSites
                               )}`}
@@ -1226,55 +1354,62 @@ export function StocktakePanel({
                               {getSiteLabel(grp.default_site_code, activeSites)}
                             </span>
                             {grp.is_confirmed && (
-                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--site-jsh-bg)] border border-[var(--site-jsh-border)] px-2 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--site-jsh-bg)] border border-[var(--site-jsh-border)] px-1.5 py-0 text-[10px] font-bold text-[var(--site-jsh-text)]">
                                 <Lock className="h-2.5 w-2.5" />
-                                組長已確認 ({grp.confirmed_by})
+                                已確認
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
-                            已盤 {grpEntries.length} 筆 · 已抽查 {checkedCount} 筆
-                            {grp.leader_names.length > 0 && (
-                              <span> · 確認組長：{grp.leader_names.join("、")}</span>
-                            )}
-                          </div>
-                        </div>
-                      </button>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => openGroupEditor(grp)}
-                            className="h-7 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-semibold hover:bg-[var(--secondary)]"
-                          >
-                            編輯分組
-                          </button>
-                        )}
-                        {canConfirmThisGroup && (
-                          <button
-                            type="button"
-                            onClick={() => void handleConfirmGroup(grp, !grp.is_confirmed)}
-                            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2.5 text-[11px] font-bold ${
-                              grp.is_confirmed
-                                ? "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                                : "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                            }`}
-                          >
-                            {grp.is_confirmed ? (
-                              <>
-                                <Unlock className="h-3 w-3" />
-                                解鎖
-                              </>
-                            ) : (
-                              <>
-                                <ShieldCheck className="h-3 w-3" />
-                                組長確認無誤
-                              </>
-                            )}
-                          </button>
-                        )}
+                          {/* 第 2 排：已盤 X 筆，已抽查 Y 筆 */}
+                          <div className="text-[11px] text-[var(--muted-foreground)] leading-snug">
+                            已盤 {grpEntries.length} 筆，已抽查 {checkedCount} 筆
+                          </div>
+
+                          {/* 第 3 排：確認組長 */}
+                          <div className="text-[11px] text-[var(--muted-foreground)] leading-snug truncate">
+                            確認組長：{grp.leader_names.length > 0 ? grp.leader_names.join("、") : "未指派"}
+                          </div>
+                        </button>
                       </div>
+
+                      {/* 中間細分隔線 ＋ 右側垂直兩顆等寬按鈕（組長確認無誤 / 編輯分組） */}
+                      {showRightActions && (
+                        <div className="shrink-0 w-[104px] sm:w-[116px] border-l border-[var(--border)] pl-2.5 flex flex-col justify-center gap-1.5">
+                          {canConfirmThisGroup && (
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmGroup(grp, !grp.is_confirmed)}
+                              className={`h-7 w-full whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md px-2 text-[11px] font-bold ${
+                                grp.is_confirmed
+                                  ? "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                                  : "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              }`}
+                            >
+                              {grp.is_confirmed ? (
+                                <>
+                                  <Unlock className="h-3 w-3 shrink-0" />
+                                  解鎖
+                                </>
+                              ) : (
+                                <>
+                                  <ShieldCheck className="h-3 w-3 shrink-0" />
+                                  組長確認無誤
+                                </>
+                              )}
+                            </button>
+                          )}
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openGroupEditor(grp)}
+                              className="h-7 w-full whitespace-nowrap inline-flex items-center justify-center rounded-md border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                            >
+                              編輯分組
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {/* 該組盤點明細 */}
@@ -2183,6 +2318,9 @@ export function StocktakePanel({
             <div className="flex flex-wrap gap-1.5">
               {staff.map((s) => {
                 const picked = grpMembers.includes(s.display_name);
+                const otherGroup = groups.find(
+                  (g) => g.id !== editingGroupId && g.member_names.includes(s.display_name)
+                );
                 return (
                   <button
                     key={s.id}
@@ -2197,10 +2335,17 @@ export function StocktakePanel({
                     className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
                       picked
                         ? "border-[var(--primary)] bg-[var(--site-js1-bg)] font-bold text-[var(--site-js1-text)]"
+                        : otherGroup
+                        ? "border-amber-300 bg-amber-50/60 text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
                         : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]"
                     }`}
                   >
                     {s.display_name}
+                    {otherGroup && !picked && (
+                      <span className="ml-1 text-[10px] font-normal text-amber-800">
+                        ({otherGroup.group_name})
+                      </span>
+                    )}
                   </button>
                 );
               })}

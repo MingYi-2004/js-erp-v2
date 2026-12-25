@@ -241,7 +241,7 @@ export async function POST(req: NextRequest) {
       if (!sessionId || !groupName) {
         return NextResponse.json({ error: "缺少批次或小組名稱" }, { status: 400 });
       }
-      const payload = {
+      const basePayload: Record<string, unknown> = {
         session_id: sessionId,
         group_name: groupName,
         default_site_code: (body.default_site_code || "JS1").trim().toUpperCase(),
@@ -251,21 +251,35 @@ export async function POST(req: NextRequest) {
         leader_names: Array.from(
           new Set((body.leader_names ?? []).map((s) => s.trim()).filter(Boolean))
         ),
-        sort_order: Number.isFinite(body.sort_order) ? Number(body.sort_order) : 0,
       };
       if (body.group_id) {
+        // 編輯既有小組時，若未顯式傳入 sort_order，保留原排序絕不歸零
+        if (typeof body.sort_order === "number" && Number.isFinite(body.sort_order)) {
+          basePayload.sort_order = body.sort_order;
+        }
         const { data, error } = await supabase
           .from("stocktake_groups")
-          .update(payload)
+          .update(basePayload)
           .eq("id", body.group_id)
           .select("*")
           .single();
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        // 同步更新既有盤點紀錄上的小組名稱，避免盤點總表顯示舊組名
+        await supabase
+          .from("stocktake_entries")
+          .update({ group_name: groupName })
+          .eq("group_id", body.group_id);
         return NextResponse.json({ ok: true, group: data });
       }
       const { data, error } = await supabase
         .from("stocktake_groups")
-        .insert(payload)
+        .insert({
+          ...basePayload,
+          sort_order:
+            typeof body.sort_order === "number" && Number.isFinite(body.sort_order)
+              ? body.sort_order
+              : 0,
+        })
         .select("*")
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -441,9 +455,11 @@ export async function PATCH(req: NextRequest) {
         | "delete_entry"
         | "confirm_group"
         | "unconfirm_group"
+        | "reorder_groups"
         | "update_session";
       entry_id?: string;
       group_id?: string;
+      ordered_ids?: string[];
       session_id?: string;
       qty?: number;
       site_code?: string;
@@ -471,6 +487,29 @@ export async function PATCH(req: NextRequest) {
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       return NextResponse.json({ ok: true, session: data });
+    }
+
+    if (body.action === "reorder_groups") {
+      if (!isAdmin) {
+        return NextResponse.json({ error: "僅管理者可調整小組順序" }, { status: 403 });
+      }
+      const orderedIds = Array.isArray(body.ordered_ids)
+        ? body.ordered_ids.map((x) => String(x || "").trim()).filter(Boolean)
+        : [];
+      if (orderedIds.length === 0) {
+        return NextResponse.json({ error: "缺少小組排序清單" }, { status: 400 });
+      }
+      const results = await Promise.all(
+        orderedIds.map((gid, idx) =>
+          supabase
+            .from("stocktake_groups")
+            .update({ sort_order: (idx + 1) * 10 })
+            .eq("id", gid)
+        )
+      );
+      const firstErr = results.find((r) => r.error)?.error;
+      if (firstErr) return NextResponse.json({ error: firstErr.message }, { status: 500 });
+      return NextResponse.json({ ok: true });
     }
 
     if (body.action === "confirm_group" || body.action === "unconfirm_group") {
