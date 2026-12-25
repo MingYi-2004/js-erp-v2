@@ -141,6 +141,13 @@ function getStaffDisplayBadges(
     if (cfg.id === "schedules" && m.can_confirm_mo) {
       badges.push({ key: "perm_confirm_mo", label: "組長接單", highlight: true });
     }
+    if (cfg.id === "carrier_delivery") {
+      if (m.can_manage_carriers) {
+        badges.push({ key: "perm_manage_carriers", label: "外車檔案(建立/觀看)", highlight: true });
+      } else if (m.can_view_carriers) {
+        badges.push({ key: "perm_view_carriers", label: "外車檔案(觀看)" });
+      }
+    }
   }
 
   for (const hp of HIGH_RISK_PERMS) {
@@ -710,6 +717,8 @@ export function AdminPanel({
       can_dispatch: Boolean(m?.can_dispatch),
       can_driver: Boolean(m?.can_driver),
       can_external_carrier: Boolean(m?.can_external_carrier),
+      can_view_carriers: Boolean(m?.can_view_carriers || m?.can_manage_carriers),
+      can_manage_carriers: Boolean(m?.can_manage_carriers),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
       can_unship: Boolean(m?.can_unship),
@@ -804,6 +813,10 @@ export function AdminPanel({
           if (cfg.opKey) cleanedPerms[String(cfg.opKey)] = false;
           if (cfg.id === "inventory") cleanedPerms.can_transfer = false;
           if (cfg.id === "schedules") cleanedPerms.can_confirm_mo = false;
+          if (cfg.id === "carrier_delivery") {
+            cleanedPerms.can_view_carriers = false;
+            cleanedPerms.can_manage_carriers = false;
+          }
         }
       }
       const payload = {
@@ -2751,6 +2764,8 @@ export function AdminPanel({
                           can_dispatch: false,
                           can_driver: false,
                           can_external_carrier: false,
+                          can_view_carriers: false,
+                          can_manage_carriers: false,
                           can_order_supplier: false,
                           can_approve_audit: false,
                           can_reverse_tx: false,
@@ -2814,6 +2829,13 @@ export function AdminPanel({
                         if (cfg.id === "inventory") {
                           setStPerms((prev) => ({ ...prev, can_transfer: false }));
                         }
+                        if (cfg.id === "carrier_delivery") {
+                          setStPerms((prev) => ({
+                            ...prev,
+                            can_view_carriers: false,
+                            can_manage_carriers: false,
+                          }));
+                        }
                       } else if (next === "view") {
                         setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
                         if (cfg.opKey) {
@@ -2866,6 +2888,42 @@ export function AdminPanel({
                               />
                               <span>組長接單</span>
                             </label>
+                          )}
+                          {cfg.id === "carrier_delivery" && isVisible && (
+                            <>
+                              <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(
+                                    stPerms.can_view_carriers || stPerms.can_manage_carriers
+                                  )}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setStPerms((prev) => ({
+                                      ...prev,
+                                      can_view_carriers: checked,
+                                      ...(checked ? {} : { can_manage_carriers: false }),
+                                    }));
+                                  }}
+                                />
+                                <span>外車檔案觀看</span>
+                              </label>
+                              <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(stPerms.can_manage_carriers)}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setStPerms((prev) => ({
+                                      ...prev,
+                                      can_manage_carriers: checked,
+                                      ...(checked ? { can_view_carriers: true } : {}),
+                                    }));
+                                  }}
+                                />
+                                <span>外車檔案建立</span>
+                              </label>
+                            </>
                           )}
                         </div>
                         <div className="grid w-[202px] sm:w-[224px] shrink-0 grid-cols-[42px_54px_1fr] sm:grid-cols-[46px_58px_1fr] rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[10.5px] sm:text-[11px]">

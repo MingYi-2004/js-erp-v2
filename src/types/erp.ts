@@ -13,6 +13,7 @@ export interface SiteItem {
   sort_order: number;
   is_active: boolean;
   production_lines?: ProductionLineType[];
+  is_default_accessory_site?: boolean;
 }
 
 export const DEFAULT_SITES: SiteItem[] = [
@@ -452,12 +453,45 @@ export interface StaffMemberItem {
   can_dispatch?: boolean;
   can_driver?: boolean;
   can_external_carrier?: boolean;
+  can_view_carriers?: boolean;
+  can_manage_carriers?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   can_unship?: boolean;
   has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
+}
+
+export interface CarrierVendorItem {
+  id: string;
+  name: string;
+  contact_name: string;
+  phone: string;
+  default_plate: string;
+  note: string;
+  is_active: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ShipmentPhotoItem {
+  id: string;
+  schedule_id: string | null;
+  storage_path: string;
+  storage_bucket?: string;
+  mo_no: string;
+  customer_name: string;
+  ship_date: string | null;
+  folder_label: string;
+  file_name?: string;
+  file_size?: number;
+  note?: string;
+  matched_by?: string;
+  uploaded_by: string;
+  created_at: string;
+  signed_url?: string;
 }
 
 export interface StockReplenishRuleItem {

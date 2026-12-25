@@ -183,6 +183,8 @@ export async function POST(req: NextRequest) {
       can_dispatch?: boolean;
       can_driver?: boolean;
       can_external_carrier?: boolean;
+      can_view_carriers?: boolean;
+      can_manage_carriers?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -257,6 +259,8 @@ export async function POST(req: NextRequest) {
       can_dispatch: Boolean(body.can_dispatch),
       can_driver: Boolean(body.can_driver),
       can_external_carrier: Boolean(body.can_external_carrier),
+      can_view_carriers: Boolean(body.can_view_carriers) || Boolean(body.can_manage_carriers),
+      can_manage_carriers: Boolean(body.can_manage_carriers),
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       can_unship: Boolean(body.can_unship),
@@ -280,9 +284,17 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_dispatch") ||
         error.message.includes("can_driver") ||
         error.message.includes("can_external_carrier") ||
+        error.message.includes("can_view_carriers") ||
+        error.message.includes("can_manage_carriers") ||
         error.message.includes("can_unship"))
     ) {
-      if (error.message.includes("can_unship")) {
+      if (
+        error.message.includes("can_view_carriers") ||
+        error.message.includes("can_manage_carriers")
+      ) {
+        delete insertRow.can_view_carriers;
+        delete insertRow.can_manage_carriers;
+      } else if (error.message.includes("can_unship")) {
         delete insertRow.can_unship;
       } else {
         delete insertRow.can_transfer;
@@ -290,6 +302,8 @@ export async function POST(req: NextRequest) {
         delete insertRow.can_dispatch;
         delete insertRow.can_driver;
         delete insertRow.can_external_carrier;
+        delete insertRow.can_view_carriers;
+        delete insertRow.can_manage_carriers;
         delete insertRow.can_unship;
       }
       const retry = await supabase.from("staff_members").insert(insertRow).select().single();
@@ -362,6 +376,8 @@ export async function PATCH(req: NextRequest) {
       can_dispatch?: boolean;
       can_driver?: boolean;
       can_external_carrier?: boolean;
+      can_view_carriers?: boolean;
+      can_manage_carriers?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -511,6 +527,16 @@ export async function PATCH(req: NextRequest) {
     if (body.can_dispatch !== undefined) patch.can_dispatch = Boolean(body.can_dispatch);
     if (body.can_driver !== undefined) patch.can_driver = Boolean(body.can_driver);
     if (body.can_external_carrier !== undefined) patch.can_external_carrier = Boolean(body.can_external_carrier);
+    if (body.can_view_carriers !== undefined || body.can_manage_carriers !== undefined) {
+      const manageVal =
+        body.can_manage_carriers !== undefined ? Boolean(body.can_manage_carriers) : undefined;
+      const viewVal =
+        body.can_view_carriers !== undefined ? Boolean(body.can_view_carriers) : undefined;
+      if (manageVal !== undefined) patch.can_manage_carriers = manageVal;
+      if (viewVal !== undefined || manageVal === true) {
+        patch.can_view_carriers = Boolean(viewVal || manageVal);
+      }
+    }
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.can_unship !== undefined) patch.can_unship = Boolean(body.can_unship);
@@ -532,9 +558,17 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_dispatch") ||
         error.message.includes("can_driver") ||
         error.message.includes("can_external_carrier") ||
+        error.message.includes("can_view_carriers") ||
+        error.message.includes("can_manage_carriers") ||
         error.message.includes("can_unship"))
     ) {
-      if (error.message.includes("can_unship")) {
+      if (
+        error.message.includes("can_view_carriers") ||
+        error.message.includes("can_manage_carriers")
+      ) {
+        delete patch.can_view_carriers;
+        delete patch.can_manage_carriers;
+      } else if (error.message.includes("can_unship")) {
         delete patch.can_unship;
       } else {
         delete patch.can_transfer;
@@ -542,6 +576,8 @@ export async function PATCH(req: NextRequest) {
         delete patch.can_dispatch;
         delete patch.can_driver;
         delete patch.can_external_carrier;
+        delete patch.can_view_carriers;
+        delete patch.can_manage_carriers;
         delete patch.can_unship;
       }
       const retry = await supabase

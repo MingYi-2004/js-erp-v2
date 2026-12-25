@@ -85,7 +85,15 @@ export async function GET(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   const auth = await requireStaffPerm(
     req,
-    (s) => Boolean(s.can_external_carrier || s.can_ship_kiosk || s.can_dispatch),
+    (s) =>
+      Boolean(
+        s.can_external_carrier ||
+          s.can_ship_kiosk ||
+          s.can_dispatch ||
+          s.can_schedule ||
+          s.can_view_carriers ||
+          s.can_manage_carriers
+      ),
     "您的帳號無外車配送操作權限"
   );
   if (!auth.ok) return auth.response;
@@ -97,7 +105,7 @@ export async function PATCH(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      action?: "ship_batch" | "switch_method";
+      action?: "ship_batch" | "switch_method" | "assign_carrier";
       ids?: string[];
       carrier_name?: string;
       carrier_plate?: string;
@@ -114,8 +122,46 @@ export async function PATCH(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
+    // 0. 生管預先指派配合外車廠商（尚未裝車前先掛車行／車牌，讓現場一眼辨識）
+    if (body.action === "assign_carrier") {
+      const carrierName = (body.carrier_name || "").trim();
+      const carrierPlate = (body.carrier_plate || "").trim();
+      const note = (body.dispatch_note || "").trim();
+
+      const { error } = await supabase
+        .from("production_schedules")
+        .update({
+          carrier_name: carrierName,
+          carrier_plate: carrierPlate,
+          ...(body.dispatch_note !== undefined ? { dispatch_note: note } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .in("id", ids)
+        .neq("shipping_status", "shipped");
+
+      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+
+      await recordAuditLogsBatch(
+        supabase,
+        ids.map((refId) => ({
+          ref_type: "schedule" as const,
+          ref_id: refId,
+          action_label: "指派配合外車",
+          detail_text: carrierName
+            ? `指定外車：${carrierName}${carrierPlate ? `（${carrierPlate}）` : ""}`
+            : "清除指定外車",
+          operator_name: session.display_name,
+        }))
+      );
+
+      return NextResponse.json({ ok: true, count: ids.length });
+    }
+
     // 1. 多單併車裝車出貨結單
     if (body.action === "ship_batch") {
+      if (!session.is_admin && !session.can_external_carrier && !session.can_ship_kiosk) {
+        return NextResponse.json({ error: "您的帳號無外車裝車結單權限" }, { status: 403 });
+      }
       const carrierName = (body.carrier_name || "").trim();
       const carrierPlate = (body.carrier_plate || "").trim();
       const note = (body.dispatch_note || "").trim();
@@ -158,7 +204,7 @@ export async function PATCH(req: NextRequest) {
         }))
       );
 
-      return NextResponse.json({ ok: true, count: ids.length, batchId });
+      return NextResponse.json({ ok: true, count: ids.length, batch_id: batchId, batchId });
     }
 
     // 2. 緊急改轉外務配送或客戶自取（臨時叫不到回頭車）

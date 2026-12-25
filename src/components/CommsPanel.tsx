@@ -90,6 +90,8 @@ export function CommsPanel({
   const [composerError, setComposerError] = useState("");
 
   const [deleteMemoTarget, setDeleteMemoTarget] = useState<TeamMemoItem | null>(null);
+  const [detailMsg, setDetailMsg] = useState<InternalMessageItem | null>(null);
+  const [detailMemo, setDetailMemo] = useState<TeamMemoItem | null>(null);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -299,16 +301,25 @@ export function CommsPanel({
   };
 
   const toggleMsgDone = async (m: InternalMessageItem) => {
+    const nextDone = !m.is_done;
+    setMessages((prev) =>
+      prev.map((x) => (x.id === m.id ? { ...x, is_done: nextDone, is_read: true } : x))
+    );
+    setDetailMsg((prev) =>
+      prev && prev.id === m.id ? { ...prev, is_done: nextDone, is_read: true } : prev
+    );
     await fetch("/api/comms", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "message", id: m.id, is_done: !m.is_done, is_read: true }),
+      body: JSON.stringify({ kind: "message", id: m.id, is_done: nextDone, is_read: true }),
     });
     onChanged();
     void loadData();
   };
 
   const toggleMemoPatch = async (n: TeamMemoItem, patch: { is_done?: boolean; is_pinned?: boolean }) => {
+    setMemos((prev) => prev.map((x) => (x.id === n.id ? { ...x, ...patch } : x)));
+    setDetailMemo((prev) => (prev && prev.id === n.id ? { ...prev, ...patch } : prev));
     await fetch("/api/comms", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -320,12 +331,14 @@ export function CommsPanel({
 
   const handleDeleteMemo = async () => {
     if (!deleteMemoTarget) return;
+    const deletedId = deleteMemoTarget.id;
     await fetch("/api/comms", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: "memo", id: deleteMemoTarget.id, delete: true }),
+      body: JSON.stringify({ kind: "memo", id: deletedId, delete: true }),
     });
     setDeleteMemoTarget(null);
+    if (detailMemo?.id === deletedId) setDetailMemo(null);
     onChanged();
     void loadData();
   };
@@ -455,16 +468,31 @@ export function CommsPanel({
                   .filter(Boolean)
                   .join(" ");
 
+                const isLongText =
+                  (m.content || "").length > 90 || (m.content || "").split("\n").length > 3;
+
                 return (
                   <div
                     key={m.id}
-                    className={`flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                      m.is_done ? "opacity-60" : "hover:bg-[var(--secondary)]/40"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setDetailMsg(m)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setDetailMsg(m);
+                      }
+                    }}
+                    className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                      m.is_done ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
                     }`}
                   >
                     <button
                       type="button"
-                      onClick={() => void toggleMsgDone(m)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleMsgDone(m);
+                      }}
                       aria-label={m.is_done ? "標記未完成" : "標記完成"}
                       className="mt-0.5 shrink-0 text-[var(--primary)]"
                     >
@@ -512,7 +540,7 @@ export function CommsPanel({
                         </div>
                       </div>
                       <div
-                        className={`text-xs leading-relaxed ${
+                        className={`whitespace-pre-wrap break-words line-clamp-3 text-xs leading-relaxed ${
                           m.is_done ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
                         }`}
                       >
@@ -520,6 +548,11 @@ export function CommsPanel({
                           <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
                         )}
                       </div>
+                      {isLongText && (
+                        <div className="text-[10.5px] font-semibold text-[var(--primary)]">
+                          點擊檢視完整內容
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -533,16 +566,31 @@ export function CommsPanel({
           </div>
         ) : (
           <div className="divide-y divide-[var(--border)]">
-            {filteredMemos.map((n) => (
+            {filteredMemos.map((n) => {
+              const isLongText =
+                (n.content || "").length > 90 || (n.content || "").split("\n").length > 3;
+              return (
               <div
                 key={n.id}
-                className={`flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                  n.is_done ? "opacity-60" : "hover:bg-[var(--secondary)]/40"
+                role="button"
+                tabIndex={0}
+                onClick={() => setDetailMemo(n)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setDetailMemo(n);
+                  }
+                }}
+                className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                  n.is_done ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
                 }`}
               >
                 <button
                   type="button"
-                  onClick={() => void toggleMemoPatch(n, { is_done: !n.is_done })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void toggleMemoPatch(n, { is_done: !n.is_done });
+                  }}
                   className="mt-0.5 shrink-0"
                 >
                   {n.is_done ? (
@@ -564,7 +612,10 @@ export function CommsPanel({
                         {n.title || "個人備忘"}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      className="flex items-center gap-2 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {n.due_date && (
                         <span className="font-mono text-[10px] font-semibold text-[var(--primary)]">
                           {n.due_date}
@@ -590,12 +641,18 @@ export function CommsPanel({
                       </button>
                     </div>
                   </div>
-                  <div className="whitespace-pre-wrap text-xs text-[var(--secondary-foreground)]">
+                  <div className="whitespace-pre-wrap break-words line-clamp-3 text-xs text-[var(--secondary-foreground)]">
                     {n.content}
                   </div>
+                  {isLongText && (
+                    <div className="text-[10.5px] font-semibold text-[var(--primary)]">
+                      點擊檢視完整內容
+                    </div>
+                  )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -773,6 +830,189 @@ export function CommsPanel({
             </div>
           )}
         </div>
+      </SafeFormModal>
+
+      {/* === 通聯完整內容檢視浮窗（手機＆電腦通用） === */}
+      <SafeFormModal
+        open={Boolean(detailMsg)}
+        title="通聯詳細內容"
+        subtitle={detailMsg ? `指派時間：${formatShortTime(detailMsg.created_at)}` : undefined}
+        maxWidthClass="max-w-lg"
+        closeOnBackdropClick={true}
+        onClose={() => setDetailMsg(null)}
+        footer={
+          detailMsg && (
+            <div className="flex w-full items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleMsgDone(detailMsg)}
+                className={`h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg px-3 text-xs font-bold ${
+                  detailMsg.is_done
+                    ? "border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    : "bg-[var(--success)] text-white"
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {detailMsg.is_done ? "恢復待處理" : "標記已完成"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailMsg(null)}
+                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+              >
+                關閉
+              </button>
+            </div>
+          )
+        }
+      >
+        {detailMsg && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-bold text-[var(--foreground)]">
+                    發件人：{detailMsg.sender_name || "系統"}
+                  </span>
+                  <span className="text-[var(--muted-foreground)]">→</span>
+                  {detailMsg.recipient_name === "全體公告" ||
+                  detailMsg.recipient_name === "全體同事" ||
+                  (Array.isArray(detailMsg.recipient_names) &&
+                    detailMsg.recipient_names.includes("@all")) ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                      <Megaphone className="h-2.5 w-2.5" />
+                      全體公告
+                    </span>
+                  ) : (
+                    <span className="font-bold text-[var(--primary)]">
+                      @{detailMsg.recipient_name}
+                    </span>
+                  )}
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    detailMsg.is_done
+                      ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                      : "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                  }`}
+                >
+                  {detailMsg.is_done ? "已完成" : "待處理"}
+                </span>
+              </div>
+
+              {(detailMsg.due_date ||
+                (detailMsg.due_period && detailMsg.due_period !== "不限") ||
+                detailMsg.ref_label) && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border)]/60 text-[11px]">
+                  {(detailMsg.due_date ||
+                    (detailMsg.due_period && detailMsg.due_period !== "不限")) && (
+                    <span className="inline-flex items-center gap-1 font-mono font-bold text-[var(--error)]">
+                      <Clock className="h-3 w-3" />
+                      期限：
+                      {[
+                        detailMsg.due_date || "",
+                        detailMsg.due_period && detailMsg.due_period !== "不限"
+                          ? detailMsg.due_period
+                          : "",
+                        detailMsg.due_time || "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    </span>
+                  )}
+                  {detailMsg.ref_label && (
+                    <span className="rounded bg-[var(--card)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10.5px]">
+                      關聯：{detailMsg.ref_label}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 max-h-[55vh] overflow-y-auto scrollbar-thin">
+              <div className="whitespace-pre-wrap break-words select-text text-xs leading-relaxed text-[var(--foreground)]">
+                {detailMsg.content || (
+                  <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </SafeFormModal>
+
+      {/* === 個人備忘錄完整內容檢視浮窗（手機＆電腦通用） === */}
+      <SafeFormModal
+        open={Boolean(detailMemo)}
+        title={detailMemo?.title || "個人備忘"}
+        subtitle={
+          detailMemo
+            ? `建立時間：${formatShortTime(detailMemo.created_at)}${
+                detailMemo.due_date ? ` · 提醒日期：${detailMemo.due_date}` : ""
+              }`
+            : undefined
+        }
+        maxWidthClass="max-w-lg"
+        closeOnBackdropClick={true}
+        onClose={() => setDetailMemo(null)}
+        footer={
+          detailMemo && (
+            <div className="flex w-full flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void toggleMemoPatch(detailMemo, { is_done: !detailMemo.is_done })}
+                  className={`h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-bold ${
+                    detailMemo.is_done
+                      ? "border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]"
+                      : "bg-[var(--success)] text-white"
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {detailMemo.is_done ? "恢復待辦" : "標記完成"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void toggleMemoPatch(detailMemo, { is_pinned: !detailMemo.is_pinned })
+                  }
+                  className={`h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold ${
+                    detailMemo.is_pinned
+                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                      : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)]"
+                  }`}
+                >
+                  <Pin className="h-3 w-3" />
+                  {detailMemo.is_pinned ? "取消置頂" : "置頂"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteMemoTarget(detailMemo)}
+                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--error)]/70 bg-[var(--card)] px-2.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  刪除
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailMemo(null)}
+                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+              >
+                關閉
+              </button>
+            </div>
+          )
+        }
+      >
+        {detailMemo && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 max-h-[60vh] overflow-y-auto scrollbar-thin">
+            <div className="whitespace-pre-wrap break-words select-text text-xs leading-relaxed text-[var(--foreground)]">
+              {detailMemo.content || (
+                <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+              )}
+            </div>
+          </div>
+        )}
       </SafeFormModal>
 
       <NoticeDialog

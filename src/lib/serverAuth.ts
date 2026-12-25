@@ -158,6 +158,8 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         can_dispatch: false,
         can_driver: false,
         can_external_carrier: false,
+        can_view_carriers: false,
+        can_manage_carriers: false,
         can_reserve: false,
         can_ship_kiosk: false,
         can_unship: false,
@@ -217,6 +219,9 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       can_dispatch: isAdmin || Boolean(member.can_dispatch),
       can_driver: isAdmin || Boolean(member.can_driver),
       can_external_carrier: isAdmin || Boolean(member.can_external_carrier),
+      can_view_carriers:
+        isAdmin || Boolean(member.can_view_carriers) || Boolean(member.can_manage_carriers),
+      can_manage_carriers: isAdmin || Boolean(member.can_manage_carriers),
       can_reserve: isAdmin || Boolean(member.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
       can_unship: isAdmin || Boolean(member.can_unship),

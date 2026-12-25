@@ -12,9 +12,14 @@ import {
   AlertTriangle,
   ExternalLink,
   X,
+  Building2,
+  Plus,
+  Phone,
+  Camera,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -36,6 +41,7 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  type CarrierVendorItem,
   type ProductionScheduleItem,
   type SiteItem,
 } from "@/types/erp";
@@ -47,6 +53,9 @@ interface CarrierScheduleItem extends ProductionScheduleItem {
 interface CarrierDeliveryPanelProps {
   sites: SiteItem[];
   canOperateCarrier: boolean;
+  canViewCarriers?: boolean;
+  canManageCarriers?: boolean;
+  canSchedule?: boolean;
   canUnship?: boolean;
   operatorName?: string;
   isOnline: boolean;
@@ -68,6 +77,9 @@ function formatDateTimeShort(iso?: string | null): string {
 export function CarrierDeliveryPanel({
   sites,
   canOperateCarrier,
+  canViewCarriers = false,
+  canManageCarriers = false,
+  canSchedule = false,
   canUnship = false,
   operatorName = "",
   isOnline,
@@ -76,6 +88,9 @@ export function CarrierDeliveryPanel({
   onJumpToBorrowedRepay,
 }: CarrierDeliveryPanelProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
+  const canOpenVendorBook = canViewCarriers || canManageCarriers;
+  const canAssignCarrier =
+    canOperateCarrier || canViewCarriers || canManageCarriers || canSchedule;
   const [subTab, setSubTab] = useState<"pending" | "shipped">("pending");
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [items, setItems] = useState<CarrierScheduleItem[]>([]);
@@ -85,7 +100,27 @@ export function CarrierDeliveryPanel({
   const [selectedOrderKeys, setSelectedOrderKeys] = useState<string[]>([]);
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
-  // 單據核對浮窗（支援逐項勾選 ＋ 修改數量追加減／缺貨通知生管課長）
+  // 外車廠商檔案庫（權限控管：觀看 / 建立與編輯）
+  const [vendors, setVendors] = useState<CarrierVendorItem[]>([]);
+  const [vendorsMigrationRequired, setVendorsMigrationRequired] = useState(false);
+  const [vendorModalOpen, setVendorModalOpen] = useState(false);
+  const [vendorSearch, setVendorSearch] = useState("");
+  const [editingVendor, setEditingVendor] = useState<CarrierVendorItem | null>(null);
+  const [vendorFormOpen, setVendorFormOpen] = useState(false);
+  const [vName, setVName] = useState("");
+  const [vContact, setVContact] = useState("");
+  const [vPhone, setVPhone] = useState("");
+  const [vPlate, setVPlate] = useState("");
+  const [vNote, setVNote] = useState("");
+  const [vSaving, setVSaving] = useState(false);
+  const [vError, setVError] = useState("");
+
+  // 單據內指派外車廠商草稿
+  const [assignCarrierName, setAssignCarrierName] = useState("");
+  const [assignCarrierPlate, setAssignCarrierPlate] = useState("");
+  const [assignCarrierSaving, setAssignCarrierSaving] = useState(false);
+
+  // 單據核對浮窗（支援逐項勾選 ＋ 指定外車 ＋ 拍照雲端歸檔 ＋ 修改數量追加減／缺貨通知生管課長）
   const [activeOrderKey, setActiveOrderKey] = useState<string | null>(null);
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
@@ -156,9 +191,131 @@ export function CarrierDeliveryPanel({
     }
   }, []);
 
+  const loadVendors = useCallback(async () => {
+    if (!canOpenVendorBook) return;
+    try {
+      const res = await fetch("/api/shipping/carrier-vendors?includeInactive=true", {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        vendors?: CarrierVendorItem[];
+        migrationRequired?: boolean;
+      };
+      setVendors(json.vendors ?? []);
+      setVendorsMigrationRequired(Boolean(json.migrationRequired));
+    } catch {
+      // ignore
+    }
+  }, [canOpenVendorBook]);
+
   useEffect(() => {
     void loadData(hasLoadedRef.current);
-  }, [loadData, refreshSignal]);
+    void loadVendors();
+  }, [loadData, loadVendors, refreshSignal]);
+
+  const activeVendors = useMemo(() => vendors.filter((v) => v.is_active), [vendors]);
+  const filteredVendors = useMemo(() => {
+    const kw = vendorSearch.trim().toLowerCase();
+    if (!kw) return vendors;
+    return vendors.filter((v) =>
+      `${v.name} ${v.contact_name} ${v.phone} ${v.default_plate} ${v.note}`
+        .toLowerCase()
+        .includes(kw)
+    );
+  }, [vendors, vendorSearch]);
+
+  const openVendorForm = (v?: CarrierVendorItem) => {
+    setEditingVendor(v ?? null);
+    setVName(v?.name || "");
+    setVContact(v?.contact_name || "");
+    setVPhone(v?.phone || "");
+    setVPlate(v?.default_plate || "");
+    setVNote(v?.note || "");
+    setVError("");
+    setVendorFormOpen(true);
+  };
+
+  const handleSaveVendor = async () => {
+    setVError("");
+    if (!vName.trim()) {
+      setVError("請填寫外車廠商／車行名稱");
+      return;
+    }
+    setVSaving(true);
+    try {
+      const res = await fetch("/api/shipping/carrier-vendors", {
+        method: editingVendor ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(editingVendor ? { id: editingVendor.id } : {}),
+          name: vName.trim(),
+          contact_name: vContact.trim(),
+          phone: vPhone.trim(),
+          default_plate: vPlate.trim(),
+          note: vNote.trim(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setVError(json.error || "儲存失敗");
+        return;
+      }
+      setVendorFormOpen(false);
+      setBanner({
+        kind: "ok",
+        text: editingVendor ? `已更新外車檔案「${vName.trim()}」` : `已新增外車檔案「${vName.trim()}」`,
+      });
+      void loadVendors();
+    } finally {
+      setVSaving(false);
+    }
+  };
+
+  const handleToggleVendorActive = async (v: CarrierVendorItem) => {
+    const res = await fetch("/api/shipping/carrier-vendors", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: v.id, is_active: !v.is_active }),
+    });
+    if (res.ok) {
+      void loadVendors();
+    }
+  };
+
+  const handleAssignCarrierToOrder = async (order: GroupedScheduleOrder<CarrierScheduleItem>) => {
+    setAssignCarrierSaving(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/shipping/carrier", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "assign_carrier",
+          ids: order.items.map((x) => x.id),
+          carrier_name: assignCarrierName.trim(),
+          carrier_plate: assignCarrierPlate.trim(),
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setBanner({ kind: "err", text: json.error || "指派外車失敗" });
+        return;
+      }
+      setBanner({
+        kind: "ok",
+        text: assignCarrierName.trim()
+          ? `已為「${order.customer_name}」指定外車：${assignCarrierName.trim()}${
+              assignCarrierPlate.trim() ? `（${assignCarrierPlate.trim()}）` : ""
+            }`
+          : `已清除「${order.customer_name}」指定外車`,
+      });
+      void loadData(true);
+      onChanged();
+    } finally {
+      setAssignCarrierSaving(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -211,8 +368,11 @@ export function CarrierDeliveryPanel({
 
   const openShipModal = (ids: string[]) => {
     setShipIds(ids);
-    setCarrierName("");
-    setCarrierPlate("");
+    const matchedItems = items.filter((x) => ids.includes(x.id));
+    const preName = matchedItems.map((x) => x.carrier_name).find(Boolean) || "";
+    const prePlate = matchedItems.map((x) => x.carrier_plate).find(Boolean) || "";
+    setCarrierName(preName);
+    setCarrierPlate(prePlate);
     setShipNote("");
     setShipModalOpen(true);
   };
@@ -303,6 +463,21 @@ export function CarrierDeliveryPanel({
                 className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
               />
             </div>
+
+            {canOpenVendorBook && (
+              <button
+                type="button"
+                onClick={() => {
+                  setVendorSearch("");
+                  setVendorModalOpen(true);
+                  void loadVendors();
+                }}
+                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-4"
+              >
+                <Building2 className="h-3.5 w-3.5 text-[var(--primary)]" />
+                外車檔案
+              </button>
+            )}
 
             {subTab === "pending" && selectedOrderKeys.length > 0 && canOperateCarrier && (
               <button
@@ -397,6 +572,8 @@ export function CarrierDeliveryPanel({
                 onClick={() => {
                   setActiveOrderKey(ord.groupKey);
                   setCheckedItemIds(ord.items.map((x) => x.id));
+                  setAssignCarrierName(ord.carrier_name || "");
+                  setAssignCarrierPlate(ord.carrier_plate || "");
                 }}
                 className={`cursor-pointer rounded-xl border p-3 space-y-2 transition-colors ${
                   checked
@@ -465,6 +642,19 @@ export function CarrierDeliveryPanel({
                   <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
                     <span className="truncate">單號：{ord.shanghua_mo_no || "待補單號"}</span>
                     <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                      {(() => {
+                        const photoCount = Math.max(
+                          0,
+                          ...ord.items.map((x) => Number(x.photo_count ?? 0))
+                        );
+                        if (photoCount <= 0) return null;
+                        return (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-sans text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                            <Camera className="h-2.5 w-2.5" />
+                            {photoCount}
+                          </span>
+                        );
+                      })()}
                       {ord.shipped_by && subTab === "shipped" && (
                         <span className="rounded bg-[var(--primary)]/12 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[var(--primary)]">
                           {ord.shipped_by}
@@ -559,7 +749,8 @@ export function CarrierDeliveryPanel({
 
                 {(ord.carrier_name || ord.carrier_plate) && (
                   <div className="rounded-md bg-[var(--background)] px-2 py-1 text-[10px] text-[var(--secondary-foreground)]">
-                    外車資訊：{[ord.carrier_name, ord.carrier_plate].filter(Boolean).join(" · ")}
+                    {subTab === "pending" ? "指定外車：" : "外車資訊："}
+                    {[ord.carrier_name, ord.carrier_plate].filter(Boolean).join(" · ")}
                   </div>
                 )}
               </div>
@@ -646,6 +837,91 @@ export function CarrierDeliveryPanel({
       >
         {activeOrder && (
           <div className="space-y-3 text-xs">
+            {/* 生管指定外車廠商（可從已建立之外車檔案快速選取，裝車時自動帶入） */}
+            {subTab === "pending" && canAssignCarrier && (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[var(--foreground)] inline-flex items-center gap-1">
+                    <Truck className="h-3.5 w-3.5 text-[var(--primary)]" />
+                    指定配合外車廠商
+                  </span>
+                  {canManageCarriers && (
+                    <button
+                      type="button"
+                      onClick={() => openVendorForm()}
+                      className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                    >
+                      + 新增外車檔案
+                    </button>
+                  )}
+                </div>
+
+                {canOpenVendorBook && activeVendors.length > 0 && (
+                  <select
+                    value={
+                      activeVendors.find((v) => v.name === assignCarrierName)?.id || ""
+                    }
+                    onChange={(e) => {
+                      const picked = activeVendors.find((v) => v.id === e.target.value);
+                      if (picked) {
+                        setAssignCarrierName(picked.name);
+                        setAssignCarrierPlate(
+                          [picked.default_plate, picked.phone].filter(Boolean).join(" / ")
+                        );
+                      }
+                    }}
+                    className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs font-semibold"
+                  >
+                    <option value="">-- 從外車檔案快速選擇廠商 --</option>
+                    {activeVendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                        {v.contact_name ? ` (${v.contact_name})` : ""}
+                        {v.default_plate ? ` · ${v.default_plate}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <input
+                    type="text"
+                    value={assignCarrierName}
+                    onChange={(e) => setAssignCarrierName(e.target.value)}
+                    placeholder="車行／廠商名稱"
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={assignCarrierPlate}
+                    onChange={(e) => setAssignCarrierPlate(e.target.value)}
+                    placeholder="車牌／司機聯絡（選填）"
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-xs"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!isOnline || assignCarrierSaving}
+                    onClick={() => void handleAssignCarrierToOrder(activeOrder)}
+                    className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-[11px] font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+                  >
+                    {assignCarrierSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                    儲存指定外車
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {subTab === "shipped" && (activeOrder.carrier_name || activeOrder.carrier_plate) && (
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px]">
+                <span className="text-[var(--muted-foreground)]">配合外車：</span>
+                <strong className="text-[var(--foreground)]">
+                  {[activeOrder.carrier_name, activeOrder.carrier_plate].filter(Boolean).join(" · ")}
+                </strong>
+              </div>
+            )}
+
             {subTab === "pending" && activeOrder.total_borrowed_qty > 0 && (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
                 <span className="inline-flex items-center gap-1.5">
@@ -790,6 +1066,24 @@ export function CarrierDeliveryPanel({
                 </div>
               );
             })()}
+
+            {/* 裝車出貨拍照與雲端分類資料夾歸檔（待裝車與已出廠皆可拍照／補拍檢視） */}
+            <ShipmentPhotoSection
+              scheduleIds={activeOrder.items.map((x) => x.id)}
+              customerName={activeOrder.customer_name}
+              moNo={activeOrder.shanghua_mo_no || ""}
+              shipDate={activeOrder.ship_date}
+              canUpload={canOperateCarrier || canAssignCarrier}
+              isOnline={isOnline}
+              onPhotosChanged={(nextCount) => {
+                const targetIds = new Set(activeOrder.items.map((x) => x.id));
+                setItems((prev) =>
+                  prev.map((row) =>
+                    targetIds.has(row.id) ? { ...row, photo_count: nextCount } : row
+                  )
+                );
+              }}
+            />
           </div>
         )}
       </SafeFormModal>
@@ -851,6 +1145,33 @@ export function CarrierDeliveryPanel({
               </div>
             );
           })()}
+          {canOpenVendorBook && activeVendors.length > 0 && (
+            <div>
+              <label className="mb-1 block font-semibold">從外車檔案快選車行</label>
+              <select
+                value={activeVendors.find((v) => v.name === carrierName)?.id || ""}
+                onChange={(e) => {
+                  const picked = activeVendors.find((v) => v.id === e.target.value);
+                  if (picked) {
+                    setCarrierName(picked.name);
+                    setCarrierPlate(
+                      [picked.default_plate, picked.phone].filter(Boolean).join(" / ")
+                    );
+                  }
+                }}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold"
+              >
+                <option value="">-- 選擇已建檔之外車廠商 --</option>
+                {activeVendors.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                    {v.contact_name ? ` (${v.contact_name})` : ""}
+                    {v.default_plate ? ` · ${v.default_plate}` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="mb-1 block font-semibold">配合車行／貨運公司（選填）</label>
             <input
@@ -881,6 +1202,242 @@ export function CarrierDeliveryPanel({
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
             />
           </div>
+          {shipIds.length > 0 && (() => {
+            const firstMatch = items.find((x) => shipIds.includes(x.id));
+            return (
+              <ShipmentPhotoSection
+                scheduleIds={shipIds}
+                customerName={
+                  shipIds.length > 1
+                    ? `${firstMatch?.customer_name || "併車"}等${shipIds.length}項`
+                    : firstMatch?.customer_name || "外車出貨"
+                }
+                moNo={firstMatch?.shanghua_mo_no || ""}
+                shipDate={firstMatch?.ship_date || ""}
+                canUpload={canOperateCarrier}
+                isOnline={isOnline}
+                onPhotosChanged={(nextCount) => {
+                  const idSet = new Set(shipIds);
+                  setItems((prev) =>
+                    prev.map((row) =>
+                      idSet.has(row.id) ? { ...row, photo_count: nextCount } : row
+                    )
+                  );
+                }}
+              />
+            );
+          })()}
+        </div>
+      </SafeFormModal>
+
+      {/* === 外車廠商檔案庫彈窗（權限控管：觀看 / 建立與編輯） === */}
+      <SafeFormModal
+        open={vendorModalOpen}
+        title={`外車廠商檔案 (${vendors.length})`}
+        subtitle={canManageCarriers ? "可瀏覽、新增、修改與停用配合外車廠商" : "僅供觀看與選用配合外車廠商"}
+        maxWidthClass="max-w-xl"
+        closeOnBackdropClick={true}
+        onClose={() => setVendorModalOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <div>
+              {canManageCarriers && (
+                <button
+                  type="button"
+                  onClick={() => openVendorForm()}
+                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新增外車廠商
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setVendorModalOpen(false)}
+              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+            >
+              關閉
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {vendorsMigrationRequired && (
+            <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+              尚未建立外車廠商資料表，請先於 Supabase SQL Editor 執行{" "}
+              <code>supabase/migrations/016_carrier_vendors_and_photos.sql</code>。
+            </div>
+          )}
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={vendorSearch}
+              onChange={(e) => setVendorSearch(e.target.value)}
+              placeholder="搜尋車行名稱、聯絡人、電話或車牌"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs"
+            />
+          </div>
+
+          {filteredVendors.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] py-10 text-center text-xs text-[var(--muted-foreground)]">
+              尚未建立外車廠商檔案
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--card)] max-h-[55vh] overflow-y-auto scrollbar-thin">
+              {filteredVendors.map((v) => (
+                <div
+                  key={v.id}
+                  className={`p-3 flex items-start justify-between gap-2 ${
+                    v.is_active ? "" : "opacity-55"
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-bold text-[var(--foreground)]">{v.name}</span>
+                      {!v.is_active && (
+                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                          已停用
+                        </span>
+                      )}
+                      {v.default_plate && (
+                        <span className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                          {v.default_plate}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--muted-foreground)]">
+                      {v.contact_name && <span>聯絡人：{v.contact_name}</span>}
+                      {v.phone && (
+                        <a
+                          href={`tel:${v.phone}`}
+                          className="inline-flex items-center gap-0.5 font-mono font-semibold text-[var(--primary)] hover:underline"
+                        >
+                          <Phone className="h-2.5 w-2.5" />
+                          {v.phone}
+                        </a>
+                      )}
+                    </div>
+                    {v.note && (
+                      <div className="text-[11px] text-[var(--secondary-foreground)] break-words">
+                        備註：{v.note}
+                      </div>
+                    )}
+                  </div>
+
+                  {canManageCarriers && (
+                    <div className="shrink-0 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openVendorForm(v)}
+                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-semibold hover:bg-[var(--secondary)]"
+                      >
+                        編輯
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleVendorActive(v)}
+                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      >
+                        {v.is_active ? "停用" : "啟用"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      {/* === 新增／編輯外車廠商表單 === */}
+      <SafeFormModal
+        open={vendorFormOpen}
+        title={editingVendor ? "編輯外車廠商檔案" : "新增外車廠商檔案"}
+        maxWidthClass="max-w-md"
+        isDirty={Boolean(vName.trim() || vContact.trim() || vPhone.trim() || vPlate.trim() || vNote.trim())}
+        onClose={() => setVendorFormOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setVendorFormOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={vSaving || !vName.trim()}
+              onClick={() => void handleSaveVendor()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {vSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+              儲存外車檔案
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="mb-1 block font-semibold">外車廠商／車行名稱（必填）</label>
+            <input
+              type="text"
+              value={vName}
+              onChange={(e) => setVName(e.target.value)}
+              placeholder="例如：大榮貨運、張先生回頭車"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold">聯絡人／司機</label>
+              <input
+                type="text"
+                value={vContact}
+                onChange={(e) => setVContact(e.target.value)}
+                placeholder="例如：張司機"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">聯絡電話</label>
+              <input
+                type="text"
+                value={vPhone}
+                onChange={(e) => setVPhone(e.target.value)}
+                placeholder="09xx-xxx-xxx"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">常用車牌（選填）</label>
+            <input
+              type="text"
+              value={vPlate}
+              onChange={(e) => setVPlate(e.target.value)}
+              placeholder="例如：KLA-8888"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block font-semibold">備註（選填）</label>
+            <textarea
+              rows={2}
+              value={vNote}
+              onChange={(e) => setVNote(e.target.value)}
+              placeholder="例如：專跑北部、需前一天預約、含尾門"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+          {vError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">
+              {vError}
+            </div>
+          )}
         </div>
       </SafeFormModal>
 
