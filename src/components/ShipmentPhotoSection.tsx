@@ -99,42 +99,52 @@ export function ShipmentPhotoSection({
   onPhotosChanged,
 }: ShipmentPhotoSectionProps) {
   const [photos, setPhotos] = useState<ShipmentPhotoItem[]>([]);
+  const [pendingPreviews, setPendingPreviews] = useState<
+    Array<{ id: string; url: string; name: string }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [okMsg, setOkMsg] = useState("");
   const [lightboxPhoto, setLightboxPhoto] = useState<ShipmentPhotoItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ShipmentPhotoItem | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const albumInputRef = useRef<HTMLInputElement | null>(null);
+  const onPhotosChangedRef = useRef(onPhotosChanged);
+  onPhotosChangedRef.current = onPhotosChanged;
+  const loadedKeyRef = useRef<string>("");
   const idsKey = scheduleIds.join(",");
 
-  const fetchPhotos = useCallback(async () => {
-    if (!idsKey) {
+  const fetchPhotos = useCallback(async (targetKey: string) => {
+    if (!targetKey) {
       setPhotos([]);
       setLoading(false);
       return;
     }
-    setLoading(true);
-    setErrorMsg("");
+    const isSwitchingOrder = loadedKeyRef.current !== targetKey;
+    if (isSwitchingOrder) setLoading(true);
     try {
-      const res = await fetch(`/api/shipping/photos?scheduleIds=${encodeURIComponent(idsKey)}`, {
+      const res = await fetch(`/api/shipping/photos?scheduleIds=${encodeURIComponent(targetKey)}`, {
         cache: "no-store",
       });
       if (!res.ok) return;
       const json = (await res.json()) as { photos?: ShipmentPhotoItem[] };
       const list = json.photos ?? [];
+      loadedKeyRef.current = targetKey;
       setPhotos(list);
-      onPhotosChanged?.(list.length);
+      onPhotosChangedRef.current?.(list.length);
     } finally {
       setLoading(false);
     }
-  }, [idsKey, onPhotosChanged]);
+  }, []);
 
   useEffect(() => {
-    void fetchPhotos();
-  }, [fetchPhotos]);
+    setErrorMsg("");
+    setOkMsg("");
+    void fetchPhotos(idsKey);
+  }, [idsKey, fetchPhotos]);
 
   const handleFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0 || scheduleIds.length === 0) return;
@@ -142,14 +152,24 @@ export function ShipmentPhotoSection({
       setErrorMsg("目前離線，無法上傳照片");
       return;
     }
+    const files = Array.from(fileList);
+    // 拍照／選圖後立即顯示本地預覽縮圖，避免現場感覺沒反應
+    const localItems = files.map((f, idx) => ({
+      id: `pending_${Date.now()}_${idx}`,
+      url: URL.createObjectURL(f),
+      name: f.name || "裝車照片",
+    }));
+    setPendingPreviews((prev) => [...localItems, ...prev]);
     setUploading(true);
     setErrorMsg("");
-    const files = Array.from(fileList);
+    setOkMsg("");
     const added: ShipmentPhotoItem[] = [];
     const errors: string[] = [];
 
     try {
-      for (const rawFile of files) {
+      for (let i = 0; i < files.length; i++) {
+        const rawFile = files[i];
+        const previewItem = localItems[i];
         const compressed = await compressImageFile(rawFile);
         const fd = new FormData();
         fd.append("file", compressed);
@@ -168,24 +188,40 @@ export function ShipmentPhotoSection({
           error?: string;
         };
         if (res.ok && json.ok && json.photo) {
-          added.push(json.photo);
+          added.push({
+            ...json.photo,
+            signed_url: json.photo.signed_url || previewItem.url,
+          });
         } else {
           errors.push(json.error || "上傳失敗");
+        }
+        setPendingPreviews((prev) => prev.filter((p) => p.id !== previewItem.id));
+        if (json.photo?.signed_url) {
+          URL.revokeObjectURL(previewItem.url);
         }
       }
 
       if (added.length > 0) {
         setPhotos((prev) => {
           const next = [...added, ...prev];
-          onPhotosChanged?.(next.length);
+          onPhotosChangedRef.current?.(next.length);
           return next;
         });
+        setOkMsg(`已成功上傳 ${added.length} 張照片並歸檔至雲端資料夾`);
       }
       if (errors.length > 0) {
         setErrorMsg(errors[0]);
       }
     } finally {
       setUploading(false);
+      setPendingPreviews((prev) => {
+        for (const p of prev) {
+          if (localItems.some((l) => l.id === p.id)) {
+            URL.revokeObjectURL(p.url);
+          }
+        }
+        return prev.filter((p) => !localItems.some((l) => l.id === p.id));
+      });
       if (cameraInputRef.current) cameraInputRef.current.value = "";
       if (albumInputRef.current) albumInputRef.current.value = "";
     }
@@ -197,6 +233,7 @@ export function ShipmentPhotoSection({
     setDeleteTarget(null);
     setDeleting(true);
     setErrorMsg("");
+    setOkMsg("");
     try {
       const res = await fetch("/api/shipping/photos", {
         method: "DELETE",
@@ -211,7 +248,7 @@ export function ShipmentPhotoSection({
       if (lightboxPhoto?.id === target.id) setLightboxPhoto(null);
       setPhotos((prev) => {
         const next = prev.filter((p) => p.storage_path !== target.storage_path);
-        onPhotosChanged?.(next.length);
+        onPhotosChangedRef.current?.(next.length);
         return next;
       });
     } finally {
@@ -286,17 +323,45 @@ export function ShipmentPhotoSection({
         </div>
       )}
 
-      {loading ? (
-        <div className="flex items-center justify-center py-4 text-[11px] text-[var(--muted-foreground)]">
+      {okMsg && !errorMsg && (
+        <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--success)]">
+          {okMsg}
+        </div>
+      )}
+
+      {loading && photos.length === 0 && pendingPreviews.length === 0 ? (
+        <div className="flex min-h-[48px] items-center justify-center py-3 text-[11px] text-[var(--muted-foreground)]">
           <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
           載入照片中...
         </div>
-      ) : photos.length === 0 ? (
-        <div className="py-3 text-center text-[11px] text-[var(--muted-foreground)]">
+      ) : photos.length === 0 && pendingPreviews.length === 0 ? (
+        <div className="flex min-h-[48px] items-center justify-center py-3 text-center text-[11px] text-[var(--muted-foreground)]">
           尚未上傳裝車出貨照片（上傳時自動壓縮並歸檔至雲端分類資料夾）
         </div>
       ) : (
         <div className="grid grid-cols-3 gap-2">
+          {pendingPreviews.map((pv) => (
+            <div
+              key={pv.id}
+              className="relative overflow-hidden rounded-lg border border-[var(--primary)] bg-[var(--card)]"
+            >
+              <div className="relative aspect-square w-full overflow-hidden bg-[var(--secondary)]">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={pv.url}
+                  alt={pv.name}
+                  className="h-full w-full object-cover opacity-70"
+                />
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/35 text-[10px] font-bold text-white">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  上傳中...
+                </div>
+              </div>
+              <div className="px-1.5 py-1 text-[9.5px] text-[var(--primary)] font-semibold truncate">
+                正在歸檔雲端
+              </div>
+            </div>
+          ))}
           {photos.map((p) => (
             <div
               key={p.id}

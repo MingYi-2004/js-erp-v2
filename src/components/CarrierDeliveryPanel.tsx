@@ -1118,11 +1118,15 @@ export function CarrierDeliveryPanel({
               isOnline={isOnline}
               onPhotosChanged={(nextCount) => {
                 const targetIds = new Set(activeOrder.items.map((x) => x.id));
-                setItems((prev) =>
-                  prev.map((row) =>
+                setItems((prev) => {
+                  const changed = prev.some(
+                    (row) => targetIds.has(row.id) && (row.photo_count ?? 0) !== nextCount
+                  );
+                  if (!changed) return prev;
+                  return prev.map((row) =>
                     targetIds.has(row.id) ? { ...row, photo_count: nextCount } : row
-                  )
-                );
+                  );
+                });
               }}
             />
           </div>
@@ -1259,11 +1263,15 @@ export function CarrierDeliveryPanel({
                 isOnline={isOnline}
                 onPhotosChanged={(nextCount) => {
                   const idSet = new Set(shipIds);
-                  setItems((prev) =>
-                    prev.map((row) =>
+                  setItems((prev) => {
+                    const changed = prev.some(
+                      (row) => idSet.has(row.id) && (row.photo_count ?? 0) !== nextCount
+                    );
+                    if (!changed) return prev;
+                    return prev.map((row) =>
                       idSet.has(row.id) ? { ...row, photo_count: nextCount } : row
-                    )
-                  );
+                    );
+                  });
                 }}
               />
             );

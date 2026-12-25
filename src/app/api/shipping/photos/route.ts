@@ -196,7 +196,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `雲端上傳失敗：${uploadErr.message}` }, { status: 500 });
     }
 
+    const fileSizeKb = Math.max(1, Math.round(file.size / 1024));
     const rowsFull = scheduleIds.map((sid) => ({
+      ref_type: "SCHEDULE",
+      ref_id: sid,
       schedule_id: sid,
       storage_path: storagePath,
       storage_bucket: BUCKET_NAME,
@@ -206,6 +209,7 @@ export async function POST(req: NextRequest) {
       folder_label: folderLabel,
       file_name: file.name || `photo.${ext}`,
       file_size: file.size,
+      file_size_kb: fileSizeKb,
       note,
       matched_by: "manual",
       uploaded_by: auth.session.display_name,
@@ -216,15 +220,19 @@ export async function POST(req: NextRequest) {
       .insert(rowsFull)
       .select("*");
 
-    // 相容尚未執行 016 SQL 的環境（退回 013 原生欄位）
+    // 相容不同版本 schema（移除新舊可選欄位再重試）
     if (
       dbErr &&
       (dbErr.message.includes("storage_bucket") ||
         dbErr.message.includes("file_name") ||
         dbErr.message.includes("file_size") ||
+        dbErr.message.includes("ref_type") ||
+        dbErr.message.includes("ref_id") ||
         dbErr.message.includes("note"))
     ) {
       const rowsCompat = scheduleIds.map((sid) => ({
+        ...(dbErr?.message.includes("ref_type") ? {} : { ref_type: "SCHEDULE" }),
+        ...(dbErr?.message.includes("ref_id") ? {} : { ref_id: sid }),
         schedule_id: sid,
         storage_path: storagePath,
         mo_no: moNo,
