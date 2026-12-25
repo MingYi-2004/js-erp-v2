@@ -296,14 +296,20 @@ export function AdminPanel({
   const [skuFeedback, setSkuFeedback] = useState("");
   const [skuConfirmOpen, setSkuConfirmOpen] = useState(false);
 
-  const loadOrg = useCallback(async () => {
-    setLoading(true);
+  const hasLoadedOrgRef = React.useRef(false);
+
+  const loadOrg = useCallback(async (opts?: { includeOverview?: boolean }) => {
+    const isInitial = !hasLoadedOrgRef.current;
+    if (isInitial) setLoading(true);
     try {
+      const needOverview = isInitial || Boolean(opts?.includeOverview);
       const [orgRes, supRes, siteRes, dataRes] = await Promise.all([
         fetch("/api/admin/org", { cache: "no-store" }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
         fetch("/api/admin/sites", { cache: "no-store" }),
-        fetch("/api/admin/data?mode=overview", { cache: "no-store" }),
+        needOverview
+          ? fetch("/api/admin/data?mode=overview", { cache: "no-store" })
+          : Promise.resolve(null),
       ]);
       const json = (await orgRes.json()) as {
         departments?: DepartmentItem[];
@@ -334,12 +340,13 @@ export function AdminPanel({
         setSiteStockCounts(siteJson.stockCounts ?? {});
         setSitesMigrationRequired(Boolean(siteJson.migrationRequired));
       }
-      if (dataRes.ok) {
+      if (dataRes && dataRes.ok) {
         const dataJson = (await dataRes.json()) as { totalOldCount?: number };
         setOldDataCount(dataJson.totalOldCount ?? 0);
       }
+      hasLoadedOrgRef.current = true;
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, []);
 
@@ -416,7 +423,6 @@ export function AdminPanel({
       }
       setSiteModalOpen(false);
       onOrgChanged();
-      void loadOrg();
     } catch {
       setSiteError("連線失敗");
     } finally {
@@ -436,7 +442,6 @@ export function AdminPanel({
       return;
     }
     onOrgChanged();
-    void loadOrg();
   };
 
   const handleMoveSite = async (index: number, direction: -1 | 1) => {
@@ -459,7 +464,6 @@ export function AdminPanel({
       }),
     ]);
     onOrgChanged();
-    void loadOrg();
   };
 
   const openSupplierModal = (sup?: SupplierItem) => {
@@ -513,8 +517,16 @@ export function AdminPanel({
         setEditingSup({ ...editingSup, has_password: false });
       }
       setResetPwdNotice(`已重設「${resetPwdTarget.name}」的密碼，該帳號現在可直接免密碼登入並自行設定新密碼。`);
+      if (resetPwdTarget.kind === "staff") {
+        setStaff((prev) =>
+          prev.map((m) => (m.id === resetPwdTarget.id ? { ...m, has_password: false } : m))
+        );
+      } else {
+        setSuppliers((prev) =>
+          prev.map((s) => (s.id === resetPwdTarget.id ? { ...s, has_password: false } : s))
+        );
+      }
       onOrgChanged();
-      void loadOrg();
     } catch {
       setResetPwdNotice("連線失敗，請稍後重試");
     } finally {
@@ -580,7 +592,6 @@ export function AdminPanel({
       }
       setSupModalOpen(false);
       onOrgChanged();
-      void loadOrg();
     } catch {
       setSupError("連線失敗");
     } finally {
@@ -589,13 +600,16 @@ export function AdminPanel({
   };
 
   const toggleSupplierActive = async (sup: SupplierItem) => {
+    const nextActive = !sup.is_active;
+    setSuppliers((prev) =>
+      prev.map((s) => (s.id === sup.id ? { ...s, is_active: nextActive } : s))
+    );
     await fetch("/api/suppliers", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: sup.id, is_active: !sup.is_active }),
+      body: JSON.stringify({ id: sup.id, is_active: nextActive }),
     });
     onOrgChanged();
-    void loadOrg();
   };
 
   useEffect(() => {
@@ -650,7 +664,6 @@ export function AdminPanel({
       }
       setDictModalOpen(false);
       onOrgChanged();
-      void loadOrg();
     } catch {
       setDictError("連線失敗");
     } finally {
@@ -683,7 +696,6 @@ export function AdminPanel({
       }),
     ]);
     onOrgChanged();
-    void loadOrg();
   };
 
   const handleConfirmDeleteDict = async () => {
@@ -700,10 +712,13 @@ export function AdminPanel({
       setDeleteTarget(null);
       return;
     }
+    const deletedId = deleteTarget.id;
     setDeleteTarget(null);
-    if (isStaffDel) setStaffModalOpen(false);
+    if (isStaffDel) {
+      setStaffModalOpen(false);
+      setStaff((prev) => prev.filter((m) => m.id !== deletedId));
+    }
     onOrgChanged();
-    void loadOrg();
   };
 
   const openStaffModal = (m?: StaffMemberItem) => {
@@ -845,14 +860,33 @@ export function AdminPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string; member?: { id: string } };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        member?: StaffMemberItem;
+      };
       if (!res.ok || !json.ok) {
         setStError(json.error || "儲存失敗");
         return;
       }
+      // 即時原地更新清單（不清空畫面、不觸發捲軸跳回頂部）
+      if (json.member) {
+        const deptName = json.member.department_id
+          ? departments.find((d) => d.id === json.member!.department_id)?.name || "未分配"
+          : "未分配";
+        const mergedMember: StaffMemberItem = {
+          ...json.member,
+          department_name: deptName,
+          job_title: typeof json.member.job_title === "string" ? json.member.job_title.trim() : "",
+        };
+        setStaff((prev) =>
+          editingStaff
+            ? prev.map((m) => (m.id === mergedMember.id ? { ...m, ...mergedMember } : m))
+            : [...prev, mergedMember]
+        );
+      }
       setStaffModalOpen(false);
       onOrgChanged();
-      void loadOrg();
     } catch {
       setStError("連線失敗");
     } finally {
@@ -1172,13 +1206,16 @@ export function AdminPanel({
   };
 
   const toggleStaffActive = async (m: StaffMemberItem) => {
+    const nextActive = !m.is_active;
+    setStaff((prev) =>
+      prev.map((x) => (x.id === m.id ? { ...x, is_active: nextActive } : x))
+    );
     await fetch("/api/admin/org", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target: "staff", id: m.id, is_active: !m.is_active }),
+      body: JSON.stringify({ target: "staff", id: m.id, is_active: nextActive }),
     });
     onOrgChanged();
-    void loadOrg();
   };
 
   const handleSearchSku = async () => {

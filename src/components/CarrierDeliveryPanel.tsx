@@ -137,6 +137,7 @@ export function CarrierDeliveryPanel({
 
   // 併車裝車出貨彈窗
   const [shipModalOpen, setShipModalOpen] = useState(false);
+  const [confirmEmptyCarrierOpen, setConfirmEmptyCarrierOpen] = useState(false);
   const [shipIds, setShipIds] = useState<string[]>([]);
   const [carrierName, setCarrierName] = useState("");
   const [carrierPlate, setCarrierPlate] = useState("");
@@ -385,16 +386,49 @@ export function CarrierDeliveryPanel({
   const openShipModal = (ids: string[]) => {
     setShipIds(ids);
     const matchedItems = items.filter((x) => ids.includes(x.id));
-    const preName = matchedItems.map((x) => x.carrier_name).find(Boolean) || "";
-    const prePlate = matchedItems.map((x) => x.carrier_plate).find(Boolean) || "";
+    const preName = matchedItems.map((x) => (x.carrier_name || "").trim()).find(Boolean) || "";
+    const prePlate = matchedItems.map((x) => (x.carrier_plate || "").trim()).find(Boolean) || "";
     setCarrierName(preName);
     setCarrierPlate(prePlate);
     setShipNote("");
+    setConfirmEmptyCarrierOpen(false);
     setShipModalOpen(true);
   };
 
-  const handleConfirmShip = async () => {
+  const resolveCarrierDisplay = useCallback(
+    (ord: Pick<GroupedScheduleOrder<CarrierScheduleItem>, "carrier_name" | "carrier_plate">) => {
+      const name = (ord.carrier_name || "").trim();
+      const plate = (ord.carrier_plate || "").trim();
+      const matchedVendor = name
+        ? vendors.find((v) => v.name.trim() === name) ?? null
+        : null;
+      const contact = (matchedVendor?.contact_name || "").trim();
+      const phone = (matchedVendor?.phone || "").trim();
+      const parts = [name, contact, plate].filter(Boolean);
+      return {
+        hasAny: Boolean(name || plate),
+        name,
+        contact,
+        phone,
+        plate,
+        summary: parts.join("/"),
+      };
+    },
+    [vendors]
+  );
+
+  const requestConfirmShip = () => {
     if (shipIds.length === 0) return;
+    if (!carrierName.trim() && !carrierPlate.trim()) {
+      setConfirmEmptyCarrierOpen(true);
+      return;
+    }
+    void executeConfirmShip();
+  };
+
+  const executeConfirmShip = async () => {
+    if (shipIds.length === 0) return;
+    setConfirmEmptyCarrierOpen(false);
     setSubmitting(true);
     setBanner(null);
     try {
@@ -510,9 +544,9 @@ export function CarrierDeliveryPanel({
     <div className="space-y-2.5 md:space-y-3">
       {/* 頂部工具列 */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:items-center gap-2 shadow-sm md:shadow-none">
           <div className="flex items-center gap-1.5 md:contents">
-            <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
+            <div className="relative flex-1 min-w-0 md:min-w-[140px] md:order-2">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
               <input
                 type="text"
@@ -554,7 +588,7 @@ export function CarrierDeliveryPanel({
                 type="button"
                 disabled={!isOnline}
                 onClick={() => openShipModal(selectedPendingIds)}
-                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] md:order-3 md:ml-auto disabled:opacity-40"
+                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] md:order-3 disabled:opacity-40"
               >
                 <Truck className="h-3.5 w-3.5" />
                 併車出貨 ({selectedOrderKeys.length} 單)
@@ -562,7 +596,7 @@ export function CarrierDeliveryPanel({
             )}
           </div>
 
-          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 self-start md:order-1">
+          <div className="inline-flex h-8 shrink-0 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 self-start md:order-1">
             <button
               type="button"
               onClick={() => {
@@ -652,98 +686,114 @@ export function CarrierDeliveryPanel({
                     : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/35"
                 }`}
               >
-                {/* 上半層：單據抬頭 */}
-                <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      {subTab === "pending" && canOperateCarrier && (
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={() => toggleOrderSelect(ord.groupKey)}
-                          className="h-4 w-4 shrink-0 accent-[var(--primary)]"
-                        />
-                      )}
-                      <span className="text-xs font-bold text-[var(--foreground)] truncate">
-                        {ord.customer_name}
-                      </span>
-                      {alreadyShippedCount > 0 && (
-                        <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
-                          分批裝車（已出 {alreadyShippedCount} 項，剩 {ord.items.length} 項）
-                        </span>
-                      )}
-                      {ord.project_name && (
-                        <span className="truncate text-[10px] font-medium text-[var(--secondary-foreground)]">
-                          工程：{ord.project_name}
-                        </span>
-                      )}
-                    </div>
-
-                    <div
-                      className="shrink-0 flex items-center gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <span
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
-                          ord.factory_codes[0] || "JS1",
-                          activeSites
-                        )}`}
-                      >
-                        {ord.factory_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
-                      </span>
-                      {subTab === "pending" && canOperateCarrier ? (
-                        <button
-                          type="button"
-                          disabled={!isOnline}
-                          onClick={() => openShipModal(ord.items.map((x) => x.id))}
-                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-2.5 text-[11px] font-bold text-white disabled:opacity-40"
-                        >
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          裝車出貨
-                        </button>
-                      ) : (
-                        <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--success)]">
-                          已出廠
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
-                    <span className="truncate">單號：{ord.shanghua_mo_no || "待補單號"}</span>
-                    <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-                      {(() => {
-                        const photoCount = Math.max(
-                          0,
-                          ...ord.items.map((x) => Number(x.photo_count ?? 0))
-                        );
-                        if (photoCount <= 0) return null;
-                        return (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-sans text-[9.5px] font-bold text-[var(--site-js1-text)]">
-                            <Camera className="h-2.5 w-2.5" />
-                            {photoCount}
+                {/* 上半層：依手繪排版（第1排：客戶+工程名稱 ｜ 操作人+廠區+狀態；第2排：單號 ｜ 車行/聯絡人/車牌/出廠時間） */}
+                {(() => {
+                  const photoCount = Math.max(
+                    0,
+                    ...ord.items.map((x) => Number(x.photo_count ?? 0))
+                  );
+                  const carrierInfo = resolveCarrierDisplay(ord);
+                  const desktopRightParts =
+                    subTab === "shipped"
+                      ? [
+                          carrierInfo.hasAny ? carrierInfo.summary : "外車：未知",
+                          ord.shipped_at ? `出廠:${formatDateTimeShort(ord.shipped_at)}` : "",
+                        ].filter(Boolean)
+                      : [
+                          carrierInfo.hasAny ? carrierInfo.summary : "",
+                          `交期:${formatOrderMmDd(ord.ship_date)}`,
+                        ].filter(Boolean);
+                  return (
+                    <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {subTab === "pending" && canOperateCarrier && (
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleOrderSelect(ord.groupKey)}
+                              className="h-4 w-4 shrink-0 accent-[var(--primary)]"
+                            />
+                          )}
+                          <span className="text-xs font-bold text-[var(--foreground)] truncate">
+                            {ord.customer_name}
                           </span>
-                        );
-                      })()}
-                      {ord.shipped_by && subTab === "shipped" && (
-                        <span className="rounded bg-[var(--primary)]/12 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[var(--primary)]">
-                          {ord.shipped_by}
+                          {ord.project_name && (
+                            <span className="truncate text-[10.5px] font-medium text-[var(--secondary-foreground)]">
+                              工程名稱：{ord.project_name}
+                            </span>
+                          )}
+                          {alreadyShippedCount > 0 && (
+                            <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                              分批裝車（已出 {alreadyShippedCount} 項，剩 {ord.items.length} 項）
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className="shrink-0 flex items-center gap-1.5 whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {ord.shipped_by && subTab === "shipped" && (
+                            <span className="rounded bg-[var(--primary)]/12 px-1.5 py-0.5 text-[10.5px] font-bold text-[var(--primary)]">
+                              {ord.shipped_by}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                              ord.factory_codes[0] || "JS1",
+                              activeSites
+                            )}`}
+                          >
+                            {ord.factory_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
+                          </span>
+                          {subTab === "pending" && canOperateCarrier ? (
+                            <button
+                              type="button"
+                              disabled={!isOnline}
+                              onClick={() => openShipModal(ord.items.map((x) => x.id))}
+                              className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-2.5 text-[11px] font-bold text-white disabled:opacity-40"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              裝車出貨
+                            </button>
+                          ) : (
+                            <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--success)]">
+                              已出貨
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--muted-foreground)]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-mono truncate">
+                            單號：{ord.shanghua_mo_no || "待補單號"}
+                          </span>
+                          {photoCount > 0 && (
+                            <span className="shrink-0 inline-flex items-center gap-0.5 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                              <Camera className="h-2.5 w-2.5" />
+                              {photoCount}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* 電腦版：完整呈現 車行名稱/聯絡人/車牌/出廠時間（無外車時顯示外車：未知） */}
+                        <span className="hidden sm:inline truncate text-right font-mono text-[10.5px] text-[var(--secondary-foreground)]">
+                          {desktopRightParts.join(" / ")}
                         </span>
-                      )}
-                      {ord.carrier_batch_id && (
-                        <span className="rounded bg-[var(--secondary)] px-1 py-0 text-[9.5px] font-semibold">
-                          {ord.carrier_batch_id}
+
+                        {/* 手機版：外部精簡顯示時間，點擊浮窗檢視完整外車資訊 */}
+                        <span className="sm:hidden shrink-0 font-mono text-[10px] whitespace-nowrap">
+                          {subTab === "shipped" && ord.shipped_at
+                            ? `出廠 ${formatDateTimeShort(ord.shipped_at)}`
+                            : `交期 ${formatOrderMmDd(ord.ship_date)}`}
                         </span>
-                      )}
-                      <span>
-                        {subTab === "shipped" && ord.shipped_at
-                          ? `出廠 ${formatDateTimeShort(ord.shipped_at)}`
-                          : `交期 ${formatOrderMmDd(ord.ship_date)}`}
-                      </span>
+                      </div>
                     </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* 下半層：同單產品明細（外部最多顯示 3 項，其餘點擊展開） */}
                 <div className="space-y-1">
@@ -959,6 +1009,7 @@ export function CarrierDeliveryPanel({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   <input
                     type="text"
+                    autoComplete="off"
                     value={assignCarrierName}
                     onChange={(e) => setAssignCarrierName(e.target.value)}
                     placeholder="車行／廠商名稱"
@@ -966,6 +1017,7 @@ export function CarrierDeliveryPanel({
                   />
                   <input
                     type="text"
+                    autoComplete="off"
                     value={assignCarrierPlate}
                     onChange={(e) => setAssignCarrierPlate(e.target.value)}
                     placeholder="車牌／司機聯絡（選填）"
@@ -986,14 +1038,48 @@ export function CarrierDeliveryPanel({
               </div>
             )}
 
-            {subTab === "shipped" && (activeOrder.carrier_name || activeOrder.carrier_plate) && (
-              <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px]">
-                <span className="text-[var(--muted-foreground)]">配合外車：</span>
-                <strong className="text-[var(--foreground)]">
-                  {[activeOrder.carrier_name, activeOrder.carrier_plate].filter(Boolean).join(" · ")}
-                </strong>
-              </div>
-            )}
+            {subTab === "shipped" && (() => {
+              const info = resolveCarrierDisplay(activeOrder);
+              return (
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 text-[11px]">
+                  <div>
+                    <span className="text-[var(--muted-foreground)]">出貨人員：</span>
+                    <strong className="text-[var(--foreground)]">
+                      {activeOrder.shipped_by || "-"}
+                    </strong>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[var(--muted-foreground)]">廠區：</span>
+                    <strong className="font-mono text-[var(--foreground)]">
+                      {activeOrder.factory_codes.map((c) => getSiteLabel(c, activeSites)).join("/")}
+                    </strong>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-[var(--muted-foreground)]">出廠時間：</span>
+                    <strong className="font-mono text-[var(--foreground)]">
+                      {activeOrder.shipped_at ? formatDateTimeShort(activeOrder.shipped_at) : "-"}
+                    </strong>
+                  </div>
+                  <div className="col-span-2 border-t border-[var(--border)]/70 pt-1.5">
+                    <span className="text-[var(--muted-foreground)]">外車資訊：</span>
+                    {info.hasAny ? (
+                      <strong className="text-[var(--foreground)]">
+                        {[info.name, info.contact, info.phone && !info.plate.includes(info.phone) ? info.phone : "", info.plate]
+                          .filter(Boolean)
+                          .join(" / ")}
+                      </strong>
+                    ) : (
+                      <strong className="text-[var(--muted-foreground)]">未知</strong>
+                    )}
+                  </div>
+                  {activeOrder.dispatch_note && (
+                    <div className="col-span-2 text-[var(--secondary-foreground)]">
+                      裝車備註：{activeOrder.dispatch_note}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {subTab === "pending" && activeOrder.total_borrowed_qty > 0 && (
               <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-800">
@@ -1213,7 +1299,7 @@ export function CarrierDeliveryPanel({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => void handleConfirmShip()}
+              onClick={requestConfirmShip}
               className="inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40"
             >
               {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
@@ -1265,6 +1351,7 @@ export function CarrierDeliveryPanel({
             <label className="mb-1 block font-semibold">配合車行／貨運公司（選填）</label>
             <input
               type="text"
+              autoComplete="off"
               value={carrierName}
               onChange={(e) => setCarrierName(e.target.value)}
               placeholder="例如：大榮貨運、張先生回頭車"
@@ -1275,6 +1362,7 @@ export function CarrierDeliveryPanel({
             <label className="mb-1 block font-semibold">車牌／司機聯絡（選填）</label>
             <input
               type="text"
+              autoComplete="off"
               value={carrierPlate}
               onChange={(e) => setCarrierPlate(e.target.value)}
               placeholder="例如：KLA-8888 / 09xx-xxx-xxx"
@@ -1285,6 +1373,7 @@ export function CarrierDeliveryPanel({
             <label className="mb-1 block font-semibold">裝車備註（選填）</label>
             <input
               type="text"
+              autoComplete="off"
               value={shipNote}
               onChange={(e) => setShipNote(e.target.value)}
               placeholder="例如：已裝車附送貨單"
@@ -1575,6 +1664,18 @@ export function CarrierDeliveryPanel({
           void handleSwitchMethod(order, targetMethod);
         }}
         onCancel={() => setSwitchConfirmTarget(null)}
+      />
+
+      {/* === 未填外車資訊二次提醒確認 === */}
+      <NoticeDialog
+        open={confirmEmptyCarrierOpen}
+        mode="confirm"
+        title="貼心提醒"
+        message="尚未選擇或輸入任何外車資訊（車行／車牌），確定不填入外車資訊並直接完成裝車出廠嗎？（已裝車出廠紀錄之外車欄位將顯示為「未知」）"
+        confirmText="不填直接出廠"
+        cancelText="返回填寫"
+        onConfirm={() => void executeConfirmShip()}
+        onCancel={() => setConfirmEmptyCarrierOpen(false)}
       />
 
       {/* === 撤銷外車裝車出貨 === */}
