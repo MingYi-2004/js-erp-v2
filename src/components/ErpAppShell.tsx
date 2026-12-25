@@ -2287,16 +2287,6 @@ export function ErpAppShell() {
                           修改數量
                         </button>
                       )}
-                      {it.remaining_qty > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => openStockActionModal(it.sku, it.spec_summary || "", "出貨")}
-                          className="h-7 whitespace-nowrap inline-flex items-center gap-1 rounded bg-[var(--primary)] px-2 text-[11px] font-semibold text-[var(--primary-foreground)]"
-                        >
-                          <ArrowRightLeft className="h-3 w-3" />
-                          出貨扣除
-                        </button>
-                      )}
                       {canVoidDocs && (
                         <button
                           type="button"
@@ -2469,16 +2459,6 @@ export function ErpAppShell() {
           </div>
         ) : !isKioskContext ? (
           <div className="space-y-2">
-            {r.remaining_qty > 0 && (
-              <button
-                type="button"
-                onClick={() => openStockActionModal(r.sku, r.spec_summary || "", "出貨")}
-                className="w-full rounded-lg bg-[var(--primary)] px-3.5 py-2.5 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5" />
-                出貨扣除
-              </button>
-            )}
             {canReserve && r.remaining_qty > 0 && (
               <button
                 type="button"

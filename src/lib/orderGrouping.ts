@@ -36,6 +36,71 @@ export function formatOrderMmDd(iso?: string | null): string {
   return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
+export function formatOrderCreatedShort(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
+    2,
+    "0"
+  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function getScheduleOrderOriginLabel<T extends ProductionScheduleItem>(
+  order: GroupedScheduleOrder<T>
+): string {
+  const items = order.items;
+  if (items.some((x) => x.order_purpose === "repay_customer" || Boolean(x.borrowed_from_schedule_id))) {
+    return "借調補還";
+  }
+  if (
+    items.some(
+      (x) =>
+        (x.idempotency_key || "").includes("_sched_") ||
+        (x.spec_note || "").includes("臨時訂單無庫存轉排程") ||
+        (x.spec_note || "").includes("臨時訂單轉排程")
+    )
+  ) {
+    return "預扣轉排程";
+  }
+  if (
+    items.some(
+      (x) =>
+        (x.idempotency_key || "").startsWith("res2ship_") ||
+        (x.spec_note || "").includes("臨單轉")
+    )
+  ) {
+    return "臨單轉派送";
+  }
+  if (
+    items.some(
+      (x) =>
+        (x.idempotency_key || "").startsWith("fulfill_") ||
+        (x.spec_note || "").includes("現場追加")
+    )
+  ) {
+    return "現場追加";
+  }
+  return "排程建單";
+}
+
+export function formatScheduleOrderMetaTag<T extends ProductionScheduleItem>(
+  order: GroupedScheduleOrder<T>
+): string {
+  const ts = formatOrderCreatedShort(order.created_at);
+  const origin = getScheduleOrderOriginLabel(order);
+  return ts ? `${ts} ${origin}` : origin;
+}
+
+export function formatReservationOrderMetaTag(order: GroupedReservationOrder): string {
+  const ts = formatOrderCreatedShort(order.created_at);
+  const isExcel = order.items.some(
+    (x) => (x.note || "").includes("Excel") || (x.note || "").includes("上華")
+  );
+  const origin = isExcel ? "Excel配件預扣" : "預扣建單";
+  return ts ? `${ts} ${origin}` : origin;
+}
+
 export function parseActualShippedQty(
   dispatchNote?: string | null
 ): { actualQty: number; orderedQty: number } | null {

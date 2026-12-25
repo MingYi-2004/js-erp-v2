@@ -28,7 +28,10 @@ import {
 } from "@/components/HistoryPeriodFilter";
 import {
   formatOrderMmDd,
+  formatReservationOrderMetaTag,
+  formatScheduleOrderMetaTag,
   getScheduleOrderGroupKey,
+  getScheduleOrderOriginLabel,
   groupReservationOrders,
   groupScheduleOrders,
   parseActualShippedQty,
@@ -801,6 +804,7 @@ export function KioskShippingPanel({
             {pickupGroups.map((grp) => {
               const confirmer = grp.items.map((x) => x.confirmed_by).find(Boolean) || "";
               const alreadyShippedCount = shippedPickupCountByGroup.get(grp.groupKey) ?? 0;
+              const originLabel = getScheduleOrderOriginLabel(grp);
               return (
                 <div
                   key={grp.groupKey}
@@ -814,6 +818,11 @@ export function KioskShippingPanel({
                         <span className="text-xs font-bold text-[var(--foreground)] truncate">
                           {grp.customer_name}
                         </span>
+                        {originLabel !== "排程建單" && (
+                          <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--secondary-foreground)]">
+                            {originLabel}
+                          </span>
+                        )}
                         {alreadyShippedCount > 0 && (
                           <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
                             分批取貨（已出 {alreadyShippedCount} 項，剩 {grp.items.length} 項）
@@ -1110,11 +1119,13 @@ export function KioskShippingPanel({
             ? `${activeResGroup.customer_project} · ${
                 [activeResGroup.sales_order_no, activeResGroup.mo_no].filter(Boolean).join(" / ") ||
                 "未填單號"
-              }`
+              } · ${formatReservationOrderMetaTag(activeResGroup)}`
             : activePickupGroup
             ? `${activePickupGroup.customer_name}${
                 activePickupGroup.project_name ? ` · ${activePickupGroup.project_name}` : ""
-              } · ${activePickupGroup.shanghua_mo_no || "待補單號"}`
+              } · ${activePickupGroup.shanghua_mo_no || "待補單號"} · ${formatScheduleOrderMetaTag(
+                activePickupGroup
+              )}`
             : undefined
         }
         maxWidthClass="max-w-lg"

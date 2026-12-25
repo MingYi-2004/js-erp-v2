@@ -29,6 +29,7 @@ import {
 } from "@/components/HistoryPeriodFilter";
 import {
   formatOrderMmDd,
+  formatScheduleOrderMetaTag,
   groupScheduleOrders,
   parseActualShippedQty,
   parseProjectAndSpecText,
@@ -819,7 +820,9 @@ export function DriverDeliveryPanel({
           activeOrder
             ? `${activeOrder.customer_name}${
                 activeOrder.project_name ? ` · ${activeOrder.project_name}` : ""
-              } · ${activeOrder.shanghua_mo_no || "待補單號"}`
+              } · ${activeOrder.shanghua_mo_no || "待補單號"} · ${formatScheduleOrderMetaTag(
+                activeOrder
+              )}`
             : undefined
         }
         maxWidthClass="max-w-lg"
