@@ -71,6 +71,25 @@ export async function PATCH(
         .eq("id", id)
         .maybeSingle();
 
+      if (prevRow?.shipping_status === "shipped") {
+        return NextResponse.json(
+          {
+            error:
+              "此製單已完成出貨／取貨結單並鎖定，禁止直接作廢（如需取消請先至對應出貨頁面執行「撤銷出貨」）",
+          },
+          { status: 400 }
+        );
+      }
+      if (prevRow?.shipping_status === "dispatched") {
+        return NextResponse.json(
+          {
+            error:
+              "此製單已派單外務配送中，請先於「外務配送」退回未派單後再作廢",
+          },
+          { status: 400 }
+        );
+      }
+
       if (prevRow && prevRow.status === "已完成") {
         if (isRestockSchedule(prevRow)) {
           await reverseAutoRestockForSchedule(
@@ -126,6 +145,24 @@ export async function PATCH(
       if (!session.is_admin && !session.can_confirm_mo) {
         return NextResponse.json({ error: "您的帳號無組長接單權限" }, { status: 403 });
       }
+      const { data: curConfirm } = await supabase
+        .from("production_schedules")
+        .select("id, status, shipping_status, is_voided")
+        .eq("id", id)
+        .maybeSingle();
+      if (!curConfirm || curConfirm.is_voided) {
+        return NextResponse.json({ error: "找不到有效排程單" }, { status: 404 });
+      }
+      if (
+        curConfirm.status === "已完成" ||
+        curConfirm.shipping_status === "shipped" ||
+        curConfirm.shipping_status === "dispatched"
+      ) {
+        return NextResponse.json(
+          { error: "此製單已完工或已出貨鎖定，不可重複接單確認" },
+          { status: 400 }
+        );
+      }
       const { data, error } = await supabase
         .from("production_schedules")
         .update({
@@ -166,6 +203,17 @@ export async function PATCH(
       const nextStatus = body.status || (existing.status as ScheduleStatus);
       const wasCompleted = existing.status === "已完成";
       const willBeCompleted = nextStatus === "已完成";
+
+      // 已完成出貨／取貨結單之製單全面鎖定，禁止任何進度、退回或異常異動
+      if (existing.shipping_status === "shipped") {
+        return NextResponse.json(
+          {
+            error:
+              "此製單已完成出貨／取貨結單並鎖定，不可再變更任何狀態（如需更動請先至對應出貨頁面執行「撤銷出貨」）",
+          },
+          { status: 400 }
+        );
+      }
 
       // 製作完成後禁止再進行異常回報（須先退回上一步驟）
       if (body.has_issue === true && nextStatus === "已完成") {
@@ -353,6 +401,41 @@ export async function PATCH(
       .select("*")
       .eq("id", id)
       .single();
+
+    // 已出貨結單／外務已派單之排程禁止修改（僅允許事後補填原本空白的製造單號）
+    const isOnlyFillingEmptyMo =
+      typeof body.shanghua_mo_no === "string" &&
+      !(current?.shanghua_mo_no || "").trim() &&
+      body.factory_code === undefined &&
+      body.ship_date === undefined &&
+      body.customer_name === undefined &&
+      body.main_qty === undefined &&
+      body.part_qty === undefined &&
+      body.qty === undefined &&
+      body.spec_note === undefined &&
+      body.status === undefined &&
+      body.delivery_method === undefined &&
+      body.order_purpose === undefined &&
+      body.sku === undefined;
+
+    if (current?.shipping_status === "shipped" && !isOnlyFillingEmptyMo) {
+      return NextResponse.json(
+        {
+          error:
+            "此製單已完成出貨／取貨結單並鎖定，不可再修改（如需更動請先至對應出貨頁面執行「撤銷出貨」）",
+        },
+        { status: 400 }
+      );
+    }
+    if (current?.shipping_status === "dispatched" && !isOnlyFillingEmptyMo) {
+      return NextResponse.json(
+        {
+          error:
+            "此製單已派單外務配送中，請先於「外務配送」退回未派單後再修改",
+        },
+        { status: 400 }
+      );
+    }
 
     if (body.expected_updated_at && current?.updated_at) {
       const expMs = new Date(body.expected_updated_at).getTime();

@@ -2241,10 +2241,20 @@ export function SchedulesPanel({
                                               className={`text-[10px] font-bold ${
                                                 r.is_voided
                                                   ? "text-[var(--muted-foreground)]"
+                                                  : r.shipping_status === "shipped"
+                                                  ? "text-[var(--success)]"
+                                                  : r.shipping_status === "dispatched"
+                                                  ? "text-[var(--primary)]"
                                                   : getScheduleStatusTextClass(r.status, r.confirmed_by)
                                               }`}
                                             >
-                                              {r.is_voided ? "已作廢" : getScheduleStatusLabel(r.status, r.confirmed_by)}
+                                              {r.is_voided
+                                                ? "已作廢"
+                                                : r.shipping_status === "shipped"
+                                                ? "已出貨"
+                                                : r.shipping_status === "dispatched"
+                                                ? "已派單"
+                                                : getScheduleStatusLabel(r.status, r.confirmed_by)}
                                             </span>
                                           </div>
                                         </div>
@@ -2775,7 +2785,10 @@ export function SchedulesPanel({
                                           className="shrink-0 flex items-center justify-end"
                                           onClick={(e) => e.stopPropagation()}
                                         >
-                                          {canOperate && nextStep ? (
+                                          {canOperate &&
+                                          nextStep &&
+                                          item.shipping_status !== "shipped" &&
+                                          item.shipping_status !== "dispatched" ? (
                                             <button
                                               type="button"
                                               disabled={isBusy}
@@ -2786,15 +2799,25 @@ export function SchedulesPanel({
                                             </button>
                                           ) : (
                                             <span
-                                              className={`inline-flex h-7 w-[68px] items-center justify-end text-[11px] font-bold leading-none ${getScheduleStatusTextClass(
-                                                item.status,
-                                                item.confirmed_by
-                                              )}`}
+                                              className={`inline-flex h-7 w-[68px] items-center justify-end text-[11px] font-bold leading-none ${
+                                                item.shipping_status === "shipped"
+                                                  ? "text-[var(--success)]"
+                                                  : item.shipping_status === "dispatched"
+                                                  ? "text-[var(--primary)]"
+                                                  : getScheduleStatusTextClass(
+                                                      item.status,
+                                                      item.confirmed_by
+                                                    )
+                                              }`}
                                             >
-                                              {getScheduleStatusLabel(
-                                                item.status,
-                                                item.confirmed_by
-                                              )}
+                                              {item.shipping_status === "shipped"
+                                                ? "已出貨結單"
+                                                : item.shipping_status === "dispatched"
+                                                ? "已派單"
+                                                : getScheduleStatusLabel(
+                                                    item.status,
+                                                    item.confirmed_by
+                                                  )}
                                             </span>
                                           )}
                                         </div>
@@ -3248,7 +3271,7 @@ export function SchedulesPanel({
         <button
           type="button"
           onClick={openCreateModal}
-          className="md:hidden fixed left-3 bottom-16 z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
+          className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
           新增排程

@@ -3032,6 +3032,9 @@ export function ErpAppShell() {
         : [s];
     const allVoided = items.every((x) => x.is_voided);
     const anyVoidedItem = items.find((x) => x.is_voided) ?? null;
+    const anyShipped = items.some((x) => !x.is_voided && x.shipping_status === "shipped");
+    const anyDispatched = items.some((x) => !x.is_voided && x.shipping_status === "dispatched");
+    const isLockedByShipping = anyShipped || anyDispatched;
     const issueItems = items.filter((x) => x.has_issue && !x.is_voided);
     const factories = Array.from(new Set(items.map((x) => x.factory_code)));
     const projectName =
@@ -3178,7 +3181,10 @@ export function ErpAppShell() {
             <div className="divide-y divide-[var(--border)]/60 rounded-lg border border-[var(--border)] bg-[var(--background)]">
               {items.map((it, idx) => {
                 const { cleanSpec } = parseScheduleSpecMeta(it.spec_note, it.spec_summary);
-                const canOperate = !it.is_voided && canOperateScheduleItem(it);
+                const itemShipped = it.shipping_status === "shipped";
+                const itemDispatched = it.shipping_status === "dispatched";
+                const itemLocked = itemShipped || itemDispatched;
+                const canOperate = !it.is_voided && !itemLocked && canOperateScheduleItem(it);
                 const nextStep = getNextScheduleStep(it.status, it.confirmed_by);
                 const prevStep = getPrevScheduleStep(it.status, it.confirmed_by);
                 const done = isScheduleCompleted(it.status);
@@ -3210,13 +3216,27 @@ export function ErpAppShell() {
                           className={`text-[11px] font-bold ${
                             it.is_voided
                               ? "text-[var(--muted-foreground)]"
+                              : itemShipped
+                              ? "text-[var(--success)]"
+                              : itemDispatched
+                              ? "text-[var(--primary)]"
                               : getScheduleStatusTextClass(it.status, it.confirmed_by)
                           }`}
                         >
-                          {it.is_voided ? "已作廢" : getScheduleStatusLabel(it.status, it.confirmed_by)}
+                          {it.is_voided
+                            ? "已作廢"
+                            : itemShipped
+                            ? "已出貨結單"
+                            : itemDispatched
+                            ? "已派單配送中"
+                            : getScheduleStatusLabel(it.status, it.confirmed_by)}
                         </span>
                       </div>
-                      {canOperate && (
+                      {itemLocked && !it.is_voided ? (
+                        <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)]">
+                          {itemShipped ? "已結單鎖定" : "已派單鎖定"}
+                        </span>
+                      ) : canOperate && (
                         <div className="flex flex-wrap items-center justify-end gap-1">
                           {nextStep && (
                             <button
@@ -3424,10 +3444,21 @@ export function ErpAppShell() {
             </div>
           )}
 
-          {/* 第四層：配送方式（組長看板唯讀；生管週排程可同步切換） */}
+          {/* 已出貨結單 / 外務已派單鎖定提示 */}
+          {!allVoided && isLockedByShipping && (
+            <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-2 text-[11px] font-semibold text-[var(--site-jsh-text)]">
+              {anyShipped
+                ? "🔒 此製單已完成出貨／取貨結單並鎖定，不可再修改、退回或作廢（如需更動請先至對應出貨頁面執行「撤銷出貨」）。"
+                : "🔒 此製單已派單外務配送中，已鎖定不可修改、退回或作廢（如需更動請先於「外務配送」退回未派單）。"}
+            </div>
+          )}
+
+          {/* 第四層：配送方式（組長看板或已出貨／已派單鎖定時唯讀；生管週排程可同步切換） */}
           {!allVoided && (() => {
             const canEditDelivery =
-              scheduleSubTab !== "leader" && (isAdminAccount || canSchedule);
+              !isLockedByShipping &&
+              scheduleSubTab !== "leader" &&
+              (isAdminAccount || canSchedule);
             const currentMethod = normalizeDeliveryMethod(s.delivery_method);
             return (
               <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
@@ -3481,7 +3512,7 @@ export function ErpAppShell() {
                 </div>
               ))}
             </div>
-            {(isAdminAccount || canSchedule || canConfirmMo) && (
+            {!isLockedByShipping && (isAdminAccount || canSchedule || canConfirmMo) && (
               <button
                 type="button"
                 onClick={() =>
@@ -3523,7 +3554,7 @@ export function ErpAppShell() {
             </div>
             <div className="text-[var(--foreground)]">原因：{anyVoidedItem.void_reason || "-"}</div>
           </div>
-        ) : (
+        ) : isLockedByShipping ? null : (
           <div className="space-y-2">
             {canSchedule && (
               <button
@@ -4329,7 +4360,7 @@ export function ErpAppShell() {
         <div className="flex-1 flex min-h-0">
           <main
             onClick={handleMainBlankClick}
-            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-28 md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
+            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
           >
             {!isAdminAccount && visibleNavItems.length === 0 ? (
               <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--card)] py-16 px-4 text-center space-y-2 text-xs text-[var(--muted-foreground)]">

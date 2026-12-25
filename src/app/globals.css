@@ -101,3 +101,8 @@ textarea {
 .mobile-detail-body [aria-label="取消選取"] {
   display: none;
 }
+
+/* 手機端左下角懸浮新增鈕：自動疊加 iPhone 全螢幕 PWA 底部安全區（Home Indicator），避免被底部導覽列遮擋 */
+.mobile-fab-bottom {
+  bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
+}
