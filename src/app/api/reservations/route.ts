@@ -15,6 +15,7 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const includeVoided = searchParams.get("includeVoided") !== "false";
   const activeOnly = searchParams.get("activeOnly") === "true";
+  const moNoFilter = (searchParams.get("moNo") || "").trim();
 
   try {
     const supabase = getSupabaseServerClient();
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
 
     if (!includeVoided) query = query.eq("is_voided", false);
     if (activeOnly) query = query.eq("is_voided", false).gt("remaining_qty", 0);
+    if (moNoFilter) query = query.eq("mo_no", moNoFilter);
 
     const { data, error } = await query.limit(500);
     if (error) throw error;

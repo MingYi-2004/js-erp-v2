@@ -66,11 +66,14 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const sites: SiteItem[] = (sitesRes.data ?? []).map((s) => {
+    const rawList = sitesRes.data ?? [];
+    const hasExplicitAccDefault = rawList.some((s) => Boolean(s.is_default_accessory_site));
+    const sites: SiteItem[] = rawList.map((s) => {
       const siteType: SiteType = s.site_type === "factory" ? "factory" : "warehouse";
       const hasLinesCol = Array.isArray(s.production_lines);
+      const codeStr = String(s.code);
       return {
-        code: String(s.code),
+        code: codeStr,
         name: String(s.name),
         site_type: siteType,
         color_theme: VALID_COLORS.includes(s.color_theme) ? s.color_theme : "stone",
@@ -81,6 +84,9 @@ export async function GET(req: NextRequest) {
           : siteType === "factory"
           ? [...ALL_PRODUCTION_LINES]
           : [],
+        is_default_accessory_site: hasExplicitAccDefault
+          ? Boolean(s.is_default_accessory_site)
+          : codeStr === "JS1",
       };
     });
 
@@ -114,6 +120,7 @@ export async function POST(req: NextRequest) {
       color_theme?: SiteColorTheme;
       sort_order?: number;
       production_lines?: ProductionLineType[];
+      is_default_accessory_site?: boolean;
     };
 
     const code = (body.code || "").trim().toUpperCase();
@@ -140,19 +147,37 @@ export async function POST(req: NextRequest) {
     }
 
     const supabase = getSupabaseServerClient();
-    const { data, error } = await supabase
+    const setAsDefaultAcc = Boolean(body.is_default_accessory_site);
+    if (setAsDefaultAcc) {
+      await supabase
+        .from("sites")
+        .update({ is_default_accessory_site: false })
+        .neq("code", code);
+    }
+    const insertPayload: Record<string, unknown> = {
+      code,
+      name,
+      site_type: siteType,
+      color_theme: colorTheme,
+      sort_order: Number.isFinite(body.sort_order) ? Number(body.sort_order) : 40,
+      is_active: true,
+      production_lines: productionLines,
+      ...(body.is_default_accessory_site !== undefined
+        ? { is_default_accessory_site: setAsDefaultAcc }
+        : {}),
+    };
+    let { data, error } = await supabase
       .from("sites")
-      .insert({
-        code,
-        name,
-        site_type: siteType,
-        color_theme: colorTheme,
-        sort_order: Number.isFinite(body.sort_order) ? Number(body.sort_order) : 40,
-        is_active: true,
-        production_lines: productionLines,
-      })
+      .insert(insertPayload)
       .select()
       .single();
+
+    if (error && error.message.includes("is_default_accessory_site")) {
+      delete insertPayload.is_default_accessory_site;
+      const retry = await supabase.from("sites").insert(insertPayload).select().single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       if (error.code === "23505") {
@@ -200,6 +225,7 @@ export async function PATCH(req: NextRequest) {
       sort_order?: number;
       is_active?: boolean;
       production_lines?: ProductionLineType[];
+      is_default_accessory_site?: boolean;
     };
 
     const code = (body.code || "").trim().toUpperCase();
@@ -253,13 +279,34 @@ export async function PATCH(req: NextRequest) {
     }
     if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
+    if (body.is_default_accessory_site !== undefined) {
+      if (body.is_default_accessory_site) {
+        await supabase
+          .from("sites")
+          .update({ is_default_accessory_site: false })
+          .neq("code", code);
+      }
+      patch.is_default_accessory_site = Boolean(body.is_default_accessory_site);
+    }
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("sites")
       .update(patch)
       .eq("code", code)
       .select()
       .single();
+
+    if (error && error.message.includes("is_default_accessory_site")) {
+      delete patch.is_default_accessory_site;
+      const retry = await supabase
+        .from("sites")
+        .update(patch)
+        .eq("code", code)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       if (error.message.includes("production_lines")) {

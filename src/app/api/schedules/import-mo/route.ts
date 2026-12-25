@@ -1,17 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { requireStaffPerm } from "@/lib/serverAuth";
+import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
+import {
+  DEFAULT_SITES,
+  normalizeDeliveryMethod,
+  siteSupportsLine,
+  type ProductionLineType,
+  type SiteItem,
+} from "@/types/erp";
 
 interface PendingRow {
   id: string;
   factory_code: string;
   ship_date: string;
   customer_name: string;
+  shanghua_mo_no: string;
   sku: string;
   main_qty: number;
   part_qty: number;
   spec_note: string;
+  delivery_method: string;
   idempotency_key: string | null;
 }
 
@@ -21,6 +31,9 @@ interface PendingOrderGroup {
   customer_name: string;
   factory_codes: string[];
   ship_date: string;
+  shanghua_mo_no: string;
+  delivery_method: string;
+  idempotency_prefix: string;
   items: Array<{
     id: string;
     sku: string;
@@ -41,6 +54,8 @@ interface ParsedExcelOrder {
   customer: string;
   order_date: string;
   due_date: string;
+  po_no: string;
+  color_code: string;
   items: ExcelOrderItem[];
 }
 
@@ -51,8 +66,49 @@ export interface ExactMatchedOrder {
   factory_code: string;
   ship_date: string;
   mo_no: string;
+  po_no: string;
+  color_code: string;
   excel_customer: string;
   excel_due_date: string;
+  delivery_method: string;
+  missing_schedule_count: number;
+  missing_accessory_count: number;
+}
+
+export interface MissingSchedulePreviewItem {
+  key: string;
+  mo_no: string;
+  customer_name: string;
+  ship_date: string;
+  delivery_method: string;
+  factory_code: string;
+  sku: string;
+  spec_summary: string;
+  attribute: string;
+  unit: string;
+  qty: number;
+  po_no: string;
+  color_code: string;
+  group_prefix: string;
+  is_catalog_matched: boolean;
+}
+
+export interface MissingAccessoryPreviewItem {
+  key: string;
+  mo_no: string;
+  customer_name: string;
+  due_date: string;
+  site_code: string;
+  sku: string;
+  spec_summary: string;
+  unit: string;
+  qty: number;
+  default_supplier: string;
+  default_site_available: number;
+  total_company_available: number;
+  site_available_map: Record<string, number>;
+  light_status: "ok" | "transfer" | "shortage";
+  po_no: string;
 }
 
 export interface DiscrepancyOrder {
@@ -75,7 +131,6 @@ function normalizeMo(raw: string): string {
   return cleaned;
 }
 
-/** 民國年（如 115/12/08）或西元年自動轉為標準 YYYY-MM-DD */
 function parseRocOrAdDate(raw: unknown): string {
   if (typeof raw === "number" && Number.isFinite(raw) && raw > 20000) {
     const parsed = XLSX.SSF.parse_date_code(raw);
@@ -130,14 +185,42 @@ function normalizeSpecTokens(text: string): string {
     .replace(/\s+/g, "");
 }
 
+function inferLineType(nature: string, attribute: string, spec: string): ProductionLineType {
+  if (attribute === "配件") return "配件";
+  const hay = `${nature} ${spec}`;
+  if (nature === "線架" || hay.includes("線架") || hay.includes("電纜架")) return "線架";
+  if (nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
+  return "線槽";
+}
+
+function pickFactoryForLine(
+  line: ProductionLineType,
+  fallbackFactory: string,
+  factories: SiteItem[]
+): string {
+  const fbSite = factories.find((f) => f.code === fallbackFactory);
+  if (fbSite && siteSupportsLine(fbSite, line)) return fbSite.code;
+  const matched = factories.find((f) => siteSupportsLine(f, line));
+  return matched ? matched.code : fallbackFactory || factories[0]?.code || "JS1";
+}
+
 function getPendingGroupKey(row: PendingRow): string {
   const idem = (row.idempotency_key || "").trim();
   const m = /^(.+)_\d+$/.exec(idem);
   if (m) return `grp:${m[1]}`;
+  const mo = (row.shanghua_mo_no || "").trim();
+  if (mo) return `mo:${mo}`;
   return `id:${row.id}`;
 }
 
-function groupPendingSchedules(rows: PendingRow[]): PendingOrderGroup[] {
+function getIdempotencyPrefix(row: PendingRow): string {
+  const idem = (row.idempotency_key || "").trim();
+  const m = /^(.+)_\d+$/.exec(idem);
+  if (m) return m[1];
+  return `mo_${row.id.slice(0, 8)}`;
+}
+
+function groupScheduleRows(rows: PendingRow[]): PendingOrderGroup[] {
   const map = new Map<string, PendingOrderGroup>();
   for (const r of rows) {
     const gk = getPendingGroupKey(r);
@@ -153,6 +236,9 @@ function groupPendingSchedules(rows: PendingRow[]): PendingOrderGroup[] {
       if (!existing.factory_codes.includes(r.factory_code)) {
         existing.factory_codes.push(r.factory_code);
       }
+      if (!existing.shanghua_mo_no && r.shanghua_mo_no) {
+        existing.shanghua_mo_no = r.shanghua_mo_no;
+      }
       existing.items.push(itemEntry);
     } else {
       map.set(gk, {
@@ -161,6 +247,9 @@ function groupPendingSchedules(rows: PendingRow[]): PendingOrderGroup[] {
         customer_name: r.customer_name,
         factory_codes: [r.factory_code],
         ship_date: r.ship_date,
+        shanghua_mo_no: r.shanghua_mo_no || "",
+        delivery_method: normalizeDeliveryMethod(r.delivery_method),
+        idempotency_prefix: getIdempotencyPrefix(r),
         items: [itemEntry],
       });
     }
@@ -170,12 +259,8 @@ function groupPendingSchedules(rows: PendingRow[]): PendingOrderGroup[] {
 
 /**
  * 解析上華 ERP「客戶訂購單日報表」(.xlsx)
- * - 支援換頁重複表頭、跨頁承接客戶名稱與 OO 單據號碼
- * - B 欄：單據號碼（OO開頭）
- * - C 欄：預交貨日（民國年自動轉西元 YYYY-MM-DD）
- * - D 欄：客戶標題列為客戶全名，明細列為產品編號
- * - E 欄：品名規格
- * - F 欄：數量
+ * - 完整擷取 B 欄 OO 單號、C 欄預交日、D 欄產編、E 欄品名規格、F 欄數量
+ * - 額外擷取 DS4（客戶採購 PO 編號）與 CR（粉體烤漆色號）掛於同張訂單上
  */
 function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
   const orders: ParsedExcelOrder[] = [];
@@ -196,7 +281,6 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
 
     if (!colA && !colB && !colC && !colD && !colE && !colF) continue;
 
-    // 1. 略過換頁重複頁首與表頭列
     if (
       colA.includes("靖聖金屬") ||
       colA.includes("客戶訂購單") ||
@@ -208,13 +292,11 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
       continue;
     }
 
-    // 2. 略過小計／總計列
     if (colD === "台幣合計" || colA.startsWith("總計")) {
       currentOrder = null;
       continue;
     }
 
-    // 3. 客戶標題列：A 欄為「客戶編號：」，D 欄為客戶全名（部分版型可能在 C 或 D）
     if (colA.startsWith("客戶編號")) {
       const custName = colD || colE || colC;
       if (custName) {
@@ -224,7 +306,6 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
       continue;
     }
 
-    // 4. 若 B 欄出現 OO 開頭單據號碼，開啟新訂單
     if (/^OO\d{6,14}$/i.test(colB.replace(/\s+/g, ""))) {
       const moNo = normalizeMo(colB);
       const orderDate = parseRocOrAdDate(rawRow[0]);
@@ -236,6 +317,8 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
           customer: currentCustomer,
           order_date: orderDate,
           due_date: dueDate,
+          po_no: "",
+          color_code: "",
           items: [],
         };
         orderMap.set(moNo, order);
@@ -244,7 +327,6 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
       currentOrder = order;
     }
 
-    // 5. 品項明細列（歸屬至目前的 OO 單）
     if (currentOrder && (colD || colE)) {
       const dueDate = parseRocOrAdDate(rawRow[2]);
       if (!currentOrder.due_date && dueDate) {
@@ -252,20 +334,36 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
       }
       const sku = colD.toUpperCase();
       const qty = parseQty(rawRow[5]);
-      // 忽略純備註代碼（CR 粉體色號、DS4 採購編號）不干擾比對
-      if (sku === "CR" || sku === "DS4") continue;
+
+      // 擷取粉體烤漆色號（CR）
+      if (sku === "CR") {
+        const cleanedColor = colE.replace(/^粉體顏色\s*[:：]?\s*/u, "").trim();
+        if (cleanedColor && !currentOrder.color_code) {
+          currentOrder.color_code = cleanedColor;
+        }
+        continue;
+      }
+      // 擷取客戶採購 PO 編號（DS4）
+      if (sku === "DS4") {
+        const cleanedPo = colE.replace(/^採購編號\s*[:：]?\s*/u, "").trim();
+        if (cleanedPo && !currentOrder.po_no) {
+          currentOrder.po_no = cleanedPo;
+        }
+        continue;
+      }
+
       if (qty > 0 || sku || colE) {
         currentOrder.items.push({
           sku,
           spec: colE,
-          qty,
+          qty: Math.max(1, qty),
           due_date: dueDate || currentOrder.due_date,
         });
       }
     }
   }
 
-  // 若非標準上華日報表版型（0 筆），保留相容簡易雙欄格式（同列含 OO 單號與客戶名）
+  // 相容簡易雙欄格式（同列含 OO 單號與客戶名）
   if (orders.length === 0) {
     for (const rawRow of rows) {
       if (!Array.isArray(rawRow)) continue;
@@ -287,6 +385,8 @@ function parseShanghuaReport(rows: unknown[][]): ParsedExcelOrder[] {
             customer: custCell,
             order_date: "",
             due_date: "",
+            po_no: "",
+            color_code: "",
             items: [],
           };
           orderMap.set(moNo, fallbackOrder);
@@ -317,7 +417,6 @@ function compareGroupWithExcelOrder(
   let exactQtyCount = 0;
   const qtyDiffNotes: string[] = [];
 
-  // 依 SKU 彙總 Excel 該單數量（避免同料號分兩列）
   const excelSkuTotals = new Map<string, number>();
   for (const ex of order.items) {
     if (ex.sku && ex.sku !== "00") {
@@ -325,19 +424,27 @@ function compareGroupWithExcelOrder(
     }
   }
 
+  // 同群組若有同 SKU 多列，彙總比對總量
+  const groupSkuTotals = new Map<string, number>();
+  for (const it of group.items) {
+    if (it.sku && it.sku !== "00") {
+      groupSkuTotals.set(it.sku, (groupSkuTotals.get(it.sku) ?? 0) + it.qty);
+    }
+  }
+
   for (const item of group.items) {
     if (item.sku && item.sku !== "00" && excelSkuTotals.has(item.sku)) {
       matchedItemCount++;
       const exQty = excelSkuTotals.get(item.sku) ?? 0;
-      if (exQty === item.qty) {
+      const grpQty = groupSkuTotals.get(item.sku) ?? item.qty;
+      if (exQty === grpQty || exQty === item.qty) {
         exactQtyCount++;
       } else {
-        qtyDiffNotes.push(`${item.sku} 排程${item.qty}≠報表${exQty}`);
+        qtyDiffNotes.push(`${item.sku} 排程${grpQty}≠報表${exQty}`);
       }
       continue;
     }
 
-    // 客製無編碼（00 或空白 SKU）：用規格關鍵字比對
     const schedSpecNorm = normalizeSpecTokens(item.spec_text);
     const specHit = order.items.find((ex) => {
       const exSpecNorm = normalizeSpecTokens(ex.spec);
@@ -375,99 +482,51 @@ function compareGroupWithExcelOrder(
   };
 }
 
-function matchOrdersToPending(
-  excelOrders: ParsedExcelOrder[],
-  pendingRows: PendingRow[]
-): {
-  matched: ExactMatchedOrder[];
-  discrepancies: DiscrepancyOrder[];
-  unmatchedCount: number;
-} {
-  const pendingGroups = groupPendingSchedules(pendingRows);
-  const usedMoNos = new Set<string>();
-  const matched: ExactMatchedOrder[] = [];
-  const discrepancies: DiscrepancyOrder[] = [];
+function findMissingExcelItemsForGroup(
+  group: PendingOrderGroup,
+  order: ParsedExcelOrder
+): ExcelOrderItem[] {
+  // 計算排程中已存在的項目（支援同 SKU 多列逐筆扣除，避免漏掉 A1N02010 同料號不同細部規格）
+  const remainingScheduleBySku = new Map<string, number>();
+  const remainingSpecNorms: string[] = [];
 
-  for (const group of pendingGroups) {
-    const customerCandidates = excelOrders.filter(
-      (ord) => !usedMoNos.has(ord.mo_no) && isCustomerMatch(group.customer_name, ord.customer)
-    );
-
-    if (customerCandidates.length === 0) continue;
-
-    const comparisons = customerCandidates
-      .map((ord) => compareGroupWithExcelOrder(group, ord))
-      .sort((a, b) => b.score - a.score);
-
-    const exactCandidates = comparisons.filter(
-      (c) => c.allItemsExactQty && c.dateMatched
-    );
-
-    // 100% 精準唯一命中：客戶＋全部品項＋全部數量＋預交日皆吻合，且無第二張重複候選
-    if (exactCandidates.length === 1) {
-      const best = exactCandidates[0];
-      usedMoNos.add(best.order.mo_no);
-      matched.push({
-        group_key: group.group_key,
-        schedule_ids: group.schedule_ids,
-        customer_name: group.customer_name,
-        factory_code: group.factory_codes.join(" / "),
-        ship_date: group.ship_date,
-        mo_no: best.order.mo_no,
-        excel_customer: best.order.customer,
-        excel_due_date: best.order.due_date,
-      });
-      continue;
+  for (const it of group.items) {
+    if (it.sku && it.sku !== "00") {
+      remainingScheduleBySku.set(it.sku, (remainingScheduleBySku.get(it.sku) ?? 0) + 1);
+    } else if (it.spec_text) {
+      remainingSpecNorms.push(normalizeSpecTokens(it.spec_text));
     }
-
-    // 出現任何誤差（數量不符、品項未全數吻合、預交日不同、或同客戶多張候選單）→ 停止自動輸入，改灰色提醒人工確認
-    const top = comparisons[0];
-    const reasons: string[] = [];
-    if (exactCandidates.length > 1) {
-      reasons.push(`同客戶有 ${exactCandidates.length} 張相符單據`);
-    } else {
-      if (!top.allItemsSkuMatched) {
-        reasons.push(
-          top.matchedItemCount === 0
-            ? "品項未完全吻合"
-            : `僅 ${top.matchedItemCount}/${group.items.length} 項吻合`
-        );
-      }
-      if (top.qtyDiffNotes.length > 0) {
-        reasons.push(`數量誤差（${top.qtyDiffNotes.slice(0, 2).join("、")}）`);
-      }
-      if (!top.dateMatched && top.order.due_date) {
-        reasons.push(`預交日差異（報表 ${top.order.due_date}）`);
-      }
-      if (reasons.length === 0 && customerCandidates.length > 1) {
-        reasons.push(`同客戶共 ${customerCandidates.length} 張單據`);
-      }
-    }
-
-    discrepancies.push({
-      group_key: group.group_key,
-      schedule_ids: group.schedule_ids,
-      customer_name: group.customer_name,
-      factory_code: group.factory_codes.join(" / "),
-      ship_date: group.ship_date,
-      suggested_mo_no: top.order.mo_no,
-      candidate_mo_nos: comparisons.slice(0, 4).map((c) => c.order.mo_no),
-      reason: reasons.join("；") || "資料有誤差",
-      excel_due_date: top.order.due_date,
-    });
   }
 
-  return {
-    matched,
-    discrepancies,
-    unmatchedCount: Math.max(0, excelOrders.length - matched.length),
-  };
+  const missing: ExcelOrderItem[] = [];
+  for (const ex of order.items) {
+    const sku = (ex.sku || "").trim().toUpperCase();
+    if (sku && sku !== "00") {
+      const cnt = remainingScheduleBySku.get(sku) ?? 0;
+      if (cnt > 0) {
+        remainingScheduleBySku.set(sku, cnt - 1);
+        continue;
+      }
+      missing.push(ex);
+    } else {
+      const exNorm = normalizeSpecTokens(ex.spec);
+      const hitIdx = remainingSpecNorms.findIndex(
+        (sn) => sn && exNorm && (sn.includes(exNorm) || exNorm.includes(sn))
+      );
+      if (hitIdx >= 0) {
+        remainingSpecNorms.splice(hitIdx, 1);
+        continue;
+      }
+      missing.push(ex);
+    }
+  }
+  return missing;
 }
 
 export async function POST(req: NextRequest) {
   const auth = await requireStaffPerm(
     req,
-    (s) => s.can_schedule,
+    (s) => Boolean(s.can_schedule || s.can_reserve),
     "您的帳號無批次補單號權限"
   );
   if (!auth.ok) return auth.response;
@@ -480,7 +539,7 @@ export async function POST(req: NextRequest) {
   const contentType = req.headers.get("content-type") || "";
 
   try {
-    // 模式 1：上傳上華 .xlsx / .xls 報表解析比對
+    // 模式 1：上傳上華 .xlsx / .xls 報表解析比對（含補單號 ＋ 補漏排品項 ＋ 配件預扣亮燈）
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
       const file = formData.get("file");
@@ -500,48 +559,540 @@ export async function POST(req: NextRequest) {
       });
 
       const excelOrders = parseShanghuaReport(rows);
-
-      const { data: pendingData } = await supabase
-        .from("production_schedules")
-        .select(
-          "id, factory_code, ship_date, customer_name, sku, main_qty, part_qty, spec_note, idempotency_key"
+      const excelMoNos = excelOrders.map((o) => o.mo_no).filter(Boolean);
+      const allExcelSkus = Array.from(
+        new Set(
+          excelOrders
+            .flatMap((o) => o.items.map((i) => i.sku))
+            .filter((s) => s && s !== "00")
         )
-        .eq("is_voided", false)
-        .eq("shanghua_mo_no", "")
-        .order("ship_date", { ascending: true });
+      );
 
-      const result = matchOrdersToPending(excelOrders, (pendingData ?? []) as PendingRow[]);
+      const [sitesRes, pendingRes, numberedRes, catRes, existingAccResvRes] = await Promise.all([
+        supabase
+          .from("sites")
+          .select("*")
+          .eq("is_active", true)
+          .order("sort_order", { ascending: true }),
+        supabase
+          .from("production_schedules")
+          .select(
+            "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, delivery_method, idempotency_key"
+          )
+          .eq("is_voided", false)
+          .eq("shanghua_mo_no", "")
+          .order("ship_date", { ascending: true }),
+        excelMoNos.length > 0
+          ? supabase
+              .from("production_schedules")
+              .select(
+                "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, delivery_method, idempotency_key"
+              )
+              .eq("is_voided", false)
+              .in("shanghua_mo_no", excelMoNos)
+          : Promise.resolve({ data: [] }),
+        allExcelSkus.length > 0
+          ? supabase
+              .from("product_catalog")
+              .select("sku, nature, attribute, unit, spec_summary, default_supplier")
+              .in("sku", allExcelSkus)
+          : Promise.resolve({ data: [] }),
+        excelMoNos.length > 0
+          ? supabase
+              .from("reservations")
+              .select("id, mo_no, sku, remaining_qty")
+              .eq("is_voided", false)
+              .in("mo_no", excelMoNos)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const activeSites: SiteItem[] =
+        Array.isArray(sitesRes.data) && sitesRes.data.length > 0
+          ? (sitesRes.data as SiteItem[])
+          : DEFAULT_SITES;
+      const activeFactories = activeSites.filter((s) => s.site_type === "factory");
+      const defaultAccSite =
+        activeSites.find((s) => s.is_default_accessory_site)?.code ||
+        activeSites.find((s) => s.code === "JS1")?.code ||
+        activeSites[0]?.code ||
+        "JS1";
+
+      const catMap = new Map<
+        string,
+        {
+          nature: string;
+          attribute: string;
+          unit: string;
+          spec_summary: string;
+          default_supplier: string;
+        }
+      >();
+      for (const c of catRes.data ?? []) {
+        catMap.set(String(c.sku).toUpperCase(), {
+          nature: c.nature || "",
+          attribute: c.attribute || "",
+          unit: c.unit || "支",
+          spec_summary: c.spec_summary || c.sku,
+          default_supplier: (c.default_supplier || "").trim(),
+        });
+      }
+
+      // 查詢所有涉及配件之各廠即時可用庫存（實物在庫 − 該廠預扣）
+      const accessorySkus = allExcelSkus.filter((sku) => {
+        const cat = catMap.get(sku);
+        return Boolean(cat && cat.attribute === "配件" && cat.default_supplier);
+      });
+
+      const onHandBySkuSite = new Map<string, number>();
+      const reservedBySkuSite = new Map<string, number>();
+      if (accessorySkus.length > 0) {
+        const [balRes, resvAllRes] = await Promise.all([
+          supabase
+            .from("inventory_balances")
+            .select("sku, site_code, on_hand_qty")
+            .in("sku", accessorySkus),
+          supabase
+            .from("reservations")
+            .select("sku, site_code, remaining_qty")
+            .in("sku", accessorySkus)
+            .eq("is_voided", false)
+            .gt("remaining_qty", 0),
+        ]);
+        for (const b of balRes.data ?? []) {
+          const k = `${String(b.sku).toUpperCase()}__${String(b.site_code).toUpperCase()}`;
+          onHandBySkuSite.set(k, (onHandBySkuSite.get(k) ?? 0) + Number(b.on_hand_qty ?? 0));
+        }
+        for (const r of resvAllRes.data ?? []) {
+          const k = `${String(r.sku).toUpperCase()}__${String(r.site_code).toUpperCase()}`;
+          reservedBySkuSite.set(k, (reservedBySkuSite.get(k) ?? 0) + Number(r.remaining_qty ?? 0));
+        }
+      }
+
+      const existingResvMoSku = new Set(
+        (existingAccResvRes.data ?? []).map(
+          (r) => `${String(r.mo_no || "").toUpperCase()}__${String(r.sku || "").toUpperCase()}`
+        )
+      );
+
+      const pendingGroups = groupScheduleRows((pendingRes.data ?? []) as PendingRow[]);
+      const numberedGroups = groupScheduleRows((numberedRes.data ?? []) as PendingRow[]);
+      const usedMoNos = new Set<string>(numberedGroups.map((g) => g.shanghua_mo_no).filter(Boolean));
+
+      const matched: ExactMatchedOrder[] = [];
+      const discrepancies: DiscrepancyOrder[] = [];
+      const missingSchedules: MissingSchedulePreviewItem[] = [];
+      const missingAccessories: MissingAccessoryPreviewItem[] = [];
+
+      const collectMissingForMatchedPair = (
+        group: PendingOrderGroup,
+        order: ParsedExcelOrder
+      ): { schedCount: number; accCount: number } => {
+        const missingRaw = findMissingExcelItemsForGroup(group, order);
+        let schedCount = 0;
+        let accCount = 0;
+
+        // 配件依同單 SKU 加總後產生 1 筆預扣，避免重複細碎列
+        const accAgg = new Map<string, { qty: number; due_date: string; spec: string }>();
+
+        missingRaw.forEach((ex, idx) => {
+          const sku = (ex.sku || "").trim().toUpperCase();
+          const cat = sku && sku !== "00" ? catMap.get(sku) : undefined;
+          const isSupplierAccessory = Boolean(
+            cat && cat.attribute === "配件" && cat.default_supplier
+          );
+
+          if (isSupplierAccessory && sku) {
+            if (existingResvMoSku.has(`${order.mo_no}__${sku}`)) return;
+            const prev = accAgg.get(sku);
+            if (prev) {
+              prev.qty += ex.qty;
+            } else {
+              accAgg.set(sku, {
+                qty: ex.qty,
+                due_date: ex.due_date || order.due_date || group.ship_date,
+                spec: cat?.spec_summary || ex.spec || sku,
+              });
+            }
+            return;
+          }
+
+          // 主體／彎頭／特製品 → 補入原製造單排程
+          const lineType = inferLineType(
+            cat?.nature || "",
+            cat?.attribute || "",
+            cat?.spec_summary || ex.spec
+          );
+          const recFactory = pickFactoryForLine(
+            lineType,
+            group.factory_codes[0] || "JS1",
+            activeFactories
+          );
+          missingSchedules.push({
+            key: `ms_${order.mo_no}_${idx}_${sku || "00"}`,
+            mo_no: order.mo_no,
+            customer_name: group.customer_name,
+            ship_date: ex.due_date || order.due_date || group.ship_date,
+            delivery_method: group.delivery_method,
+            factory_code: recFactory,
+            sku: sku === "00" ? "" : sku,
+            spec_summary:
+              ex.spec && sku && cat && ex.spec !== cat.spec_summary
+                ? `${cat.spec_summary}（${ex.spec}）`
+                : cat?.spec_summary || ex.spec || sku,
+            attribute: cat?.attribute || "",
+            unit: cat?.unit || "支",
+            qty: ex.qty,
+            po_no: order.po_no,
+            color_code: order.color_code,
+            group_prefix: group.idempotency_prefix,
+            is_catalog_matched: Boolean(cat),
+          });
+          schedCount += 1;
+        });
+
+        for (const [sku, agg] of accAgg.entries()) {
+          const cat = catMap.get(sku);
+          const siteAvailMap: Record<string, number> = {};
+          let totalCompanyAvail = 0;
+          for (const s of activeSites) {
+            const k = `${sku}__${s.code.toUpperCase()}`;
+            const av = (onHandBySkuSite.get(k) ?? 0) - (reservedBySkuSite.get(k) ?? 0);
+            siteAvailMap[s.code] = av;
+            totalCompanyAvail += av;
+          }
+          const defaultSiteAvail = siteAvailMap[defaultAccSite] ?? 0;
+          const lightStatus: "ok" | "transfer" | "shortage" =
+            defaultSiteAvail >= agg.qty
+              ? "ok"
+              : totalCompanyAvail >= agg.qty
+              ? "transfer"
+              : "shortage";
+
+          missingAccessories.push({
+            key: `ma_${order.mo_no}_${sku}`,
+            mo_no: order.mo_no,
+            customer_name: group.customer_name,
+            due_date: agg.due_date,
+            site_code: defaultAccSite,
+            sku,
+            spec_summary: cat?.spec_summary || agg.spec || sku,
+            unit: cat?.unit || "只",
+            qty: agg.qty,
+            default_supplier: cat?.default_supplier || "",
+            default_site_available: defaultSiteAvail,
+            total_company_available: totalCompanyAvail,
+            site_available_map: siteAvailMap,
+            light_status: lightStatus,
+            po_no: order.po_no,
+          });
+          accCount += 1;
+        }
+
+        return { schedCount, accCount };
+      };
+
+      // (A) 先比對尚未填單號的排程群組
+      for (const group of pendingGroups) {
+        const customerCandidates = excelOrders.filter(
+          (ord) => !usedMoNos.has(ord.mo_no) && isCustomerMatch(group.customer_name, ord.customer)
+        );
+        if (customerCandidates.length === 0) continue;
+
+        const comparisons = customerCandidates
+          .map((ord) => compareGroupWithExcelOrder(group, ord))
+          .sort((a, b) => b.score - a.score);
+
+        const exactCandidates = comparisons.filter((c) => c.allItemsExactQty && c.dateMatched);
+
+        if (exactCandidates.length === 1) {
+          const best = exactCandidates[0];
+          usedMoNos.add(best.order.mo_no);
+          const { schedCount, accCount } = collectMissingForMatchedPair(group, best.order);
+          matched.push({
+            group_key: group.group_key,
+            schedule_ids: group.schedule_ids,
+            customer_name: group.customer_name,
+            factory_code: group.factory_codes.join(" / "),
+            ship_date: group.ship_date,
+            mo_no: best.order.mo_no,
+            po_no: best.order.po_no,
+            color_code: best.order.color_code,
+            excel_customer: best.order.customer,
+            excel_due_date: best.order.due_date,
+            delivery_method: group.delivery_method,
+            missing_schedule_count: schedCount,
+            missing_accessory_count: accCount,
+          });
+          continue;
+        }
+
+        const top = comparisons[0];
+        const reasons: string[] = [];
+        if (exactCandidates.length > 1) {
+          reasons.push(`同客戶有 ${exactCandidates.length} 張相符單據`);
+        } else {
+          if (!top.allItemsSkuMatched) {
+            reasons.push(
+              top.matchedItemCount === 0
+                ? "品項未完全吻合"
+                : `僅 ${top.matchedItemCount}/${group.items.length} 項吻合`
+            );
+          }
+          if (top.qtyDiffNotes.length > 0) {
+            reasons.push(`數量誤差（${top.qtyDiffNotes.slice(0, 2).join("、")}）`);
+          }
+          if (!top.dateMatched && top.order.due_date) {
+            reasons.push(`預交日差異（報表 ${top.order.due_date}）`);
+          }
+          if (reasons.length === 0 && customerCandidates.length > 1) {
+            reasons.push(`同客戶共 ${customerCandidates.length} 張單據`);
+          }
+        }
+
+        discrepancies.push({
+          group_key: group.group_key,
+          schedule_ids: group.schedule_ids,
+          customer_name: group.customer_name,
+          factory_code: group.factory_codes.join(" / "),
+          ship_date: group.ship_date,
+          suggested_mo_no: top.order.mo_no,
+          candidate_mo_nos: comparisons.slice(0, 4).map((c) => c.order.mo_no),
+          reason: reasons.join("；") || "資料有誤差",
+          excel_due_date: top.order.due_date,
+        });
+      }
+
+      // (B) 亦比對「已填過該 OO 單號」的排程，抓出當初漏填的品項或尚未預扣的配件
+      for (const group of numberedGroups) {
+        const order = excelOrders.find((o) => o.mo_no === group.shanghua_mo_no);
+        if (!order) continue;
+        collectMissingForMatchedPair(group, order);
+      }
+
       return NextResponse.json({
         ok: true,
         parsedCount: excelOrders.length,
-        ...result,
+        defaultAccessorySite: defaultAccSite,
+        activeSites: activeSites.map((s) => ({ code: s.code, name: s.name })),
+        matched,
+        missingSchedules,
+        missingAccessories,
+        discrepancies,
+        unmatchedCount: Math.max(0, excelOrders.length - matched.length - numberedGroups.length),
       });
     }
 
+    // 模式 2：批次寫入（補 OO 單號 ＋ 補建漏填排程品項 ＋ 建立配件預扣）
     const body = (await req.json()) as {
       mode?: "commit";
-      matches?: Array<{ schedule_id?: string; schedule_ids?: string[]; mo_no: string }>;
+      matches?: Array<{
+        schedule_id?: string;
+        schedule_ids?: string[];
+        mo_no: string;
+        po_no?: string;
+        color_code?: string;
+      }>;
+      missing_schedules?: Array<{
+        mo_no: string;
+        customer_name: string;
+        ship_date: string;
+        delivery_method?: string;
+        factory_code: string;
+        sku: string;
+        spec_summary: string;
+        attribute?: string;
+        qty: number;
+        po_no?: string;
+        color_code?: string;
+        group_prefix?: string;
+      }>;
+      missing_accessories?: Array<{
+        mo_no: string;
+        customer_name: string;
+        due_date: string;
+        site_code: string;
+        sku: string;
+        qty: number;
+        po_no?: string;
+      }>;
     };
 
-    // 模式 2：確認批次寫入精準配對好的單號（同張製造單所有品項一次寫入）
-    if (body.mode === "commit" && Array.isArray(body.matches)) {
+    if (body.mode === "commit") {
+      const { allActive: validSites, factories: validFactories } = await getActiveSiteSets(supabase);
+      const defaultFactory = Array.from(validFactories)[0] || "JS1";
+      const operator = auth.session.display_name;
+
       let updatedCount = 0;
-      for (const m of body.matches) {
-        const mo = normalizeMo(m.mo_no || "");
-        const ids =
-          Array.isArray(m.schedule_ids) && m.schedule_ids.length > 0
-            ? m.schedule_ids
-            : m.schedule_id
-            ? [m.schedule_id]
-            : [];
-        if (ids.length === 0 || !mo) continue;
-        const { error } = await supabase
-          .from("production_schedules")
-          .update({ shanghua_mo_no: mo })
-          .in("id", ids);
-        if (!error) updatedCount++;
+      let createdScheduleCount = 0;
+      let createdAccessoryCount = 0;
+
+      // 1. 補齊製單號碼（若含 PO / 粉體色號則自動附記至原單備註）
+      if (Array.isArray(body.matches)) {
+        for (const m of body.matches) {
+          const mo = normalizeMo(m.mo_no || "");
+          const ids =
+            Array.isArray(m.schedule_ids) && m.schedule_ids.length > 0
+              ? m.schedule_ids
+              : m.schedule_id
+              ? [m.schedule_id]
+              : [];
+          if (ids.length === 0 || !mo) continue;
+
+          const extraTags = [
+            m.po_no ? `PO:${m.po_no}` : "",
+            m.color_code ? `粉體:${m.color_code}` : "",
+          ].filter(Boolean);
+
+          if (extraTags.length > 0) {
+            const { data: existingRows } = await supabase
+              .from("production_schedules")
+              .select("id, spec_note")
+              .in("id", ids);
+            for (const row of existingRows ?? []) {
+              const curNote = String(row.spec_note || "");
+              const toAppend = extraTags.filter((tag) => !curNote.includes(tag));
+              const nextNote = [curNote, ...toAppend].filter(Boolean).join("｜");
+              await supabase
+                .from("production_schedules")
+                .update({ shanghua_mo_no: mo, spec_note: nextNote })
+                .eq("id", row.id);
+            }
+            updatedCount++;
+          } else {
+            const { error } = await supabase
+              .from("production_schedules")
+              .update({ shanghua_mo_no: mo })
+              .in("id", ids);
+            if (!error) updatedCount++;
+          }
+        }
       }
-      return NextResponse.json({ ok: true, updatedCount });
+
+      // 2. 補建同單漏填之自製排程品項
+      if (Array.isArray(body.missing_schedules) && body.missing_schedules.length > 0) {
+        const batchStamp = Date.now();
+        for (let i = 0; i < body.missing_schedules.length; i += 1) {
+          const ms = body.missing_schedules[i];
+          const qty = Math.max(1, Math.floor(Number(ms.qty || 0)));
+          const fac = validFactories.has((ms.factory_code || "").toUpperCase())
+            ? ms.factory_code.toUpperCase()
+            : defaultFactory;
+          const isPart = ms.attribute === "配件";
+          const noteParts = [
+            ms.spec_summary || ms.sku,
+            ms.po_no ? `PO:${ms.po_no}` : "",
+            ms.color_code ? `粉體:${ms.color_code}` : "",
+            "上華Excel補齊漏項",
+          ].filter(Boolean);
+
+          const idemKey = ms.group_prefix
+            ? `${ms.group_prefix}_${900 + i}`
+            : `sh_imp_${ms.mo_no}_${batchStamp}_${i}`;
+
+          const { data: created, error: insErr } = await supabase
+            .from("production_schedules")
+            .insert({
+              factory_code: fac,
+              ship_date: ms.ship_date,
+              customer_name: ms.customer_name,
+              shanghua_mo_no: normalizeMo(ms.mo_no),
+              main_qty: isPart ? 0 : qty,
+              part_qty: isPart ? qty : 0,
+              spec_note: noteParts.join("｜"),
+              delivery_method: normalizeDeliveryMethod(ms.delivery_method),
+              order_purpose: "customer",
+              shipping_status: "pending_prod",
+              sku: (ms.sku || "").trim(),
+              status: "待排",
+              created_by: operator,
+              idempotency_key: idemKey,
+            })
+            .select("id")
+            .single();
+
+          if (!insErr && created?.id) {
+            createdScheduleCount++;
+            await recordAuditLog(supabase, {
+              ref_type: "schedule",
+              ref_id: String(created.id),
+              action_label: "Excel補齊漏填品項",
+              detail_text: `${ms.customer_name}（${ms.mo_no}）· ${ms.sku || ms.spec_summary} ×${qty}`,
+              operator_name: operator,
+            });
+          }
+        }
+      }
+
+      // 3. 建立同單關聯之配件預扣（方案 A：預設鎖定 JS1 可用庫存，出貨合併結單時正式扣帳）
+      if (Array.isArray(body.missing_accessories) && body.missing_accessories.length > 0) {
+        const batchStamp = Date.now();
+        for (let i = 0; i < body.missing_accessories.length; i += 1) {
+          const ma = body.missing_accessories[i];
+          const mo = normalizeMo(ma.mo_no || "");
+          const sku = (ma.sku || "").trim();
+          const qty = Math.max(1, Math.floor(Number(ma.qty || 0)));
+          const siteCode = validSites.has((ma.site_code || "").toUpperCase())
+            ? ma.site_code.toUpperCase()
+            : "JS1";
+          if (!sku || !mo) continue;
+
+          // 防重複：相同未作廢 OO 單號 + SKU 已存在預扣則跳過
+          const { data: dup } = await supabase
+            .from("reservations")
+            .select("id")
+            .eq("is_voided", false)
+            .eq("mo_no", mo)
+            .eq("sku", sku)
+            .limit(1);
+          if (dup && dup.length > 0) continue;
+
+          const noteText = [
+            "上華Excel匯入配件預扣",
+            ma.po_no ? `PO:${ma.po_no}` : "",
+          ]
+            .filter(Boolean)
+            .join("｜");
+
+          const { data: createdResv, error: resvErr } = await supabase
+            .from("reservations")
+            .insert({
+              sku,
+              site_code: siteCode,
+              stock_condition: "成品",
+              color_code: "無",
+              customer_project: ma.customer_name,
+              mo_no: mo,
+              sales_order_no: "",
+              original_qty: qty,
+              remaining_qty: qty,
+              due_date: ma.due_date,
+              note: noteText,
+              status: "進行中",
+              created_by: operator,
+              idempotency_key: `sh_acc_${mo}_${batchStamp}_${i}`,
+            })
+            .select("id")
+            .single();
+
+          if (!resvErr && createdResv?.id) {
+            createdAccessoryCount++;
+            await recordAuditLog(supabase, {
+              ref_type: "reservation",
+              ref_id: String(createdResv.id),
+              action_label: "Excel匯入配件預扣",
+              detail_text: `${ma.customer_name}（${mo}）· ${sku} ×${qty}（鎖定 ${siteCode}）`,
+              operator_name: operator,
+            });
+          }
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        updatedCount,
+        createdScheduleCount,
+        createdAccessoryCount,
+      });
     }
 
     return NextResponse.json({ error: "無效的請求格式" }, { status: 400 });

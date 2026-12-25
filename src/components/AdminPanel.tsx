@@ -199,6 +199,7 @@ export function AdminPanel({
   const [siteLinesInput, setSiteLinesInput] = useState<ProductionLineType[]>([
     ...ALL_PRODUCTION_LINES,
   ]);
+  const [siteDefaultAccInput, setSiteDefaultAccInput] = useState(false);
   const [siteSaving, setSiteSaving] = useState(false);
   const [siteError, setSiteError] = useState("");
   const [siteAlertMsg, setSiteAlertMsg] = useState("");
@@ -348,12 +349,14 @@ export function AdminPanel({
       s && s.site_type === "factory"
         ? getSiteProductionLines(s)
         : [...ALL_PRODUCTION_LINES];
+    const nextDefaultAcc = Boolean(s?.is_default_accessory_site);
     setEditingSite(s ?? null);
     setSiteCodeInput(nextCode);
     setSiteNameInput(nextName);
     setSiteTypeInput(nextType);
     setSiteColorInput(nextColor);
     setSiteLinesInput(nextLines);
+    setSiteDefaultAccInput(nextDefaultAcc);
     setSiteInitialSnap(
       JSON.stringify({
         code: nextCode.trim(),
@@ -361,6 +364,7 @@ export function AdminPanel({
         type: nextType,
         color: nextColor,
         lines: [...nextLines].sort(),
+        defaultAcc: nextDefaultAcc,
       })
     );
     setSiteError("");
@@ -398,6 +402,7 @@ export function AdminPanel({
           site_type: siteTypeInput,
           color_theme: siteColorInput,
           production_lines: siteTypeInput === "factory" ? siteLinesInput : [],
+          is_default_accessory_site: siteDefaultAccInput,
           ...(editingSite ? {} : { sort_order: (sites.length + 1) * 10 }),
         }),
       });
@@ -794,9 +799,10 @@ export function AdminPanel({
       type: siteTypeInput,
       color: siteColorInput,
       lines: [...siteLinesInput].sort(),
+      defaultAcc: siteDefaultAccInput,
     });
     return cur !== siteInitialSnap;
-  }, [siteModalOpen, siteCodeInput, siteNameInput, siteTypeInput, siteColorInput, siteLinesInput, siteInitialSnap]);
+  }, [siteModalOpen, siteCodeInput, siteNameInput, siteTypeInput, siteColorInput, siteLinesInput, siteDefaultAccInput, siteInitialSnap]);
 
   const handleSaveStaff = async () => {
     setStError("");
@@ -1429,7 +1435,14 @@ export function AdminPanel({
                           </span>
                         </td>
                         <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
-                          {s.name}
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{s.name}</span>
+                            {s.is_default_accessory_site && (
+                              <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                預設配件廠
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5">
                           <span className="rounded bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium">
@@ -1490,6 +1503,11 @@ export function AdminPanel({
                           {s.code}
                         </span>
                         <span className="font-bold text-[var(--foreground)] truncate">{s.name}</span>
+                        {s.is_default_accessory_site && (
+                          <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
+                            預設配件廠
+                          </span>
+                        )}
                         <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px]">
                           {s.site_type === "factory" ? "生產廠區" : "純倉庫"}
                         </span>
@@ -3472,6 +3490,21 @@ export function AdminPanel({
               </div>
             </div>
           )}
+
+          <label className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={siteDefaultAccInput}
+              onChange={(e) => setSiteDefaultAccInput(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
+            />
+            <div className="space-y-0.5">
+              <div className="font-bold text-[var(--foreground)]">設為預設配件出貨／預扣廠</div>
+              <div className="text-[10.5px] text-[var(--muted-foreground)]">
+                上華 Excel 匯入配件預扣與庫存亮燈基準皆自動套用此廠（未來搬廠或退租倉庫時一鍵切換即可）
+              </div>
+            </div>
+          </label>
 
           <div>
             <label className="mb-1 block font-semibold">識別色系</label>

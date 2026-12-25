@@ -20,6 +20,7 @@ import {
   Grid3X3,
   Folder,
   X,
+  MessageSquare,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
@@ -250,8 +251,48 @@ interface MatchedMoPreview {
   factory_code: string;
   ship_date: string;
   mo_no: string;
+  po_no?: string;
+  color_code?: string;
   excel_customer?: string;
   excel_due_date?: string;
+  missing_schedule_count?: number;
+  missing_accessory_count?: number;
+}
+
+interface MissingSchedulePreview {
+  key: string;
+  mo_no: string;
+  customer_name: string;
+  ship_date: string;
+  delivery_method: string;
+  factory_code: string;
+  sku: string;
+  spec_summary: string;
+  attribute: string;
+  unit: string;
+  qty: number;
+  po_no: string;
+  color_code: string;
+  group_prefix: string;
+  is_catalog_matched: boolean;
+}
+
+interface MissingAccessoryPreview {
+  key: string;
+  mo_no: string;
+  customer_name: string;
+  due_date: string;
+  site_code: string;
+  sku: string;
+  spec_summary: string;
+  unit: string;
+  qty: number;
+  default_supplier: string;
+  default_site_available: number;
+  total_company_available: number;
+  site_available_map: Record<string, number>;
+  light_status: "ok" | "transfer" | "shortage";
+  po_no: string;
 }
 
 interface DiscrepancyMoPreview {
@@ -781,9 +822,18 @@ export function SchedulesPanel({
   const [importError, setImportError] = useState("");
   const [importPreview, setImportPreview] = useState<{
     parsedCount: number;
+    defaultAccessorySite: string;
+    activeSites: Array<{ code: string; name: string }>;
     matched: MatchedMoPreview[];
+    missingSchedules: MissingSchedulePreview[];
+    missingAccessories: MissingAccessoryPreview[];
     discrepancies: DiscrepancyMoPreview[];
   } | null>(null);
+  const [selectedMissingSchedKeys, setSelectedMissingSchedKeys] = useState<string[]>([]);
+  const [missingSchedFactories, setMissingSchedFactories] = useState<Record<string, string>>({});
+  const [selectedMissingAccKeys, setSelectedMissingAccKeys] = useState<string[]>([]);
+  const [notifyingAccKey, setNotifyingAccKey] = useState<string | null>(null);
+  const [notifiedAccKeys, setNotifiedAccKeys] = useState<string[]>([]);
   const [discrepancyMap, setDiscrepancyMap] = useState<Record<string, DiscrepancyMoPreview>>({});
   const [importTip, setImportTip] = useState("");
 
@@ -792,6 +842,7 @@ export function SchedulesPanel({
     setImportError("");
     setImportPreview(null);
     setImportTip("");
+    setNotifiedAccKeys([]);
     try {
       const fd = new FormData();
       fd.append("file", file);
@@ -803,7 +854,11 @@ export function SchedulesPanel({
         ok?: boolean;
         error?: string;
         parsedCount?: number;
+        defaultAccessorySite?: string;
+        activeSites?: Array<{ code: string; name: string }>;
         matched?: MatchedMoPreview[];
+        missingSchedules?: MissingSchedulePreview[];
+        missingAccessories?: MissingAccessoryPreview[];
         discrepancies?: DiscrepancyMoPreview[];
       };
       if (!res.ok || !json.ok) {
@@ -815,10 +870,21 @@ export function SchedulesPanel({
       for (const d of nextDiscrepancies) {
         nextMap[d.group_key] = d;
       }
+      const msList = json.missingSchedules ?? [];
+      const maList = json.missingAccessories ?? [];
       setDiscrepancyMap(nextMap);
+      setSelectedMissingSchedKeys(msList.map((x) => x.key));
+      const facMap: Record<string, string> = {};
+      for (const ms of msList) facMap[ms.key] = ms.factory_code;
+      setMissingSchedFactories(facMap);
+      setSelectedMissingAccKeys(maList.map((x) => x.key));
       setImportPreview({
         parsedCount: json.parsedCount ?? 0,
+        defaultAccessorySite: json.defaultAccessorySite || "JS1",
+        activeSites: json.activeSites ?? [],
         matched: json.matched ?? [],
+        missingSchedules: msList,
+        missingAccessories: maList,
         discrepancies: nextDiscrepancies,
       });
     } catch {
@@ -829,8 +895,66 @@ export function SchedulesPanel({
     }
   };
 
+  const handleNotifyAdminShortage = async (acc: MissingAccessoryPreview) => {
+    setNotifyingAccKey(acc.key);
+    try {
+      const siteLines = (importPreview?.activeSites ?? [])
+        .map((s) => `${s.name}: ${acc.site_available_map[s.code] ?? 0}`)
+        .join(" / ");
+      const actionHint =
+        acc.light_status === "transfer"
+          ? "預設出貨廠不足但他廠有貨，請注意調撥至出貨廠"
+          : "全公司可用庫存不足，請注意排單或向協力廠下訂";
+      const content = [
+        `【庫存不足提醒（請注意排單或調撥）】`,
+        `單據：${acc.customer_name}（製單 ${acc.mo_no}｜預交 ${acc.due_date}${
+          acc.po_no ? `｜PO:${acc.po_no}` : ""
+        }）`,
+        `品項：${acc.spec_summary}（${acc.sku}）`,
+        `需求數量：${acc.qty} ${acc.unit}`,
+        `各廠即時可用：${siteLines || `${acc.site_code}: ${acc.default_site_available}`}（合計 ${acc.total_company_available}）`,
+        `建議處理：${actionHint}`,
+      ].join("\n");
+
+      const res = await fetch("/api/comms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "message",
+          sender_name: operatorName || "生管",
+          recipient_names: ["陳明義"],
+          content,
+          ref_type: "SCHEDULE",
+          ref_id: acc.mo_no,
+          ref_label: `${acc.mo_no} · ${acc.sku}`,
+          due_date: acc.due_date || null,
+          due_period: "不限",
+        }),
+      });
+      if (res.ok) {
+        setNotifiedAccKeys((prev) => (prev.includes(acc.key) ? prev : [...prev, acc.key]));
+        setImportTip(`已發送通聯通知 @陳明義：${acc.customer_name} · ${acc.sku} 庫存不足`);
+      }
+    } finally {
+      setNotifyingAccKey(null);
+    }
+  };
+
   const handleCommitMatchedMos = async () => {
-    if (!importPreview || importPreview.matched.length === 0) return;
+    if (!importPreview) return;
+    const chosenMissingScheds = importPreview.missingSchedules.filter((x) =>
+      selectedMissingSchedKeys.includes(x.key)
+    );
+    const chosenMissingAccs = importPreview.missingAccessories.filter((x) =>
+      selectedMissingAccKeys.includes(x.key)
+    );
+    if (
+      importPreview.matched.length === 0 &&
+      chosenMissingScheds.length === 0 &&
+      chosenMissingAccs.length === 0
+    ) {
+      return;
+    }
     setImportBusy(true);
     setImportError("");
     try {
@@ -842,20 +966,76 @@ export function SchedulesPanel({
           matches: importPreview.matched.map((m) => ({
             schedule_ids: m.schedule_ids,
             mo_no: m.mo_no,
+            po_no: m.po_no || "",
+            color_code: m.color_code || "",
+          })),
+          missing_schedules: chosenMissingScheds.map((ms) => ({
+            mo_no: ms.mo_no,
+            customer_name: ms.customer_name,
+            ship_date: ms.ship_date,
+            delivery_method: ms.delivery_method,
+            factory_code: missingSchedFactories[ms.key] || ms.factory_code,
+            sku: ms.sku,
+            spec_summary: ms.spec_summary,
+            attribute: ms.attribute,
+            qty: ms.qty,
+            po_no: ms.po_no,
+            color_code: ms.color_code,
+            group_prefix: ms.group_prefix,
+          })),
+          missing_accessories: chosenMissingAccs.map((ma) => ({
+            mo_no: ma.mo_no,
+            customer_name: ma.customer_name,
+            due_date: ma.due_date,
+            site_code: ma.site_code,
+            sku: ma.sku,
+            qty: ma.qty,
+            po_no: ma.po_no,
           })),
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; updatedCount?: number; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        updatedCount?: number;
+        createdScheduleCount?: number;
+        createdAccessoryCount?: number;
+        error?: string;
+      };
       if (!res.ok || !json.ok) {
         setImportError(json.error || "批次寫入失敗");
         return;
       }
+      const doneParts: string[] = [];
+      if ((json.updatedCount ?? 0) > 0) doneParts.push(`補齊單號 ${json.updatedCount} 張`);
+      if ((json.createdScheduleCount ?? 0) > 0) {
+        doneParts.push(`補建漏項排程 ${json.createdScheduleCount} 筆`);
+      }
+      if ((json.createdAccessoryCount ?? 0) > 0) {
+        doneParts.push(
+          `建立配件預扣 ${json.createdAccessoryCount} 筆（${importPreview.defaultAccessorySite}）`
+        );
+      }
       const remainWarn =
         importPreview.discrepancies.length > 0
-          ? `；另有 ${importPreview.discrepancies.length} 單有誤差已停止自動輸入，請依下方灰色單號確認後儲存`
+          ? `；另有 ${importPreview.discrepancies.length} 單有誤差待下方人工確認`
           : "";
-      setImportTip(`已成功補齊 ${json.updatedCount ?? 0} 張製造單號${remainWarn}`);
-      setImportPreview((prev) => (prev ? { ...prev, matched: [] } : null));
+      setImportTip(`已完成：${doneParts.join("、") || "無異動"}${remainWarn}`);
+      setImportPreview((prev) =>
+        prev
+          ? {
+              ...prev,
+              matched: [],
+              missingSchedules: prev.missingSchedules.filter(
+                (x) => !selectedMissingSchedKeys.includes(x.key)
+              ),
+              missingAccessories: prev.missingAccessories.filter(
+                (x) => !selectedMissingAccKeys.includes(x.key)
+              ),
+            }
+          : null
+      );
+      setSelectedMissingSchedKeys([]);
+      setSelectedMissingAccKeys([]);
       onChanged();
       void fetchSchedules();
     } catch {
@@ -2329,48 +2509,271 @@ export function SchedulesPanel({
             )}
 
             {importPreview && (
-              <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3 space-y-2 text-xs">
+              <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
                     <div className="font-bold text-[var(--site-js1-text)]">
                       解析報表 {importPreview.parsedCount} 張訂單：精準配對 {importPreview.matched.length} 單
+                      {importPreview.missingSchedules.length > 0 && (
+                        <span className="ml-2 text-[var(--primary)]">
+                          · 同單漏填排程 {importPreview.missingSchedules.length} 項
+                        </span>
+                      )}
+                      {importPreview.missingAccessories.length > 0 && (
+                        <span className="ml-2 text-[var(--success)]">
+                          · 關聯配件預扣 {importPreview.missingAccessories.length} 項
+                        </span>
+                      )}
                       {importPreview.discrepancies.length > 0 && (
                         <span className="ml-2 text-[var(--error)]">
-                          · 誤差待確認 {importPreview.discrepancies.length} 單（已停止自動輸入）
+                          · 誤差待確認 {importPreview.discrepancies.length} 單
                         </span>
                       )}
                     </div>
                     {importPreview.discrepancies.length > 0 && (
                       <div className="text-[11px] text-[var(--secondary-foreground)]">
-                        出現誤差之單據已於下方標註「請確認製單號碼」並以灰色顯示報表 OO 單號提醒，確認無誤後直接輸入並儲存即可。
+                        出現誤差之單據已於下方標註「請確認製單號碼」並以灰色顯示報表 OO 單號提醒。
                       </div>
                     )}
                   </div>
-                  {importPreview.matched.length > 0 && (
+                  {(importPreview.matched.length > 0 ||
+                    selectedMissingSchedKeys.length > 0 ||
+                    selectedMissingAccKeys.length > 0) && (
                     <button
                       type="button"
                       disabled={importBusy}
                       onClick={() => void handleCommitMatchedMos()}
-                      className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                      className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      一鍵寫入精準單 ({importPreview.matched.length})
+                      一鍵寫入（單號 {importPreview.matched.length} / 補項 {selectedMissingSchedKeys.length} / 配件 {selectedMissingAccKeys.length}）
                     </button>
                   )}
                 </div>
+
+                {/* 1. 精準配對之單號（含自動抓取之 DS4 PO 與 CR 粉體色號） */}
                 {importPreview.matched.length > 0 && (
-                  <div className="space-y-1 max-h-40 overflow-y-auto">
+                  <div className="space-y-1 max-h-36 overflow-y-auto scrollbar-thin">
+                    <div className="text-[11px] font-bold text-[var(--site-js1-text)]">
+                      1. 精準配對單號 ({importPreview.matched.length})
+                    </div>
                     {importPreview.matched.map((m) => (
                       <div
                         key={m.group_key}
-                        className="flex items-center justify-between rounded bg-[var(--card)] px-2.5 py-1.5 font-mono text-[11px]"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded bg-[var(--card)] px-2.5 py-1.5 font-mono text-[11px]"
                       >
-                        <span className="font-sans font-semibold">
-                          {m.customer_name}（{m.factory_code} · 預交 {m.excel_due_date || m.ship_date}）
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 font-sans">
+                          <span className="font-semibold">
+                            {m.customer_name}（{m.factory_code} · 預交 {m.excel_due_date || m.ship_date}）
+                          </span>
+                          {m.po_no && (
+                            <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                              PO:{m.po_no}
+                            </span>
+                          )}
+                          {m.color_code && (
+                            <span className="rounded border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              粉體:{m.color_code}
+                            </span>
+                          )}
+                        </div>
                         <strong className="text-[var(--primary)]">{m.mo_no}</strong>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* 2. 同張製造單漏填之自製主體／彎頭品項（可勾選＋切換廠區一併補齊） */}
+                {importPreview.missingSchedules.length > 0 && (
+                  <div className="space-y-1.5 border-t border-[var(--site-js1-border)] pt-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-[var(--foreground)]">
+                        2. 同單漏填自製排程品項（勾選後將自動合併回原製造單卡片）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMissingSchedKeys(
+                            selectedMissingSchedKeys.length === importPreview.missingSchedules.length
+                              ? []
+                              : importPreview.missingSchedules.map((x) => x.key)
+                          )
+                        }
+                        className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                      >
+                        {selectedMissingSchedKeys.length === importPreview.missingSchedules.length
+                          ? "取消全選"
+                          : "全選"}
+                      </button>
+                    </div>
+                    <div className="space-y-1 max-h-48 overflow-y-auto scrollbar-thin">
+                      {importPreview.missingSchedules.map((ms) => {
+                        const checked = selectedMissingSchedKeys.includes(ms.key);
+                        return (
+                          <div
+                            key={ms.key}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[11px]"
+                          >
+                            <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedMissingSchedKeys((prev) =>
+                                    prev.includes(ms.key)
+                                      ? prev.filter((k) => k !== ms.key)
+                                      : [...prev, ms.key]
+                                  )
+                                }
+                                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--primary)]"
+                              />
+                              <div className="min-w-0">
+                                <div className="font-semibold text-[var(--foreground)] break-words">
+                                  {ms.spec_summary}
+                                  {!ms.is_catalog_matched && (
+                                    <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                      特製／未建檔
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                                  {ms.customer_name} · {ms.mo_no} · {ms.sku || "00"} · 預交 {ms.ship_date}
+                                </div>
+                              </div>
+                            </label>
+                            <div className="shrink-0 flex items-center gap-1.5">
+                              <select
+                                value={missingSchedFactories[ms.key] || ms.factory_code}
+                                onChange={(e) =>
+                                  setMissingSchedFactories((prev) => ({
+                                    ...prev,
+                                    [ms.key]: e.target.value,
+                                  }))
+                                }
+                                className="h-7 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 font-mono text-[10.5px] font-bold"
+                              >
+                                {factoryCodes.map((fc) => (
+                                  <option key={fc} value={fc}>
+                                    {getSiteLabel(fc, activeFactories)}
+                                  </option>
+                                ))}
+                              </select>
+                              <strong className="font-mono whitespace-nowrap">
+                                {ms.qty} {ms.unit}
+                              </strong>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. 同單關聯配件（方案 A：轉預設配件廠預扣 ＋ 雙層庫存亮燈 ＋ 一鍵通聯 @陳明義） */}
+                {importPreview.missingAccessories.length > 0 && (
+                  <div className="space-y-1.5 border-t border-[var(--site-js1-border)] pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold text-[var(--foreground)]">
+                        3. 關聯配件自動轉預扣（預設鎖定 {importPreview.defaultAccessorySite}，出貨時隨主體一併扣庫）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedMissingAccKeys(
+                            selectedMissingAccKeys.length === importPreview.missingAccessories.length
+                              ? []
+                              : importPreview.missingAccessories.map((x) => x.key)
+                          )
+                        }
+                        className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                      >
+                        {selectedMissingAccKeys.length === importPreview.missingAccessories.length
+                          ? "取消全選"
+                          : "全選"}
+                      </button>
+                    </div>
+                    <div className="space-y-1 max-h-56 overflow-y-auto scrollbar-thin">
+                      {importPreview.missingAccessories.map((ma) => {
+                        const checked = selectedMissingAccKeys.includes(ma.key);
+                        const isNotified = notifiedAccKeys.includes(ma.key);
+                        const siteText = importPreview.activeSites
+                          .map((s) => `${s.name}:${ma.site_available_map[s.code] ?? 0}`)
+                          .join(" / ");
+                        return (
+                          <div
+                            key={ma.key}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-[11px]"
+                          >
+                            <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setSelectedMissingAccKeys((prev) =>
+                                    prev.includes(ma.key)
+                                      ? prev.filter((k) => k !== ma.key)
+                                      : [...prev, ma.key]
+                                  )
+                                }
+                                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--primary)]"
+                              />
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-semibold text-[var(--foreground)]">
+                                    {ma.spec_summary}
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                      ma.light_status === "ok"
+                                        ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                        : ma.light_status === "transfer"
+                                        ? "border border-amber-400 bg-amber-50 text-amber-800"
+                                        : "bg-red-100 text-[var(--error)]"
+                                    }`}
+                                  >
+                                    {ma.light_status === "ok"
+                                      ? `🟢 ${ma.site_code} 充足`
+                                      : ma.light_status === "transfer"
+                                      ? `🟠 ${ma.site_code} 不足（他廠有貨）`
+                                      : "🔴 全公司不足"}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 font-mono text-[10px] text-[var(--muted-foreground)]">
+                                  {ma.customer_name} · {ma.mo_no} · {ma.sku} · 各廠可用 [{siteText}]
+                                </div>
+                              </div>
+                            </label>
+
+                            <div className="shrink-0 flex items-center gap-1.5">
+                              <strong className="font-mono whitespace-nowrap">
+                                {ma.qty} {ma.unit}
+                              </strong>
+                              {ma.light_status !== "ok" && (
+                                <button
+                                  type="button"
+                                  disabled={notifyingAccKey === ma.key || isNotified}
+                                  onClick={() => void handleNotifyAdminShortage(ma)}
+                                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-bold ${
+                                    isNotified
+                                      ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                      : "border-amber-500 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                                  } disabled:opacity-70`}
+                                >
+                                  {notifyingAccKey === ma.key ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : isNotified ? (
+                                    <Check className="h-3 w-3" />
+                                  ) : (
+                                    <MessageSquare className="h-3 w-3" />
+                                  )}
+                                  {isNotified ? "已通聯" : "@陳明義"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -39,6 +40,7 @@ import {
   getSiteLabel,
   type NegativeStockAlertItem,
   type ProductionScheduleItem,
+  type ReservationItem,
   type SiteItem,
 } from "@/types/erp";
 
@@ -94,6 +96,7 @@ export function DriverDeliveryPanel({
   // 單據核對與配送浮窗（點擊單據卡或外部「完成配送」皆開啟此浮窗）
   const [activeOrderKey, setActiveOrderKey] = useState<string | null>(null);
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
+  const [linkedDriverAccessories, setLinkedDriverAccessories] = useState<ReservationItem[]>([]);
   const [deliverNote, setDeliverNote] = useState("");
   const [confirmDeliverOpen, setConfirmDeliverOpen] = useState(false);
   const [deliverSubmitting, setDeliverSubmitting] = useState(false);
@@ -244,6 +247,7 @@ export function DriverDeliveryPanel({
   const openOrderModal = (order: GroupedScheduleOrder) => {
     setActiveOrderKey(order.groupKey);
     setCheckedItemIds(order.items.map((x) => x.id));
+    setLinkedDriverAccessories([]);
     setDeliverNote("");
   };
 
@@ -423,7 +427,28 @@ export function DriverDeliveryPanel({
         if (res.ok && json.ok) okCount += 1;
         else errs.push(`${it.sku || it.spec_summary}: ${json.error || "失敗"}`);
       }
+      // 同 OO 單關聯配件預扣一併扣庫結單
+      for (const acc of linkedDriverAccessories) {
+        const res = await fetch("/api/shipping/fulfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "fulfill",
+            channel: "driver",
+            source_type: "reservation",
+            source_id: acc.id,
+            operator_name: operatorName,
+            note: deliverNote.trim() || `隨外務配送 ${activeOrder.shanghua_mo_no} 一併扣庫`,
+            actual_qty: acc.remaining_qty,
+            adj_mode: "none",
+          }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+        if (res.ok && json.ok) okCount += 1;
+        else errs.push(`配件 ${acc.spec_summary || acc.sku}: ${json.error || "失敗"}`);
+      }
       setActiveOrderKey(null);
+      setLinkedDriverAccessories([]);
       setDeliverNote("");
       if (errs.length === 0) {
         setBanner({
@@ -1110,6 +1135,18 @@ export function DriverDeliveryPanel({
                 );
               })()}
             </div>
+
+            {/* 同 OO 單號關聯配件預扣（隨外務配送主體一併扣庫結單） */}
+            {activeOrderIsAssigned && (canDriver || canDispatch) && (
+              <LinkedAccessoriesSection
+                moNo={activeOrder.shanghua_mo_no}
+                customerName={activeOrder.customer_name}
+                operatorName={operatorName}
+                sites={activeSites}
+                isOnline={isOnline}
+                onSelectionChange={setLinkedDriverAccessories}
+              />
+            )}
 
             {activeOrderIsAssigned && (canDriver || canDispatch) && (
               <div>

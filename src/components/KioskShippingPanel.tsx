@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -136,6 +137,7 @@ export function KioskShippingPanel({
   const [activeResGroupKey, setActiveResGroupKey] = useState<string | null>(null);
   const [activePickupGroupKey, setActivePickupGroupKey] = useState<string | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [linkedPickupAccessories, setLinkedPickupAccessories] = useState<ReservationItem[]>([]);
   const [pickedOperator, setPickedOperator] = useState("");
   const [pickupNote, setPickupNote] = useState("");
   const [confirmShipOpen, setConfirmShipOpen] = useState(false);
@@ -300,6 +302,7 @@ export function KioskShippingPanel({
     setActiveResGroupKey(null);
     setActivePickupGroupKey(null);
     setCheckedIds([]);
+    setLinkedPickupAccessories([]);
     setModalError("");
     onSelectReservation(null);
     onSelectPickup(null);
@@ -374,6 +377,26 @@ export function KioskShippingPanel({
           const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
           if (res.ok && json.ok) okCount += 1;
           else errs.push(`${s.spec_summary || s.sku}: ${json.error || "失敗"}`);
+        }
+        // 同單號關聯配件預扣一併扣庫結單
+        for (const acc of linkedPickupAccessories) {
+          const res = await fetch("/api/shipping/fulfill", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "fulfill",
+              channel: "pickup",
+              source_type: "reservation",
+              source_id: acc.id,
+              operator_name: effectiveOperator,
+              note: pickupNote.trim() || `隨主體 ${activePickupGroup.shanghua_mo_no} 一併取貨扣庫`,
+              actual_qty: acc.remaining_qty,
+              adj_mode: "none",
+            }),
+          });
+          const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+          if (res.ok && json.ok) okCount += 1;
+          else errs.push(`配件 ${acc.spec_summary || acc.sku}: ${json.error || "失敗"}`);
         }
       }
 
@@ -1404,6 +1427,18 @@ export function KioskShippingPanel({
                 );
               })()}
             </div>
+
+            {/* 同 OO 單號關聯配件預扣（隨客戶自取主體一併扣庫結單） */}
+            {activePickupGroup && canShipKiosk && (
+              <LinkedAccessoriesSection
+                moNo={activePickupGroup.shanghua_mo_no}
+                customerName={activePickupGroup.customer_name}
+                operatorName={effectiveOperator || operatorName}
+                sites={activeSites}
+                isOnline={isOnline}
+                onSelectionChange={setLinkedPickupAccessories}
+              />
+            )}
 
             {canShipKiosk && (
               <div>

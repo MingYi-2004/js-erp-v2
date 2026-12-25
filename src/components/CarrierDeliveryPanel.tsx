@@ -20,6 +20,7 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
+import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -43,6 +44,7 @@ import {
   getSiteLabel,
   type CarrierVendorItem,
   type ProductionScheduleItem,
+  type ReservationItem,
   type SiteItem,
 } from "@/types/erp";
 
@@ -123,6 +125,7 @@ export function CarrierDeliveryPanel({
   // 單據核對浮窗（支援逐項勾選 ＋ 指定外車 ＋ 拍照雲端歸檔 ＋ 修改數量追加減／缺貨通知生管課長）
   const [activeOrderKey, setActiveOrderKey] = useState<string | null>(null);
   const [checkedItemIds, setCheckedItemIds] = useState<string[]>([]);
+  const [linkedCarrierAccessories, setLinkedCarrierAccessories] = useState<ReservationItem[]>([]);
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
 
   // 併車裝車出貨彈窗
@@ -398,12 +401,34 @@ export function CarrierDeliveryPanel({
         setBanner({ kind: "err", text: json.error || "外車裝車結單失敗" });
         return;
       }
+      // 若有勾選同 OO 單關聯配件預扣，同步正式扣庫結單
+      let accShippedCount = 0;
+      for (const acc of linkedCarrierAccessories) {
+        const accRes = await fetch("/api/shipping/fulfill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "fulfill",
+            channel: "carrier",
+            source_type: "reservation",
+            source_id: acc.id,
+            operator_name: operatorName,
+            note: shipNote.trim() || `隨外車裝車 ${acc.mo_no || ""} 一併扣庫`,
+            actual_qty: acc.remaining_qty,
+            adj_mode: "none",
+          }),
+        });
+        if (accRes.ok) accShippedCount += 1;
+      }
       setShipModalOpen(false);
       setActiveOrderKey(null);
+      setLinkedCarrierAccessories([]);
       setSelectedOrderKeys([]);
       setBanner({
         kind: "ok",
-        text: `已完成外車裝車出貨（共 ${shipIds.length} 項${json.batch_id ? ` · ${json.batch_id}` : ""}）`,
+        text: `已完成外車裝車出貨（共 ${shipIds.length} 項${
+          accShippedCount > 0 ? `＋配件預扣 ${accShippedCount} 項` : ""
+        }${json.batch_id ? ` · ${json.batch_id}` : ""}）`,
       });
       void loadData(true);
       onChanged();
@@ -572,6 +597,7 @@ export function CarrierDeliveryPanel({
                 onClick={() => {
                   setActiveOrderKey(ord.groupKey);
                   setCheckedItemIds(ord.items.map((x) => x.id));
+                  setLinkedCarrierAccessories([]);
                   setAssignCarrierName(ord.carrier_name || "");
                   setAssignCarrierPlate(ord.carrier_plate || "");
                 }}
@@ -1066,6 +1092,18 @@ export function CarrierDeliveryPanel({
                 </div>
               );
             })()}
+
+            {/* 同 OO 單號關聯配件預扣（隨外車裝車一併扣庫結單） */}
+            {subTab === "pending" && canOperateCarrier && (
+              <LinkedAccessoriesSection
+                moNo={activeOrder.shanghua_mo_no}
+                customerName={activeOrder.customer_name}
+                operatorName={operatorName}
+                sites={activeSites}
+                isOnline={isOnline}
+                onSelectionChange={setLinkedCarrierAccessories}
+              />
+            )}
 
             {/* 裝車出貨拍照與雲端分類資料夾歸檔（待裝車與已出廠皆可拍照／補拍檢視） */}
             <ShipmentPhotoSection
