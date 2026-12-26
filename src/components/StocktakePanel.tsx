@@ -187,6 +187,7 @@ export function StocktakePanel({
     }>;
   } | null>(null);
   const [importError, setImportError] = useState("");
+  const [importToken, setImportToken] = useState("");
   const [forceOverrideUnconfirmed, setForceOverrideUnconfirmed] = useState(false);
 
   const selectedSessionIdRef = useRef(selectedSessionId);
@@ -236,6 +237,7 @@ export function StocktakePanel({
     () => sessions.find((s) => s.id === selectedSessionId) ?? sessions[0] ?? null,
     [sessions, selectedSessionId]
   );
+  const isSessionApplied = activeSession?.status === "applied";
 
   const myPrimaryGroup = useMemo(() => {
     return (
@@ -254,9 +256,10 @@ export function StocktakePanel({
     [groups, myGroupIds, myLeaderGroupIds]
   );
   const isMemberFullyLocked = Boolean(
-    !isAdmin &&
-      myAssignedGroups.length > 0 &&
-      myAssignedGroups.every((g) => g.is_confirmed)
+    isSessionApplied ||
+      (!isAdmin &&
+        myAssignedGroups.length > 0 &&
+        myAssignedGroups.every((g) => g.is_confirmed))
   );
 
   const openEntryDetail = async (entry: StocktakeEntryItem) => {
@@ -282,6 +285,13 @@ export function StocktakePanel({
   const openAddModal = () => {
     if (!activeSession) {
       setBanner({ kind: "err", text: "請先建立盤點批次" });
+      return;
+    }
+    if (isSessionApplied) {
+      setBanner({
+        kind: "err",
+        text: "此盤點批次已正式併入庫存結案，底稿已唯讀鎖定（如需新盤點請點上方「+ 新批次」）",
+      });
       return;
     }
     if (isMemberFullyLocked) {
@@ -966,6 +976,7 @@ export function StocktakePanel({
       }
 
       setImportRows(parsed);
+      setImportToken(`xls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
       await runImportPreview(parsed, importBlankPolicy);
     } catch {
       setImportError("讀取 Excel 失敗，請確認檔案為 .xlsx 格式");
@@ -988,6 +999,7 @@ export function StocktakePanel({
     }
     setImportSourceName(`本批次盤點統整（${rows.length} 品項）`);
     setImportRows(rows);
+    setImportToken(`sess_${activeSession?.id || "cur"}_${Date.now()}`);
     await runImportPreview(rows, importBlankPolicy);
   };
 
@@ -1002,6 +1014,7 @@ export function StocktakePanel({
         body: JSON.stringify({
           mode: "apply",
           session_id: activeSession?.id || null,
+          import_token: importToken || undefined,
           blank_policy: importBlankPolicy,
           force_override_unconfirmed: forceOverrideUnconfirmed,
           rows: importRows,
@@ -1037,7 +1050,8 @@ export function StocktakePanel({
     [detailEntry, groups]
   );
   const canEditDetail = Boolean(
-    detailEntry &&
+    !isSessionApplied &&
+      detailEntry &&
       (isAdmin ||
         (!detailGroup?.is_confirmed &&
           (myLeaderGroupIds.includes(detailEntry.group_id || "") ||
@@ -1045,7 +1059,8 @@ export function StocktakePanel({
             detailEntry.counted_by === operatorName)))
   );
   const canCheckDetail = Boolean(
-    detailEntry &&
+    !isSessionApplied &&
+      detailEntry &&
       (isAdmin ||
         (!detailGroup?.is_confirmed && myLeaderGroupIds.includes(detailEntry.group_id || "")))
   );
@@ -1096,7 +1111,7 @@ export function StocktakePanel({
                   >
                     + 新批次
                   </button>
-                  {activeSession && (
+                  {activeSession && !isSessionApplied && (
                     <button
                       type="button"
                       onClick={() => openGroupEditor()}
@@ -1176,22 +1191,25 @@ export function StocktakePanel({
                   <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
                   匯出 Excel
                 </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setImportRows([]);
-                    setImportSourceName("");
-                    setImportPreview(null);
-                    setImportError("");
-                    setImportBlankPolicy("skip");
-                    setForceOverrideUnconfirmed(false);
-                    setImportOpen(true);
-                  }}
-                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:opacity-90"
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  匯入併入庫存
-                </button>
+                {!isSessionApplied && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setImportRows([]);
+                      setImportSourceName("");
+                      setImportPreview(null);
+                      setImportError("");
+                      setImportToken(`imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
+                      setImportBlankPolicy("skip");
+                      setForceOverrideUnconfirmed(false);
+                      setImportOpen(true);
+                    }}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:opacity-90"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    匯入併入庫存
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1211,8 +1229,18 @@ export function StocktakePanel({
         </div>
       )}
 
+      {/* 批次已併入庫存結案唯讀提示條 */}
+      {isSessionApplied && (
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-3.5 py-2 text-xs font-bold text-[var(--site-jsh-text)]">
+          <Lock className="h-4 w-4 shrink-0 text-[var(--success)]" />
+          <span>
+            此盤點批次已正式併入庫存結案（底稿已唯讀鎖定，仍可查閱明細與匯出 Excel 備查；如需新盤點請點上方「+ 新批次」）。
+          </span>
+        </div>
+      )}
+
       {/* 組長確認鎖定提示條（鎖定後組員不可新增、修改或刪除） */}
-      {isMemberFullyLocked && (
+      {!isSessionApplied && isMemberFullyLocked && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
           <Lock className="h-4 w-4 shrink-0 text-amber-700" />
           <span>
@@ -1280,8 +1308,9 @@ export function StocktakePanel({
                 const grpEntries = filteredEntries.filter((e) => e.group_id === grp.id);
                 const checkedCount = grpEntries.filter((e) => e.is_checked).length;
                 const collapsed = Boolean(collapsedGroups[grp.id]);
-                const canConfirmThisGroup = isAdmin || myLeaderGroupIds.includes(grp.id);
-                const showRightActions = canConfirmThisGroup || isAdmin;
+                const canConfirmThisGroup =
+                  !isSessionApplied && (isAdmin || myLeaderGroupIds.includes(grp.id));
+                const showRightActions = !isSessionApplied && (canConfirmThisGroup || isAdmin);
                 const isDragging = draggingGroupId === grp.id;
                 return (
                   <div
@@ -2602,7 +2631,7 @@ export function StocktakePanel({
         onCancel={() => setDeleteGroupTarget(null)}
       />
       {/* 手機端左下角懸浮「新增盤點」按鈕 */}
-      {activeSession && (
+      {activeSession && !isSessionApplied && (
         <button
           type="button"
           disabled={!isOnline || isMemberFullyLocked}

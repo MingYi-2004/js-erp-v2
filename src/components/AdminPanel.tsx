@@ -2209,6 +2209,16 @@ export function AdminPanel({
                                           <tbody className="divide-y divide-[var(--border)]">
                                             {deptGroup.members.map((m) => {
                                               const isChecked = batchSelectedIds.includes(m.id);
+                                              const badges =
+                                                m.display_name.trim() === "陳明義"
+                                                  ? []
+                                                  : getStaffDisplayBadges(m);
+                                              const showNoPwdWarn =
+                                                m.is_active &&
+                                                !m.has_password &&
+                                                m.display_name.trim() !== "靖聖金屬" &&
+                                                (m.display_name.trim() === "陳明義" ||
+                                                  badges.length > 0);
                                               return (
                                                 <tr
                                                   key={m.id}
@@ -2264,6 +2274,14 @@ export function AdminPanel({
                                                         {m.job_title}
                                                       </span>
                                                     )}
+                                                    {showNoPwdWarn && (
+                                                      <span
+                                                        title="此帳號已開通權限但尚未設定登入密碼"
+                                                        className="ml-1 inline-block rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800"
+                                                      >
+                                                        未設密碼
+                                                      </span>
+                                                    )}
                                                   </td>
                                                   <td className="px-3 py-2">
                                                     {m.display_name.trim() === "陳明義" ? (
@@ -2277,31 +2295,28 @@ export function AdminPanel({
                                                           </span>
                                                         )}
                                                       </div>
-                                                    ) : (() => {
-                                                      const badges = getStaffDisplayBadges(m);
-                                                      return (
-                                                        <div className="flex flex-wrap gap-1">
-                                                          {badges.length === 0 ? (
-                                                            <span className="text-[11px] text-[var(--muted-foreground)]">
-                                                              全部關閉（無權限）
+                                                    ) : (
+                                                      <div className="flex flex-wrap gap-1">
+                                                        {badges.length === 0 ? (
+                                                          <span className="text-[11px] text-[var(--muted-foreground)]">
+                                                            全部關閉（無權限）
+                                                          </span>
+                                                        ) : (
+                                                          badges.map((b) => (
+                                                            <span
+                                                              key={b.key}
+                                                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                                                b.highlight
+                                                                  ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
+                                                                  : "bg-[var(--secondary)] text-[var(--foreground)]"
+                                                              }`}
+                                                            >
+                                                              {b.label}
                                                             </span>
-                                                          ) : (
-                                                            badges.map((b) => (
-                                                              <span
-                                                                key={b.key}
-                                                                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                                                  b.highlight
-                                                                    ? "border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] font-semibold"
-                                                                    : "bg-[var(--secondary)] text-[var(--foreground)]"
-                                                                }`}
-                                                              >
-                                                                {b.label}
-                                                              </span>
-                                                            ))
-                                                          )}
-                                                        </div>
-                                                      );
-                                                    })()}
+                                                          ))
+                                                        )}
+                                                      </div>
+                                                    )}
                                                   </td>
                                                   <td
                                                     className="px-2 py-2 text-center whitespace-nowrap space-x-1.5"
@@ -2336,6 +2351,12 @@ export function AdminPanel({
                                         {deptGroup.members.map((m) => {
                                           const activeBadges = getStaffDisplayBadges(m);
                                           const isChecked = batchSelectedIds.includes(m.id);
+                                          const showNoPwdWarn =
+                                            m.is_active &&
+                                            !m.has_password &&
+                                            m.display_name.trim() !== "靖聖金屬" &&
+                                            (m.display_name.trim() === "陳明義" ||
+                                              activeBadges.length > 0);
                                           return (
                                             <div
                                               key={m.id}
@@ -2383,6 +2404,11 @@ export function AdminPanel({
                                                     {m.job_title && (
                                                       <span className="ml-1.5 inline-block rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--muted-foreground)]">
                                                         {m.job_title}
+                                                      </span>
+                                                    )}
+                                                    {showNoPwdWarn && (
+                                                      <span className="ml-1 inline-block rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800">
+                                                        未設密碼
                                                       </span>
                                                     )}
                                                   </span>

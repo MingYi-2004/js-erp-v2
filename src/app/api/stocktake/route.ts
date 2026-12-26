@@ -1,6 +1,7 @@
 import { after, NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { requireStaff } from "@/lib/serverAuth";
+import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
 import type {
   StocktakeEntryItem,
   StocktakeEntryLogItem,
@@ -25,6 +26,28 @@ function isMissingTableError(msg?: string | null): boolean {
     msg.includes("stocktake_entries") ||
     msg.includes("does not exist")
   );
+}
+
+async function checkSessionAppliedLock(
+  supabase: SupabaseClient,
+  sessionId: string | null | undefined
+): Promise<NextResponse | null> {
+  const sid = (sessionId || "").trim();
+  if (!sid) return null;
+  const { data: sess } = await supabase
+    .from("stocktake_sessions")
+    .select("id, title, status")
+    .eq("id", sid)
+    .maybeSingle();
+  if (sess && sess.status === "applied") {
+    return NextResponse.json(
+      {
+        error: `盤點批次「${sess.title || ""}」已正式併入庫存結案，底稿已鎖定唯讀（如需新盤點請點「+ 新批次」）`,
+      },
+      { status: 400 }
+    );
+  }
+  return null;
 }
 
 export async function GET(req: NextRequest) {
@@ -110,13 +133,16 @@ export async function GET(req: NextRequest) {
         .eq("session_id", activeSession.id)
         .order("sort_order", { ascending: true })
         .order("created_at", { ascending: true }),
-      supabase
-        .from("stocktake_entries")
-        .select("*")
-        .eq("session_id", activeSession.id)
-        .eq("is_deleted", false)
-        .order("created_at", { ascending: false })
-        .limit(2000),
+      fetchAllSupabaseRows<StocktakeEntryItem>((from, to) =>
+        supabase
+          .from("stocktake_entries")
+          .select("*")
+          .eq("session_id", activeSession.id)
+          .eq("is_deleted", false)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
     if (groupsRes.error) {
@@ -241,6 +267,8 @@ export async function POST(req: NextRequest) {
       if (!sessionId || !groupName) {
         return NextResponse.json({ error: "缺少批次或小組名稱" }, { status: 400 });
       }
+      const appliedLockResp = await checkSessionAppliedLock(supabase, sessionId);
+      if (appliedLockResp) return appliedLockResp;
       const basePayload: Record<string, unknown> = {
         session_id: sessionId,
         group_name: groupName,
@@ -293,6 +321,13 @@ export async function POST(req: NextRequest) {
       if (!body.group_id) {
         return NextResponse.json({ error: "缺少小組 ID" }, { status: 400 });
       }
+      const { data: delGrp } = await supabase
+        .from("stocktake_groups")
+        .select("session_id")
+        .eq("id", body.group_id)
+        .maybeSingle();
+      const delLockResp = await checkSessionAppliedLock(supabase, delGrp?.session_id);
+      if (delLockResp) return delLockResp;
       const { error } = await supabase
         .from("stocktake_groups")
         .delete()
@@ -306,6 +341,8 @@ export async function POST(req: NextRequest) {
       if (!sessionId) {
         return NextResponse.json({ error: "尚未選擇盤點批次" }, { status: 400 });
       }
+      const addLockResp = await checkSessionAppliedLock(supabase, sessionId);
+      if (addLockResp) return addLockResp;
       const isUnlisted = Boolean(body.is_unlisted);
       const sku = (body.sku || "").trim();
       const specSummary = (body.spec_summary || "").trim();
@@ -523,6 +560,8 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: "找不到該小組" }, { status: 404 });
       }
       const groupRow = grp as StocktakeGroupItem;
+      const grpLockResp = await checkSessionAppliedLock(supabase, groupRow.session_id);
+      if (grpLockResp) return grpLockResp;
       const isGroupLeader =
         Array.isArray(groupRow.leader_names) && groupRow.leader_names.includes(userName);
       if (!isAdmin && !isGroupLeader) {
@@ -560,6 +599,8 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "找不到該筆盤點紀錄" }, { status: 404 });
     }
     const entry = entryData as StocktakeEntryItem;
+    const entryLockResp = await checkSessionAppliedLock(supabase, entry.session_id);
+    if (entryLockResp) return entryLockResp;
 
     let groupRow: StocktakeGroupItem | null = null;
     if (entry.group_id) {

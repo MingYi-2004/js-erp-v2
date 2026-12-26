@@ -24,6 +24,7 @@ export async function POST(req: NextRequest) {
     const body = (await req.json()) as {
       mode?: "preview" | "apply";
       session_id?: string | null;
+      import_token?: string | null;
       blank_policy?: "skip" | "zero";
       force_override_unconfirmed?: boolean;
       rows?: ImportRowInput[];
@@ -33,6 +34,7 @@ export async function POST(req: NextRequest) {
     const blankPolicy = body.blank_policy === "zero" ? "zero" : "skip";
     const inputRows = Array.isArray(body.rows) ? body.rows : [];
     const sessionId = (body.session_id || "").trim() || null;
+    const importToken = (body.import_token || "").trim() || null;
 
     if (inputRows.length === 0) {
       return NextResponse.json({ error: "檔案中沒有可匯入的盤點列" }, { status: 400 });
@@ -40,14 +42,23 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
-    // 確認組長審核狀態（供 preview 顯示警告與 apply 防呆閘門）
+    // 確認批次狀態與組長審核狀態（供 preview 顯示警告與 apply 防呆閘門）
     let unconfirmedGroups: string[] = [];
     let isAssignedLeader = false;
+    let sessionAlreadyApplied = false;
     if (sessionId) {
-      const { data: gData } = await supabase
-        .from("stocktake_groups")
-        .select("*")
-        .eq("session_id", sessionId);
+      const [{ data: sessRow }, { data: gData }] = await Promise.all([
+        supabase
+          .from("stocktake_sessions")
+          .select("id, title, status")
+          .eq("id", sessionId)
+          .maybeSingle(),
+        supabase
+          .from("stocktake_groups")
+          .select("*")
+          .eq("session_id", sessionId),
+      ]);
+      sessionAlreadyApplied = sessRow?.status === "applied";
       const groups = (gData ?? []) as StocktakeGroupItem[];
       isAssignedLeader = groups.some((g) => g.leader_names?.includes(userName));
       unconfirmedGroups = groups
@@ -164,7 +175,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // apply mode：檢查組長確認閘門
+    // apply mode：禁止對已併入結案之批次重複執行，並檢查組長確認閘門
+    if (sessionAlreadyApplied) {
+      return NextResponse.json(
+        { error: "此盤點批次已正式併入過庫存並結案鎖定，請勿重複套用（如需新盤點請建立新批次）" },
+        { status: 400 }
+      );
+    }
     if (unconfirmedGroups.length > 0 && !(isAdmin && body.force_override_unconfirmed)) {
       return NextResponse.json(
         {
@@ -180,26 +197,44 @@ export async function POST(req: NextRequest) {
     const noteText = sessionId
       ? `半年度盤點併入庫存（批次 ${sessionId.slice(0, 8)}）`
       : "半年度盤點 Excel 併入庫存";
+    const idemPrefix = importToken
+      ? `stk_${importToken}`
+      : sessionId
+      ? `stk_sess_${sessionId}`
+      : null;
 
-    for (const ch of changes) {
-      const rpcRes = await supabase.rpc("exec_stock_movement", {
-        p_sku: ch.sku,
-        p_site_code: ch.site_code,
-        p_action: "盤點",
-        p_delta_qty: ch.delta_qty,
-        p_operator_name: userName,
-        p_stock_condition: "成品",
-        p_color_code: "無",
-        p_ref_type: "AUDIT",
-        p_ref_id: sessionId,
-        p_note: `${noteText}：${ch.current_qty} → ${ch.target_qty}`,
-        p_idempotency_key: null,
-      });
+    // 每批 25 筆併發呼叫 ACID RPC（附確定性冪等鍵防網路閃斷重送重複扣加帳，千筆數秒內完成不撞 Serverless 逾時）
+    const BATCH_SIZE = 25;
+    for (let i = 0; i < changes.length; i += BATCH_SIZE) {
+      const batch = changes.slice(i, i + BATCH_SIZE);
+      const batchResults = await Promise.all(
+        batch.map((ch) =>
+          supabase.rpc("exec_stock_movement", {
+            p_sku: ch.sku,
+            p_site_code: ch.site_code,
+            p_action: "盤點",
+            p_delta_qty: ch.delta_qty,
+            p_operator_name: userName,
+            p_stock_condition: "成品",
+            p_color_code: "無",
+            p_ref_type: "AUDIT",
+            p_ref_id: sessionId,
+            p_note: `${noteText}：${ch.current_qty} → ${ch.target_qty}`,
+            p_idempotency_key: idemPrefix
+              ? `${idemPrefix}_${ch.site_code}_${ch.sku}`
+              : null,
+          })
+        )
+      );
 
-      if (rpcRes.error) {
-        errors.push(`${ch.sku}(${ch.site_code}): ${rpcRes.error.message}`);
-      } else {
-        appliedCount += 1;
+      for (let j = 0; j < batchResults.length; j++) {
+        const rpcRes = batchResults[j];
+        const ch = batch[j];
+        if (rpcRes.error) {
+          errors.push(`${ch.sku}(${ch.site_code}): ${rpcRes.error.message}`);
+        } else {
+          appliedCount += 1;
+        }
       }
     }
 
