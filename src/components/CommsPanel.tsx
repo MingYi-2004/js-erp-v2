@@ -390,10 +390,10 @@ export function CommsPanel({
 
   const openMessageDetail = (m: InternalMessageItem) => {
     const me = operatorName.trim();
-    const isSender = (m.sender_name || "").trim() === me;
+    const isInbox = isMessageInboxForUser(m, me);
     const alreadyRead = isMessageReadByUser(m, me);
 
-    if (!isSender && !alreadyRead && me) {
+    if (isInbox && !alreadyRead && me) {
       const nextReadBy = Array.from(new Set([...getStringArrayField(m.read_by), me]));
       const updated: InternalMessageItem = { ...m, is_read: true, read_by: nextReadBy };
       setDetailMsg(updated);
@@ -668,9 +668,7 @@ export function CommsPanel({
                       </span>
                     );
                   } else {
-                    const targets = getMessageRecipientsList(m).filter(
-                      (n) => n !== "@all" && n !== (m.sender_name || "").trim()
-                    );
+                    const targets = getMessageRecipientsList(m).filter((n) => n !== "@all");
                     if (targets.length > 0) {
                       const readTargets = targets.filter((n) => readBySet.has(n));
                       const unreadTargets = targets.filter((n) => !readBySet.has(n));
@@ -761,10 +759,16 @@ export function CommsPanel({
                               </span>
                             )
                           )}
-                          {myUnread && (
-                            <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                              未讀
-                            </span>
+                          {!msgDoneForMe && isInbox && (
+                            myUnread ? (
+                              <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                                未讀
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
+                                已讀
+                              </span>
+                            )
                           )}
                           <span className="font-bold text-[var(--foreground)]">
                             發件人：{m.sender_name || "系統"}
@@ -1162,9 +1166,7 @@ export function CommsPanel({
             const readersNoSender = Array.from(readBySet).filter(
               (n) => n !== (detailMsg.sender_name || "").trim()
             );
-            const targets = getMessageRecipientsList(detailMsg).filter(
-              (n) => n !== "@all" && n !== (detailMsg.sender_name || "").trim()
-            );
+            const targets = getMessageRecipientsList(detailMsg).filter((n) => n !== "@all");
 
             return (
               <div className="space-y-3 text-xs">

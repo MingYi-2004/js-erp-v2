@@ -4,6 +4,7 @@ import { requireStaff } from "@/lib/serverAuth";
 import {
   COMMS_GENERAL_COOLDOWN_SEC,
   COMMS_GENERAL_MAX_RECIPIENTS,
+  getMessageRecipientsList,
   getStringArrayField,
   isBroadcastMessage,
   isMessageDoneForUser,
@@ -396,11 +397,12 @@ export async function PATCH(req: NextRequest) {
     const prevReadBy = getStringArrayField(existing.read_by);
     const prevDismissedBy = getStringArrayField(existing.dismissed_by);
     const isSender = String(existing.sender_name || "").trim() === userName;
+    const isExplicitRecipient = getMessageRecipientsList(existing).includes(userName);
     const isBroadcast = isBroadcastMessage(existing);
 
-    // 僅記錄收件人已點擊開啟（已讀追蹤）：發件人自己查看不列入收件人已讀名單
+    // 記錄收件人已點擊開啟（已讀追蹤）：若發件人未在明確收件名單內（如發給他人或 @all），自己檢視不列入已讀名單
     if (body.mark_read) {
-      if (isSender) {
+      if (isSender && !isExplicitRecipient) {
         return NextResponse.json({
           ok: true,
           message: {
@@ -444,7 +446,7 @@ export async function PATCH(req: NextRequest) {
 
     const patch: Record<string, unknown> = {};
     if (body.is_read !== undefined) patch.is_read = Boolean(body.is_read);
-    if (!isSender && (body.is_read || body.is_done)) {
+    if ((!isSender || isExplicitRecipient) && (body.is_read || body.is_done)) {
       patch.read_by = prevReadBy.includes(userName) ? prevReadBy : [...prevReadBy, userName];
     }
 
