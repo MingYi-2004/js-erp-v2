@@ -334,12 +334,19 @@ export async function GET(req: NextRequest) {
 
     const js1SchedBySku = new Map<string, number>();
     const jshSchedBySku = new Map<string, number>();
+    const schedBySkuSite = new Map<string, Record<string, number>>();
     for (const s of activeScheds) {
       if (!s.sku) continue;
       const qVal = (s.main_qty || 0) + (s.part_qty || 0);
-      if (s.factory_code === "JS1") {
+      const fc = String(s.factory_code || "").trim().toUpperCase();
+      if (fc) {
+        const curMap = schedBySkuSite.get(s.sku) ?? {};
+        curMap[fc] = (curMap[fc] ?? 0) + qVal;
+        schedBySkuSite.set(s.sku, curMap);
+      }
+      if (fc === "JS1") {
         js1SchedBySku.set(s.sku, (js1SchedBySku.get(s.sku) ?? 0) + qVal);
-      } else if (s.factory_code === "JSH") {
+      } else if (fc === "JSH") {
         jshSchedBySku.set(s.sku, (jshSchedBySku.get(s.sku) ?? 0) + qVal);
       }
     }
@@ -425,6 +432,7 @@ export async function GET(req: NextRequest) {
         w3_qty: w3,
         site_quantities: siteQuantities,
         site_available_quantities: siteAvailableQuantities,
+        site_sched_quantities: schedBySkuSite.get(sku) ?? {},
         js1_sched_qty: js1SchedBySku.get(sku) ?? 0,
         jsh_sched_qty: jshSchedBySku.get(sku) ?? 0,
         in_transit_qty: poBySku.get(sku) ?? 0,

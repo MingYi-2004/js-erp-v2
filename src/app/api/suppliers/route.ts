@@ -1,6 +1,39 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { requireAdmin, requireStaff } from "@/lib/serverAuth";
+import {
+  canSessionViewTab,
+  invalidateLiveSessionCache,
+  requireAdmin,
+  requireStaff,
+} from "@/lib/serverAuth";
+import { recordAuditLog } from "@/lib/auditLog";
+
+async function cascadeSupplierRename(
+  supabase: SupabaseClient,
+  oldName: string,
+  nextName: string
+): Promise<void> {
+  if (!oldName || !nextName || oldName === nextName) return;
+  await Promise.allSettled([
+    supabase
+      .from("purchase_orders")
+      .update({ supplier_name: nextName })
+      .eq("supplier_name", oldName),
+    supabase
+      .from("product_catalog")
+      .update({ default_supplier: nextName })
+      .eq("default_supplier", oldName),
+    supabase
+      .from("recurring_po_rules")
+      .update({ supplier_name: nextName })
+      .eq("supplier_name", oldName),
+    supabase
+      .from("staff_members")
+      .update({ supplier_name: nextName })
+      .eq("supplier_name", oldName),
+  ]);
+}
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -42,10 +75,26 @@ export async function GET(req: NextRequest) {
       }
       return NextResponse.json({ error: error.message, suppliers: [] }, { status: 500 });
     }
-    const safeSuppliers = (data ?? []).map(({ password_hash, ...rest }) => ({
-      ...rest,
-      has_password: Boolean(password_hash),
-    }));
+    const canViewDetails = Boolean(
+      auth.session.is_admin ||
+        canSessionViewTab(auth.session, "suppliers") ||
+        auth.session.can_order_supplier ||
+        auth.session.can_manage_catalog
+    );
+    const safeSuppliers = (data ?? []).map(({ password_hash, ...rest }) =>
+      canViewDetails
+        ? { ...rest, has_password: Boolean(password_hash) }
+        : {
+            id: rest.id,
+            name: rest.name,
+            supplier_type: rest.supplier_type,
+            contact_name: "",
+            phone: "",
+            note: "",
+            is_active: rest.is_active,
+            has_password: false,
+          }
+    );
     return NextResponse.json({ suppliers: safeSuppliers });
   } catch (err) {
     return NextResponse.json(
@@ -139,7 +188,15 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "缺少協力廠 ID" }, { status: 400 });
     }
     const supabase = getSupabaseServerClient();
+    const { data: existingSup } = await supabase
+      .from("suppliers")
+      .select("id, name, is_active")
+      .eq("id", body.id)
+      .maybeSingle();
+
     const patch: Record<string, unknown> = {};
+    let renamedFrom = "";
+    let renamedTo = "";
     if (body.name !== undefined) {
       const nextName = body.name.trim();
       if (!nextName) return NextResponse.json({ error: "協力廠名稱不可為空" }, { status: 400 });
@@ -157,6 +214,10 @@ export async function PATCH(req: NextRequest) {
         );
       }
       patch.name = nextName;
+      if (existingSup?.name && existingSup.name !== nextName) {
+        renamedFrom = String(existingSup.name);
+        renamedTo = nextName;
+      }
     }
     if (body.supplier_type !== undefined) patch.supplier_type = body.supplier_type.trim();
     if (body.contact_name !== undefined) patch.contact_name = body.contact_name.trim();
@@ -174,6 +235,22 @@ export async function PATCH(req: NextRequest) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
+
+    if (renamedFrom && renamedTo) {
+      await cascadeSupplierRename(supabase, renamedFrom, renamedTo);
+    }
+    invalidateLiveSessionCache(body.id);
+
+    await recordAuditLog(supabase, {
+      ref_type: "system",
+      ref_id: body.id,
+      action_label: renamedFrom ? "協力廠改名連動" : "修改協力廠資料",
+      detail_text: renamedFrom
+        ? `協力廠「${renamedFrom}」更名為「${renamedTo}」（已同步更新採購單、預設協力廠與定期下訂規則）`
+        : `更新協力廠「${data.name}」資料${body.is_active === false ? "（已停用）" : ""}`,
+      operator_name: auth.session.display_name,
+    });
+
     const { password_hash: _ph, ...safeSupplier } = data;
     return NextResponse.json({ ok: true, supplier: { ...safeSupplier, has_password: Boolean(_ph) } });
   } catch (err) {

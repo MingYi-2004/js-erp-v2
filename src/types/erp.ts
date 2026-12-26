@@ -260,6 +260,7 @@ export interface ActiveInventoryItem {
   w3_qty: number;
   site_quantities?: Record<string, number>;
   site_available_quantities?: Record<string, number>;
+  site_sched_quantities?: Record<string, number>;
   js1_sched_qty?: number;
   jsh_sched_qty?: number;
   in_transit_qty?: number;

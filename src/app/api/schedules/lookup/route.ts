@@ -130,12 +130,11 @@ export async function GET(req: NextRequest) {
         .eq("shipping_status", "shipped")
         .gte("ship_date", getTaiwanDateOffsetIso(-90));
     } else if (pickupOnly) {
-      // 僅顯示「已製作完成」且尚未出貨結單之客戶自取排程（近 60 天與未來）
+      // 僅顯示「已製作完成」且尚未出貨結單之客戶自取排程（近 60 天與未來；NULL 安全避免漏單）
       query = query
         .eq("delivery_method", "客戶自取")
         .eq("status", "已完成")
-        .neq("shipping_status", "shipped")
-        .neq("shipping_status", "closed_restock")
+        .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)")
         .gte("ship_date", getTaiwanDateOffsetIso(-60));
     } else if (sku) {
       query = query.eq("sku", sku).neq("status", "已完成");

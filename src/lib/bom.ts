@@ -118,3 +118,33 @@ export async function getBomMap(
   }
   return result;
 }
+
+const BOM_PARENT_CACHE_TTL_MS = 5 * 60 * 1000;
+let bomParentCache: { set: Set<string>; expiresAt: number } | null = null;
+
+/** 取得全部組合套件母產編集合（附 5 分鐘快取，供盤點搜尋／匯出排除套件僅列單體用） */
+export async function getAllBomParentSkuSet(
+  supabase: SupabaseClient
+): Promise<Set<string>> {
+  const now = Date.now();
+  if (bomParentCache && bomParentCache.expiresAt > now) {
+    return bomParentCache.set;
+  }
+  const set = new Set<string>();
+  const pageSize = 1000;
+  for (let offset = 0; offset < 10000; offset += pageSize) {
+    const { data, error } = await supabase
+      .from("sku_bom_components")
+      .select("parent_sku")
+      .order("parent_sku", { ascending: true })
+      .range(offset, offset + pageSize - 1);
+    if (error || !Array.isArray(data)) break;
+    for (const row of data) {
+      const p = String(row.parent_sku || "").trim();
+      if (p) set.add(p);
+    }
+    if (data.length < pageSize) break;
+  }
+  bomParentCache = { set, expiresAt: now + BOM_PARENT_CACHE_TTL_MS };
+  return set;
+}

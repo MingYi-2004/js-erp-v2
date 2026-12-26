@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
+import { getAllBomParentSkuSet } from "@/lib/bom";
 import type { CatalogItem, CatalogSearchResponse } from "@/types/erp";
 
 const SELECT_COLUMNS =
@@ -51,6 +52,7 @@ export async function GET(req: NextRequest) {
   const surface = (searchParams.get("surface") || "").trim();
   const rungSpacing = (searchParams.get("rungSpacing") || "").trim();
   const stockableOnly = searchParams.get("stockableOnly") !== "false";
+  const excludeBomKits = searchParams.get("excludeBomKits") === "true";
 
   const page = Math.max(1, Number(searchParams.get("page") || "1") || 1);
   const pageSize = Math.min(100, Math.max(10, Number(searchParams.get("pageSize") || "50") || 50));
@@ -72,6 +74,7 @@ export async function GET(req: NextRequest) {
     // 智慧前綴模式（供預扣單／入出庫／排程品項下拉搜尋）：先撈編號開頭完全相符的料號，再補模糊結果
     // 排序規則：陽極處理／原色優先，其餘無烤漆次之，粉體烤漆排最後
     if (smartPrefix && q) {
+      const bomParentSet = excludeBomKits ? await getAllBomParentSkuSet(supabase) : null;
       const firstToken = q.split(/\s+/)[0] || "";
       const isCodeLike = /^[A-Za-z0-9\-+]+$/.test(firstToken);
       const fetchPool = Math.max(pageSize * 5, 250);
@@ -101,6 +104,7 @@ export async function GET(req: NextRequest) {
           compareCatalogBySurface
         );
         for (const row of sortedPrefix) {
+          if (bomParentSet?.has(row.sku)) continue;
           if (!seen.has(row.sku) && merged.length < pageSize) {
             seen.add(row.sku);
             merged.push(row);
@@ -128,6 +132,7 @@ export async function GET(req: NextRequest) {
           compareCatalogBySurface
         );
         for (const row of sortedFuzzy) {
+          if (bomParentSet?.has(row.sku)) continue;
           if (!seen.has(row.sku) && merged.length < pageSize) {
             seen.add(row.sku);
             merged.push(row);

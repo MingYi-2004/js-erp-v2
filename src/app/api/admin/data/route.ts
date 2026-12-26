@@ -41,9 +41,9 @@ export async function GET(req: NextRequest) {
       const [schedRes, resvRes, poRes, txRes, commsRes, auditRes] = await Promise.all([
         supabase
           .from("production_schedules")
-          .select("ship_date, status, is_voided")
+          .select("ship_date, status, shipping_status, is_voided")
           .lt("ship_date", cutoffIso)
-          .or("status.eq.已完成,is_voided.eq.true")
+          .or("is_voided.eq.true,and(status.eq.已完成,shipping_status.in.(shipped,closed_restock))")
           .limit(5000),
         supabase
           .from("reservations")
@@ -383,12 +383,14 @@ export async function DELETE(req: NextRequest) {
     const deletedCounts: Record<string, number> = {};
 
     if (tables.includes("schedules")) {
+      const closedSchedFilter =
+        "is_voided.eq.true,and(status.eq.已完成,shipping_status.in.(shipped,closed_restock))";
       const { data: toDeleteScheds } = await supabase
         .from("production_schedules")
         .select("id")
         .gte("ship_date", startDate)
         .lte("ship_date", endDate)
-        .or("status.eq.已完成,is_voided.eq.true");
+        .or(closedSchedFilter);
       const targetSchedIds = (toDeleteScheds ?? []).map((r) => String(r.id));
       if (targetSchedIds.length > 0) {
         await cleanupPhotosForSchedules(
@@ -403,7 +405,7 @@ export async function DELETE(req: NextRequest) {
         .delete()
         .gte("ship_date", startDate)
         .lte("ship_date", endDate)
-        .or("status.eq.已完成,is_voided.eq.true")
+        .or(closedSchedFilter)
         .select("id");
       deletedCounts.schedules = data?.length ?? 0;
     }

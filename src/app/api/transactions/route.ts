@@ -161,7 +161,48 @@ export async function POST(req: NextRequest) {
           reason
         );
         voidedSpawnedCount = spawnClean.voidedCount;
-        spawnedWarning = spawnClean.completedWarnings.join("；");
+        const warnParts: string[] = [];
+        if (spawnClean.completedWarnings.length > 0) {
+          warnParts.push(...spawnClean.completedWarnings);
+        }
+
+        // 若沖銷的是「臨單自取改轉外務／外車」的備貨扣庫流水帳，同步作廢尚未送達的衍生轉派配送單，防止重複出貨
+        if (String(orig.note || "").startsWith("臨單自取改轉")) {
+          const { data: convScheds } = await supabase
+            .from("production_schedules")
+            .select("id, customer_name, sku, main_qty, part_qty, shipping_status, delivery_method")
+            .eq("is_voided", false)
+            .like("idempotency_key", `res2del_${orig.ref_id}_%`);
+          for (const cs of convScheds ?? []) {
+            if (cs.shipping_status === "shipped") {
+              warnParts.push(
+                `「${cs.customer_name || "客戶"}」之臨單轉派${cs.delivery_method || "配送"}單（${cs.sku || "-"}）已送達結單，請生管手動核對`
+              );
+              continue;
+            }
+            const { error: vErr } = await supabase
+              .from("production_schedules")
+              .update({
+                is_voided: true,
+                voided_at: new Date().toISOString(),
+                voided_by: operator,
+                void_reason: `原臨單備貨扣庫已沖銷退回，自動作廢衍生轉派配送單：${reason}`,
+                auto_restock_tx_ids: [],
+              })
+              .eq("id", cs.id);
+            if (!vErr) {
+              voidedSpawnedCount += 1;
+              await recordAuditLog(supabase, {
+                ref_type: "schedule",
+                ref_id: String(cs.id),
+                action_label: "連動取消轉派配送單",
+                detail_text: `因原臨單備貨扣庫沖銷自動作廢（${cs.customer_name || "-"} · ${cs.sku || "-"}）｜原因：${reason}`,
+                operator_name: operator,
+              });
+            }
+          }
+        }
+        spawnedWarning = warnParts.join("；");
       }
     }
 

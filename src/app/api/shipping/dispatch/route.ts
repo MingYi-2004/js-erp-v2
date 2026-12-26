@@ -138,6 +138,7 @@ export async function PATCH(req: NextRequest) {
       ids?: string[];
       id?: string;
       driver_name?: string;
+      assigned_driver?: string;
       dispatch_note?: string;
       dispatch_order?: number;
       delivery_issue?: string;
@@ -160,7 +161,7 @@ export async function PATCH(req: NextRequest) {
       if (!canDispatch) {
         return NextResponse.json({ error: "僅具備「派單權限」的同事可指派外務" }, { status: 403 });
       }
-      const driverName = (body.driver_name || "").trim();
+      const driverName = (body.driver_name || body.assigned_driver || "").trim();
       if (!driverName) {
         return NextResponse.json({ error: "請選擇要指派的外務同事" }, { status: 400 });
       }

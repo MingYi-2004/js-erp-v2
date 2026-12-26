@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import { getBomMap } from "@/lib/bom";
 import type { InventoryBalanceRow, StocktakeGroupItem } from "@/types/erp";
 
 interface ImportRowInput {
@@ -74,7 +75,10 @@ export async function POST(req: NextRequest) {
     }
 
     // 讀取全部有效產編與現有成品庫存
-    const [catalogRes, balRes] = await Promise.all([
+    const inputSkus = Array.from(
+      new Set(inputRows.map((r) => (r.sku || "").trim()).filter(Boolean))
+    );
+    const [catalogRes, balRes, bomMap] = await Promise.all([
       fetchAllSupabaseRows<{ sku: string; spec_summary: string; unit: string }>((from, to) =>
         supabase
           .from("product_catalog")
@@ -92,6 +96,7 @@ export async function POST(req: NextRequest) {
           .order("id", { ascending: true })
           .range(from, to)
       ),
+      getBomMap(supabase, inputSkus),
     ]);
 
     if (catalogRes.error) {
@@ -106,16 +111,9 @@ export async function POST(req: NextRequest) {
     }
 
     const unknownSkus: string[] = [];
-    const changes: Array<{
-      sku: string;
-      spec_summary: string;
-      site_code: string;
-      current_qty: number;
-      target_qty: number;
-      delta_qty: number;
-    }> = [];
+    const targetBySkuSite = new Map<string, { sku: string; site_code: string; qty: number }>();
     let matchedSkuCount = 0;
-    let unchangedCellCount = 0;
+    let expandedBomKitCount = 0;
     let skippedBlankCount = 0;
 
     for (const r of inputRows) {
@@ -128,13 +126,17 @@ export async function POST(req: NextRequest) {
       }
       matchedSkuCount += 1;
 
+      const bomChildren = bomMap.get(sku);
+      const isBomKit = Boolean(bomChildren && bomChildren.length > 0);
+      let kitExpandedThisRow = false;
+
       for (const [siteCodeRaw, rawVal] of Object.entries(r.site_quantities ?? {})) {
         const siteCode = siteCodeRaw.trim().toUpperCase();
         if (!siteCode) continue;
 
         let targetQty: number | null = null;
         if (rawVal === null || rawVal === undefined || Number.isNaN(Number(rawVal))) {
-          if (blankPolicy === "zero") {
+          if (blankPolicy === "zero" && !isBomKit) {
             targetQty = 0;
           } else {
             skippedBlankCount += 1;
@@ -144,27 +146,71 @@ export async function POST(req: NextRequest) {
           targetQty = Math.max(0, Math.round(Number(rawVal)));
         }
 
-        const currentQty = currentQtyMap.get(`${sku}::${siteCode}`) ?? 0;
-        const delta = targetQty - currentQty;
-        if (delta === 0) {
-          unchangedCellCount += 1;
+        if (isBomKit && bomChildren) {
+          // 嚴格防錯帳：線槽組合套件 A/A- 絕不直接入套件庫存，自動依 BOM 拆解累加至槽體＋蓋板單體
+          if (targetQty > 0) {
+            kitExpandedThisRow = true;
+            for (const c of bomChildren) {
+              const childKey = `${c.child_sku}::${siteCode}`;
+              const prev = targetBySkuSite.get(childKey);
+              const addVal = targetQty * c.qty_per_unit;
+              targetBySkuSite.set(childKey, {
+                sku: c.child_sku,
+                site_code: siteCode,
+                qty: (prev?.qty ?? 0) + addVal,
+              });
+            }
+          }
           continue;
         }
-        changes.push({
+
+        const key = `${sku}::${siteCode}`;
+        const prev = targetBySkuSite.get(key);
+        targetBySkuSite.set(key, {
           sku,
-          spec_summary: cat.spec_summary || sku,
           site_code: siteCode,
-          current_qty: currentQty,
-          target_qty: targetQty,
-          delta_qty: delta,
+          qty: (prev?.qty ?? 0) + targetQty,
         });
       }
+
+      if (kitExpandedThisRow) {
+        expandedBomKitCount += 1;
+      }
+    }
+
+    const changes: Array<{
+      sku: string;
+      spec_summary: string;
+      site_code: string;
+      current_qty: number;
+      target_qty: number;
+      delta_qty: number;
+    }> = [];
+    let unchangedCellCount = 0;
+
+    for (const [key, entry] of targetBySkuSite.entries()) {
+      const currentQty = currentQtyMap.get(key) ?? 0;
+      const delta = entry.qty - currentQty;
+      if (delta === 0) {
+        unchangedCellCount += 1;
+        continue;
+      }
+      const cat = catalogMap.get(entry.sku);
+      changes.push({
+        sku: entry.sku,
+        spec_summary: cat?.spec_summary || entry.sku,
+        site_code: entry.site_code,
+        current_qty: currentQty,
+        target_qty: entry.qty,
+        delta_qty: delta,
+      });
     }
 
     if (mode === "preview") {
       return NextResponse.json({
         ok: true,
         matchedSkuCount,
+        expandedBomKitCount,
         unknownSkus: unknownSkus.slice(0, 50),
         unknownSkuCount: unknownSkus.length,
         changeCount: changes.length,

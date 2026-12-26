@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import { getAllBomParentSkuSet } from "@/lib/bom";
 import { getTaiwanDateIso } from "@/lib/taiwanTime";
 import { DEFAULT_SITES, type SiteItem, type StocktakeEntryItem } from "@/types/erp";
 
@@ -40,7 +41,7 @@ export async function GET(req: NextRequest) {
   try {
     const supabase = getSupabaseServerClient();
 
-    const [sitesRes, catalogRes, sessionRes, entriesRes] = await Promise.all([
+    const [sitesRes, catalogRes, bomParentSet, sessionRes, entriesRes] = await Promise.all([
       supabase
         .from("sites")
         .select("*")
@@ -56,6 +57,7 @@ export async function GET(req: NextRequest) {
           .order("sku", { ascending: true })
           .range(from, to)
       ),
+      getAllBomParentSkuSet(supabase),
       sessionId
         ? supabase.from("stocktake_sessions").select("*").eq("id", sessionId).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
@@ -101,8 +103,9 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // 工作表 1：全品項數量統整（列出所有已建置產編，未盤點廠區留空以利後續填寫與安全回匯）
-    const summaryRows = catalogRes.data.map((c, idx) => {
+    // 工作表 1：全品項數量統整（列出所有單體產編，自動排除 A/A- 組合套件以防重複或錯帳，未盤點廠區留空）
+    const singleUnitCatalog = catalogRes.data.filter((c) => !bomParentSet.has(c.sku));
+    const summaryRows = singleUnitCatalog.map((c, idx) => {
       const siteMap = sumBySkuSite.get(c.sku);
       const row: Record<string, string | number> = {
         序號: idx + 1,

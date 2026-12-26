@@ -91,6 +91,11 @@ export async function PATCH(
         );
       }
 
+      const isConvertedFromResv =
+        String(prevRow?.idempotency_key || "").startsWith("res2del_") ||
+        String(prevRow?.spec_note || "").includes("｜臨單轉");
+      let reversedConvertedCount = 0;
+
       if (prevRow && prevRow.status === "已完成") {
         if (isRestockSchedule(prevRow)) {
           await reverseAutoRestockForSchedule(
@@ -101,6 +106,66 @@ export async function PATCH(
           );
         } else if (isRepayCustomerSchedule(prevRow)) {
           await adjustBorrowedScheduleOnRepay(supabase, prevRow as ScheduleRestockRow, "reopen");
+        } else if (isConvertedFromResv) {
+          // 臨單自取改轉外務／外車配送之單據作廢時：自動沖銷當初轉單備貨扣庫，避免庫存憑空消失
+          const rev = await reverseAutoRestockForSchedule(
+            supabase,
+            prevRow as ScheduleRestockRow,
+            session.display_name,
+            "作廢臨單轉派配送單自動沖銷回補庫存"
+          );
+          reversedConvertedCount = rev.reversedCount;
+
+          // 相容舊格式（未存 auto_restock_tx_ids 時從 idempotency_key 解析原預扣 ID 補沖）
+          const resvMatch = /^res2del_([0-9a-f-]{36})_/i.exec(
+            String(prevRow.idempotency_key || "")
+          );
+          const sourceResvId = resvMatch?.[1] || "";
+          if (reversedConvertedCount === 0 && sourceResvId) {
+            const { data: legacyTxs } = await supabase
+              .from("transactions")
+              .select("*")
+              .eq("ref_type", "RESERVATION")
+              .eq("ref_id", sourceResvId)
+              .eq("is_reversed", false)
+              .ilike("note", "臨單自取改轉%");
+            for (const tx of legacyTxs ?? []) {
+              const revDelta = -Number(tx.delta_qty || 0);
+              if (revDelta === 0) continue;
+              const rRes = await supabase.rpc("exec_stock_movement", {
+                p_sku: tx.sku,
+                p_site_code: tx.site_code,
+                p_action: "沖銷",
+                p_delta_qty: revDelta,
+                p_operator_name: session.display_name,
+                p_stock_condition: tx.stock_condition || "成品",
+                p_color_code: tx.color_code || "無",
+                p_ref_type: "RESERVATION",
+                p_ref_id: sourceResvId,
+                p_note: `作廢臨單轉派配送單自動沖銷回補庫存｜原紀錄 (${tx.delta_qty})`,
+                p_idempotency_key: `rev_res2del_${tx.id}`,
+              });
+              if (!rRes.error) {
+                const newTxId = Array.isArray(rRes.data)
+                  ? rRes.data[0]?.tx_id
+                  : rRes.data?.tx_id;
+                await supabase
+                  .from("transactions")
+                  .update({ is_reversed: true, ...(newTxId ? { reversed_by_tx_id: newTxId } : {}) })
+                  .eq("id", tx.id);
+                reversedConvertedCount += 1;
+              }
+            }
+          }
+          if (sourceResvId && reversedConvertedCount > 0) {
+            await recordAuditLog(supabase, {
+              ref_type: "reservation",
+              ref_id: sourceResvId,
+              action_label: "轉派配送單作廢回補庫存",
+              detail_text: `衍生轉派配送單已作廢，自動沖銷回補備貨庫存 ${reversedConvertedCount} 筆`,
+              operator_name: session.display_name,
+            });
+          }
         }
       }
 

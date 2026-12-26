@@ -354,6 +354,7 @@ export function StocktakePanel({
           pageSize: "25",
           stockableOnly: "true",
           smartPrefix: "true",
+          excludeBomKits: "true",
         });
         if (cat === "配件") params.set("attribute", "配件");
         else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {

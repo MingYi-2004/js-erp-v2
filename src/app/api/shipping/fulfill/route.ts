@@ -65,9 +65,9 @@ async function execBomAwareStock(params: {
   refType: "SCHEDULE" | "RESERVATION" | "MANUAL";
   refId: string | null;
   note: string;
-}) {
+}): Promise<string[]> {
   const { supabase, sku, siteCode, action, qty, operatorName, refType, refId, note } = params;
-  if (!sku || qty <= 0) return;
+  if (!sku || qty <= 0) return [];
 
   const bom = await getBomComponents(supabase, sku);
   const deltaSign = action === "入庫" ? 1 : -1;
@@ -76,6 +76,7 @@ async function execBomAwareStock(params: {
       ? bom.map((c) => ({ sku: c.child_sku, delta: deltaSign * qty * c.qty_per_unit }))
       : [{ sku, delta: deltaSign * qty }];
 
+  const createdTxIds: string[] = [];
   for (const t of targets) {
     const res = await supabase.rpc("exec_stock_movement", {
       p_sku: t.sku,
@@ -91,7 +92,10 @@ async function execBomAwareStock(params: {
       p_idempotency_key: null,
     });
     if (res.error) throw new Error(res.error.message);
+    const txId = Array.isArray(res.data) ? res.data[0]?.tx_id : res.data?.tx_id;
+    if (txId) createdTxIds.push(String(txId));
   }
+  return createdTxIds;
 }
 
 /**
@@ -145,7 +149,11 @@ export async function POST(req: NextRequest) {
     };
 
     const supabase = getSupabaseServerClient();
-    const operator = (body.operator_name || "").trim() || auth.session.display_name;
+    const isPublicKiosk = auth.session.display_name.trim() === "靖聖金屬";
+    const operator =
+      isPublicKiosk && body.operator_name?.trim()
+        ? body.operator_name.trim()
+        : auth.session.display_name;
 
     // 撤銷已出貨結單（退回待取貨／已派單／待裝車，並自動沖銷出貨當下產生之減量回庫或追加扣庫帳務）
     if (body.action === "unship") {
@@ -296,6 +304,9 @@ export async function POST(req: NextRequest) {
 
     // 臨單自取（客戶預扣）臨時改轉「外務配送」或「外車配送」：扣庫備貨並直接轉入對應配送清單
     if (body.action === "convert_reservation_delivery") {
+      if (!auth.session.is_admin && !auth.session.can_ship_kiosk && !auth.session.can_dispatch) {
+        return NextResponse.json({ error: "您的帳號無臨單改轉配送權限" }, { status: 403 });
+      }
       const targetMethod = body.target_method;
       if (targetMethod !== "外務配送" && targetMethod !== "外車配送") {
         return NextResponse.json(
@@ -375,9 +386,10 @@ export async function POST(req: NextRequest) {
         const isPart = cat?.attribute === "配件";
         const specText = cat?.spec_summary || sku;
 
-        // 2. 立即自廠房／倉庫扣庫備貨（若失敗則自動還原預扣單剩餘量）
+        // 2. 立即自廠房／倉庫扣庫備貨（若失敗則自動還原預扣單剩餘量；保存 txIds 供作廢時自動回補庫存）
+        let deductedTxIds: string[] = [];
         try {
-          await execBomAwareStock({
+          deductedTxIds = await execBomAwareStock({
             supabase,
             sku,
             siteCode,
@@ -395,7 +407,7 @@ export async function POST(req: NextRequest) {
           throw stockErr;
         }
 
-        // 3. 建立已完工待派／待裝車之配送單據（同批共用 idempotency_key 保持合併卡片）
+        // 3. 建立已完工待派／待裝車之配送單據（綁定原預扣單 ID 與扣庫流水帳 ID，作廢或沖銷雙向連動）
         const { data: createdSched, error: insErr } = await supabase
           .from("production_schedules")
           .insert({
@@ -415,7 +427,8 @@ export async function POST(req: NextRequest) {
             confirmed_by: operator,
             created_by: operator,
             sku,
-            idempotency_key: `${batchKey}_${i}`,
+            auto_restock_tx_ids: deductedTxIds,
+            idempotency_key: `res2del_${r.id}_${batchKey}_${i}`,
           })
           .select("id")
           .single();
@@ -459,6 +472,9 @@ export async function POST(req: NextRequest) {
 
     // 虛線轉單：客戶自取排程 → 臨時改轉外務配送
     if (body.action === "switch_to_driver") {
+      if (!auth.session.is_admin && !auth.session.can_ship_kiosk && !auth.session.can_dispatch) {
+        return NextResponse.json({ error: "您的帳號無客戶自取改轉外務權限" }, { status: 403 });
+      }
       if (!body.source_id) {
         return NextResponse.json({ error: "缺少排程單 ID" }, { status: 400 });
       }
@@ -497,6 +513,23 @@ export async function POST(req: NextRequest) {
         : body.channel === "carrier"
         ? "carrier"
         : "pickup";
+
+    // 依各出貨通路強制二次核對細部權限（避免僅持單一權限跨打其他通路結單 API）
+    if (!auth.session.is_admin) {
+      if (channel === "pickup" && !auth.session.can_ship_kiosk) {
+        return NextResponse.json({ error: "您的帳號無客戶取貨結單權限" }, { status: 403 });
+      }
+      if (channel === "driver" && !auth.session.can_driver && !auth.session.can_dispatch) {
+        return NextResponse.json({ error: "您的帳號無外務配送結單權限" }, { status: 403 });
+      }
+      if (
+        channel === "carrier" &&
+        !auth.session.can_external_carrier &&
+        !auth.session.can_ship_kiosk
+      ) {
+        return NextResponse.json({ error: "您的帳號無外車配送結單權限" }, { status: 403 });
+      }
+    }
     const sourceType = body.source_type;
     const sourceId = (body.source_id || "").trim();
     const adjMode: AdjMode = body.adj_mode || "none";

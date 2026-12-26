@@ -268,7 +268,7 @@ export function DriverDeliveryPanel({
         body: JSON.stringify({
           action: "assign",
           ids: assignIds,
-          assigned_driver: assignDriver,
+          driver_name: assignDriver,
           dispatch_note: assignNote.trim(),
         }),
       });

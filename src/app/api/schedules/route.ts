@@ -45,7 +45,9 @@ export async function GET(req: NextRequest) {
       if (!includeVoided) query = query.eq("is_voided", false);
       if (factory && factory !== "ALL") query = query.eq("factory_code", factory);
       if (pendingMoOnly) {
-        query = query.eq("is_voided", false).eq("shanghua_mo_no", "");
+        query = query
+          .eq("is_voided", false)
+          .or("shanghua_mo_no.is.null,shanghua_mo_no.eq.,shanghua_mo_no.eq.待補單號");
       } else if (weekStart && weekEnd) {
         query = query.gte("ship_date", weekStart).lte("ship_date", weekEnd);
       }

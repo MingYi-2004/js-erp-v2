@@ -328,6 +328,19 @@ export async function POST(req: NextRequest) {
         .maybeSingle();
       const delLockResp = await checkSessionAppliedLock(supabase, delGrp?.session_id);
       if (delLockResp) return delLockResp;
+      const { count: existingEntryCount } = await supabase
+        .from("stocktake_entries")
+        .select("id", { count: "exact", head: true })
+        .eq("group_id", body.group_id)
+        .eq("is_deleted", false);
+      if ((existingEntryCount ?? 0) > 0) {
+        return NextResponse.json(
+          {
+            error: `此小組已有 ${existingEntryCount} 筆盤點紀錄，不可直接刪除（請先刪除或調整紀錄）`,
+          },
+          { status: 400 }
+        );
+      }
       const { error } = await supabase
         .from("stocktake_groups")
         .delete()

@@ -3,6 +3,7 @@ import * as XLSX from "xlsx";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { getTaiwanDateIso } from "@/lib/taiwanTime";
 import {
   DEFAULT_SITES,
   isDefaultJs1Product,
@@ -962,7 +963,8 @@ export async function POST(req: NextRequest) {
             const { data: existingRows } = await supabase
               .from("production_schedules")
               .select("id, spec_note")
-              .in("id", ids);
+              .in("id", ids)
+              .eq("is_voided", false);
             for (const row of existingRows ?? []) {
               const curNote = String(row.spec_note || "");
               const toAppend = extraTags.filter((tag) => !curNote.includes(tag));
@@ -970,14 +972,16 @@ export async function POST(req: NextRequest) {
               await supabase
                 .from("production_schedules")
                 .update({ shanghua_mo_no: mo, spec_note: nextNote })
-                .eq("id", row.id);
+                .eq("id", row.id)
+                .eq("is_voided", false);
             }
             updatedCount++;
           } else {
             const { error } = await supabase
               .from("production_schedules")
               .update({ shanghua_mo_no: mo })
-              .in("id", ids);
+              .in("id", ids)
+              .eq("is_voided", false);
             if (!error) updatedCount++;
           }
         }
@@ -1038,7 +1042,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // 3. 建立同單關聯之配件預扣（方案 A：預設鎖定 JS1 可用庫存，出貨合併結單時正式扣帳）
+      // 3. 建立同單關聯之配件預扣（方案 A：預設鎖定 JS1 可用庫存，出貨合併結單時正式扣帳；若鎖定後可用為負則自動通聯 @陳明義）
+      const createdAccessoriesForAlert: Array<{
+        sku: string;
+        site_code: string;
+        qty: number;
+        mo_no: string;
+        customer_name: string;
+      }> = [];
       if (Array.isArray(body.missing_accessories) && body.missing_accessories.length > 0) {
         const batchStamp = Date.now();
         for (let i = 0; i < body.missing_accessories.length; i += 1) {
@@ -1091,6 +1102,13 @@ export async function POST(req: NextRequest) {
 
           if (!resvErr && createdResv?.id) {
             createdAccessoryCount++;
+            createdAccessoriesForAlert.push({
+              sku,
+              site_code: siteCode,
+              qty,
+              mo_no: mo,
+              customer_name: ma.customer_name,
+            });
             await recordAuditLog(supabase, {
               ref_type: "reservation",
               ref_id: String(createdResv.id),
@@ -1099,6 +1117,81 @@ export async function POST(req: NextRequest) {
               operator_name: operator,
             });
           }
+        }
+      }
+
+      // 若本次匯入預扣的配件於該廠區可用庫存不足（< 0），自動發送一則彙整通聯給管理者陳明義提醒排單或調撥
+      if (createdAccessoriesForAlert.length > 0) {
+        try {
+          const checkSkus = Array.from(new Set(createdAccessoriesForAlert.map((a) => a.sku)));
+          const [catRes, balRes, resvRes] = await Promise.all([
+            supabase
+              .from("product_catalog")
+              .select("sku, spec_summary, unit")
+              .in("sku", checkSkus),
+            supabase
+              .from("inventory_balances")
+              .select("sku, site_code, on_hand_qty")
+              .in("sku", checkSkus),
+            supabase
+              .from("reservations")
+              .select("sku, site_code, remaining_qty")
+              .in("sku", checkSkus)
+              .eq("is_voided", false)
+              .gt("remaining_qty", 0),
+          ]);
+          const specMap = new Map<string, { spec: string; unit: string }>();
+          for (const c of catRes.data ?? []) {
+            specMap.set(c.sku, { spec: c.spec_summary || c.sku, unit: c.unit || "只" });
+          }
+          const ohMap = new Map<string, number>();
+          for (const b of balRes.data ?? []) {
+            const k = `${b.sku}__${String(b.site_code || "").toUpperCase()}`;
+            ohMap.set(k, (ohMap.get(k) ?? 0) + Number(b.on_hand_qty ?? 0));
+          }
+          const rvMap = new Map<string, number>();
+          for (const r of resvRes.data ?? []) {
+            const k = `${r.sku}__${String(r.site_code || "").toUpperCase()}`;
+            rvMap.set(k, (rvMap.get(k) ?? 0) + Number(r.remaining_qty ?? 0));
+          }
+
+          const shortageLines: string[] = [];
+          for (const acc of createdAccessoriesForAlert) {
+            const k = `${acc.sku}__${acc.site_code}`;
+            const avail = (ohMap.get(k) ?? 0) - (rvMap.get(k) ?? 0);
+            if (avail < 0) {
+              const info = specMap.get(acc.sku);
+              shortageLines.push(
+                `• ${acc.customer_name}（${acc.mo_no}）｜${info?.spec || acc.sku}（${acc.sku}）預扣 ${acc.qty}${info?.unit || "只"}，${acc.site_code} 可用餘額 ${avail}`
+              );
+            }
+          }
+
+          if (shortageLines.length > 0) {
+            const msgContent = [
+              `【庫存不足提醒（上華Excel匯入）】共 ${shortageLines.length} 項配件庫存不足，請注意排單或調撥：`,
+              ...shortageLines.slice(0, 15),
+              shortageLines.length > 15 ? `…其餘 ${shortageLines.length - 15} 項請至客戶預扣查閱` : "",
+            ]
+              .filter(Boolean)
+              .join("\n");
+            await supabase.from("internal_messages").insert({
+              sender_name: operator,
+              recipient_name: "陳明義",
+              recipient_names: ["陳明義"],
+              content: msgContent,
+              ref_type: "RESERVATION",
+              ref_id: null,
+              ref_label: `Excel匯入缺料 (${shortageLines.length} 項)`,
+              due_date: getTaiwanDateIso(),
+              due_period: "不限",
+              due_time: "",
+              is_read: false,
+              is_done: false,
+            });
+          }
+        } catch {
+          // 缺貨提醒發送失敗不阻斷匯入主流程
         }
       }
 
