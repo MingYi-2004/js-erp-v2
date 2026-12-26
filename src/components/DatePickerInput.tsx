@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, AlertCircle } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
+import { getTodayIso } from "@/lib/taiwanTime";
 
 interface DatePickerInputProps {
   value: string; // YYYY-MM-DD
@@ -23,11 +24,6 @@ function parseIso(iso: string): { y: number; m: number; d: number } | null {
 
 function toIso(y: number, m: number, d: number): string {
   return `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-}
-
-function getTodayIso(): string {
-  const now = new Date();
-  return toIso(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
 /**

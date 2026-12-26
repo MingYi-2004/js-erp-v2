@@ -16,6 +16,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { formatDateTimeShort } from "@/lib/taiwanTime";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { useIsPcDevice } from "@/lib/deviceCheck";
 
@@ -75,16 +76,6 @@ function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function formatDateTimeShort(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
-    2,
-    "0"
-  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function sanitizeZipPathSegment(raw: string, fallback: string): string {

@@ -38,13 +38,13 @@ async function cascadeStaffRename(
       .from("production_schedules")
       .update({ assigned_driver: nextName })
       .eq("assigned_driver", oldName)
-      .neq("shipping_status", "shipped"),
+      .or("shipping_status.is.null,shipping_status.neq.shipped"),
     supabase
       .from("production_schedules")
       .update({ confirmed_by: nextName })
       .eq("confirmed_by", oldName)
       .eq("is_voided", false)
-      .neq("shipping_status", "shipped"),
+      .or("shipping_status.is.null,shipping_status.neq.shipped"),
 
     // 2. 產線接單指派 (dispatch_assignments.staff_names)
     (async () => {
@@ -204,51 +204,23 @@ async function cascadeStaffRename(
   ]);
 }
 
-const FALLBACK_DEPARTMENTS = [
-  { id: "dept-1", name: "管理部", sort_order: 10, is_active: true },
-  { id: "dept-2", name: "生管課", sort_order: 20, is_active: true },
-  { id: "dept-3", name: "行政課", sort_order: 30, is_active: true },
-  { id: "dept-4", name: "業務課", sort_order: 40, is_active: true },
-  { id: "dept-5", name: "JS1廠務", sort_order: 50, is_active: true },
-  { id: "dept-6", name: "JSH廠務", sort_order: 60, is_active: true },
-  { id: "dept-7", name: "倉管", sort_order: 70, is_active: true },
-  { id: "dept-8", name: "外務", sort_order: 80, is_active: true },
-];
-
-const FALLBACK_JOB_TITLES = [
-  { id: "jt-1", name: "執行長", sort_order: 10, is_active: true },
-  { id: "jt-2", name: "特助", sort_order: 20, is_active: true },
-  { id: "jt-3", name: "經理", sort_order: 30, is_active: true },
-  { id: "jt-4", name: "副理", sort_order: 40, is_active: true },
-  { id: "jt-5", name: "廠長", sort_order: 50, is_active: true },
-  { id: "jt-6", name: "課長", sort_order: 60, is_active: true },
-  { id: "jt-7", name: "組長", sort_order: 70, is_active: true },
-  { id: "jt-8", name: "廠務", sort_order: 80, is_active: true },
-  { id: "jt-9", name: "行政", sort_order: 90, is_active: true },
-];
-
-const FALLBACK_STAFF = [
-  { id: "staff-1", display_name: "靖聖 / 管理者(我)", department_id: "dept-1", department_name: "管理部", job_title: "執行長", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: true, can_order_supplier: true, can_approve_audit: true, can_reverse_tx: true, can_void_docs: true, can_manage_catalog: true, is_active: true },
-  { id: "staff-2", display_name: "林課長", department_id: "dept-2", department_name: "生管課", job_title: "課長", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: false, can_order_supplier: true, can_approve_audit: false, can_reverse_tx: false, can_void_docs: true, can_manage_catalog: false, is_active: true },
-  { id: "staff-3", display_name: "陳助理", department_id: "dept-3", department_name: "行政課", job_title: "行政", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: true, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
-  { id: "staff-4", display_name: "王組長", department_id: "dept-5", department_name: "JS1廠務", job_title: "組長", factory_scope: "JS1", line_scope: "線槽", supplier_name: null, can_schedule: false, can_confirm_mo: true, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
-  { id: "staff-5", display_name: "李組長", department_id: "dept-6", department_name: "JSH廠務", job_title: "組長", factory_scope: "JSH", line_scope: "線架", supplier_name: null, can_schedule: false, can_confirm_mo: true, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
-  { id: "staff-6", display_name: "張倉管", department_id: "dept-7", department_name: "倉管", job_title: "廠務", factory_scope: "W3", line_scope: "ALL", supplier_name: null, can_schedule: false, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
-  { id: "staff-7", display_name: "黃業務", department_id: "dept-4", department_name: "業務課", job_title: "行政", factory_scope: "ALL", line_scope: "ALL", supplier_name: null, can_schedule: false, can_confirm_mo: false, can_order_supplier: false, can_approve_audit: false, can_reverse_tx: false, can_void_docs: false, can_manage_catalog: false, is_active: true },
-];
-
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
   if (!auth.ok) return auth.response;
   const isAdmin = auth.session.is_admin;
 
   if (!isSupabaseConfigured()) {
-    return NextResponse.json({
-      departments: FALLBACK_DEPARTMENTS,
-      jobTitles: FALLBACK_JOB_TITLES,
-      staff: FALLBACK_STAFF,
-      migrationRequired: false,
-    });
+    return NextResponse.json(
+      {
+        error: "尚未設定 Supabase",
+        departments: [],
+        jobTitles: [],
+        staff: [],
+        dispatchAssignments: [],
+        migrationRequired: false,
+      },
+      { status: 503 }
+    );
   }
 
   try {
@@ -273,13 +245,23 @@ export async function GET(req: NextRequest) {
     ]);
 
     if (deptRes.error || staffRes.error) {
-      return NextResponse.json({
-        departments: FALLBACK_DEPARTMENTS,
-        jobTitles: FALLBACK_JOB_TITLES,
-        staff: FALLBACK_STAFF,
-        dispatchAssignments: [],
-        migrationRequired: true,
-      });
+      const errMsg = deptRes.error?.message || staffRes.error?.message || "讀取人員與單位資料失敗";
+      const missingTable =
+        errMsg.includes("does not exist") ||
+        errMsg.includes("schema cache") ||
+        errMsg.includes("departments") ||
+        errMsg.includes("staff_members");
+      return NextResponse.json(
+        {
+          error: errMsg,
+          departments: [],
+          jobTitles: [],
+          staff: [],
+          dispatchAssignments: [],
+          migrationRequired: missingTable,
+        },
+        { status: 500 }
+      );
     }
 
     const deptMap = new Map<string, string>();
@@ -338,13 +320,18 @@ export async function GET(req: NextRequest) {
       migrationRequired: false,
       migration007Required: Boolean(dispatchRes.error),
     });
-  } catch {
-    return NextResponse.json({
-      departments: FALLBACK_DEPARTMENTS,
-      jobTitles: FALLBACK_JOB_TITLES,
-      staff: FALLBACK_STAFF,
-      migrationRequired: true,
-    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error: err instanceof Error ? err.message : "讀取人員與單位資料失敗",
+        departments: [],
+        jobTitles: [],
+        staff: [],
+        dispatchAssignments: [],
+        migrationRequired: false,
+      },
+      { status: 500 }
+    );
   }
 }
 

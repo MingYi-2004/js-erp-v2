@@ -37,20 +37,68 @@ export async function PATCH(
 
     const supabase = getSupabaseServerClient();
 
-    // 軟刪除作廢（槓掉留底，不硬刪）
+    // 軟刪除作廢（槓掉留底，不硬刪）：已全數出貨禁作廢；部分出貨僅結清取消剩餘未出量
     if (body.action === "void") {
       if (!session.is_admin && !session.can_void_docs) {
         return NextResponse.json({ error: "您的帳號無作廢單據權限" }, { status: 403 });
       }
+      const { data: currentRow, error: curErr } = await supabase
+        .from("reservations")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (curErr) return NextResponse.json({ error: curErr.message }, { status: 500 });
+      if (!currentRow) {
+        return NextResponse.json({ error: "找不到該筆預扣單" }, { status: 404 });
+      }
+      if (currentRow.is_voided) {
+        return NextResponse.json({ error: "此預扣單已作廢" }, { status: 400 });
+      }
+
+      const originalQty = Math.max(0, Number(currentRow.original_qty ?? 0));
+      const remainingQty = Math.max(0, Number(currentRow.remaining_qty ?? 0));
+      const shippedQty = Math.max(0, originalQty - remainingQty);
+
+      if (remainingQty <= 0 || currentRow.status === "已出完") {
+        return NextResponse.json(
+          {
+            error:
+              "此預扣單已全數出貨完成，不可作廢（如需更正帳務請先至「客戶取貨」撤銷出貨）",
+          },
+          { status: 400 }
+        );
+      }
+
+      const rawReason = (body.void_reason || "").trim();
+      const isPartialShipped = shippedQty > 0;
+      const finalVoidReason = isPartialShipped
+        ? rawReason
+          ? `${rawReason}（已出 ${shippedQty}，結清取消未出 ${remainingQty}）`
+          : `已出 ${shippedQty}，結清取消未出 ${remainingQty}`
+        : rawReason || "手動取消";
+
+      const voidPatch: Record<string, unknown> = {
+        is_voided: true,
+        remaining_qty: 0,
+        status: "已作廢",
+        voided_at: new Date().toISOString(),
+        voided_by: session.display_name,
+        void_reason: finalVoidReason,
+      };
+      if ("updated_at" in currentRow) {
+        voidPatch.updated_at = new Date().toISOString();
+      }
+      if (isPartialShipped) {
+        const stamp = getTaiwanStamp();
+        const tag = `[${stamp} ${session.display_name}作廢結清: 已出 ${shippedQty}、取消未出 ${remainingQty}]`;
+        const prevNote = String(currentRow.note || "").trim();
+        voidPatch.note = prevNote ? `${prevNote} ${tag}` : tag;
+      }
+
       const { data, error } = await supabase
         .from("reservations")
-        .update({
-          is_voided: true,
-          status: "已作廢",
-          voided_at: new Date().toISOString(),
-          voided_by: session.display_name,
-          void_reason: (body.void_reason || "").trim(),
-        })
+        .update(voidPatch)
         .eq("id", id)
         .select()
         .single();
@@ -59,8 +107,8 @@ export async function PATCH(
       await recordAuditLog(supabase, {
         ref_type: "reservation",
         ref_id: id,
-        action_label: "作廢預扣單",
-        detail_text: (body.void_reason || "").trim() || "手動取消",
+        action_label: isPartialShipped ? "部分出貨作廢結清" : "作廢預扣單",
+        detail_text: finalVoidReason,
         operator_name: session.display_name,
       });
       return NextResponse.json({ ok: true, item: data });

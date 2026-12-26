@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog, recordAuditLogsBatch } from "@/lib/auditLog";
-import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
+import { getTaiwanDateIso, getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
 import type { ProductionScheduleItem } from "@/types/erp";
 
 /**
@@ -179,7 +179,7 @@ export async function PATCH(req: NextRequest) {
           delivery_issue: "",
         })
         .in("id", ids)
-        .neq("shipping_status", "shipped");
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
@@ -209,7 +209,7 @@ export async function PATCH(req: NextRequest) {
           delivery_issue: "",
         })
         .in("id", ids)
-        .eq("shipping_status", "ready_dispatch");
+        .or("shipping_status.is.null,shipping_status.eq.ready_dispatch,shipping_status.eq.");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
@@ -238,7 +238,7 @@ export async function PATCH(req: NextRequest) {
           dispatch_order: 0,
         })
         .in("id", ids)
-        .neq("shipping_status", "shipped");
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
 
       if (!canDispatch) {
         query = query.eq("assigned_driver", session.display_name);
@@ -316,7 +316,7 @@ export async function PATCH(req: NextRequest) {
             : [];
 
         if (recipients.length > 0) {
-          const twToday = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+          const twToday = getTaiwanDateIso();
           const cust = firstSched?.customer_name || "未填客戶";
           const mo = firstSched?.shanghua_mo_no || "待補單號";
           const msgContent = `【外務配送異常（@生管）】客戶：${cust}｜單號：${mo}${

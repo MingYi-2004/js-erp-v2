@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { formatShortTime, getTodayIso } from "@/lib/taiwanTime";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
@@ -70,13 +71,6 @@ interface KioskShippingPanelProps {
   onJumpToBorrowedRepay?: (sourceIds: string[]) => void;
 }
 
-function getTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-}
-
 function isSameLocalDay(iso: string, todayIso: string): boolean {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return false;
@@ -84,15 +78,6 @@ function isSameLocalDay(iso: string, todayIso: string): boolean {
     d.getDate()
   ).padStart(2, "0")}`;
   return localIso === todayIso;
-}
-
-function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
-    2,
-    "0"
-  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function parseHistoryNote(note: string): { customerName: string; extraNote: string } {

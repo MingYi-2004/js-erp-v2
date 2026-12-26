@@ -16,6 +16,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { RecurringPoPanel } from "@/components/RecurringPoPanel";
+import { formatMmDd, getTodayIso } from "@/lib/taiwanTime";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -43,22 +44,6 @@ interface PoProductLine {
   query: string;
   results: CatalogItem[];
   searching: boolean;
-}
-
-function getTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-}
-
-function formatMmDd(iso?: string | null): string {
-  if (!iso) return "-";
-  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
-  if (m) return `${m[1]}/${m[2]}`;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function formatOrderTypeLabel(orderType?: string | null): string {

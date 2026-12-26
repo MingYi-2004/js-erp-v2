@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
+import { formatShortTime } from "@/lib/taiwanTime";
 import {
   Plus,
   Search,
@@ -53,17 +54,6 @@ interface StocktakePanelProps {
 }
 
 type ViewTab = "groups" | "entries" | "summary";
-
-function formatShortTime(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${m}/${day} ${hh}:${mm}`;
-}
 
 function getDefaultSessionTitle(): string {
   const now = new Date();

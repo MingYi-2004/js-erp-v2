@@ -20,6 +20,7 @@ interface ShipmentPhotoSectionProps {
   moNo?: string;
   shipDate?: string;
   canUpload: boolean;
+  canDelete?: boolean;
   isOnline: boolean;
   onPhotosChanged?: (count: number) => void;
 }
@@ -96,9 +97,11 @@ export function ShipmentPhotoSection({
   moNo = "",
   shipDate = "",
   canUpload,
+  canDelete,
   isOnline,
   onPhotosChanged,
 }: ShipmentPhotoSectionProps) {
+  const effectiveCanDelete = canDelete ?? canUpload;
   const isPcDevice = useIsPcDevice();
   const [photos, setPhotos] = useState<ShipmentPhotoItem[]>([]);
   const [pendingPreviews, setPendingPreviews] = useState<
@@ -391,7 +394,7 @@ export function ShipmentPhotoSection({
                 <span className="truncate">{p.uploaded_by}</span>
                 <span className="shrink-0 font-mono">{formatPhotoTime(p.created_at).slice(0, 5)}</span>
               </div>
-              {canUpload && (
+              {effectiveCanDelete && (
                 <button
                   type="button"
                   disabled={deleting}

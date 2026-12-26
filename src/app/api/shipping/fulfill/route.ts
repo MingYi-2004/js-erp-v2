@@ -10,13 +10,9 @@ import {
 } from "@/lib/casUpdates";
 import { stripActualShippedTag } from "@/lib/orderGrouping";
 import { cleanupSpawnedSchedulesOnUnship } from "@/lib/scheduleAutoRestock";
+import { getTaiwanDateIso } from "@/lib/taiwanTime";
 
 type AdjMode = "none" | "stock_add" | "new_schedule" | "borrow_customer" | "notify_planner";
-
-function getTaiwanTodayIso(): string {
-  const tw = new Date(Date.now() + 8 * 60 * 60 * 1000);
-  return tw.toISOString().slice(0, 10);
-}
 
 async function getSkuSiteAvailable(
   supabase: SupabaseClient,
@@ -404,7 +400,7 @@ export async function POST(req: NextRequest) {
           .from("production_schedules")
           .insert({
             factory_code: siteCode,
-            ship_date: r.due_date || getTaiwanTodayIso(),
+            ship_date: r.due_date || getTaiwanDateIso(),
             customer_name: r.customer_project || "臨單客戶",
             shanghua_mo_no: r.mo_no || r.sales_order_no || "",
             main_qty: isPart ? 0 : qty,
@@ -622,7 +618,7 @@ export async function POST(req: NextRequest) {
     let primarySku = "";
     let primarySite = defaultFactory;
     let primaryMoNo = "";
-    let primaryShipDate = new Date().toISOString().slice(0, 10);
+    let primaryShipDate = getTaiwanDateIso();
     const summaryParts: string[] = [];
     let negativeStockAlert: {
       sku: string;
@@ -856,7 +852,7 @@ export async function POST(req: NextRequest) {
       ]);
       const specText = catRes.data?.spec_summary || adjSku;
       const unitText = catRes.data?.unit || "支";
-      const todayTw = getTaiwanTodayIso();
+      const todayTw = getTaiwanDateIso();
       const msgContent = [
         `【外車配送庫存不足】`,
         `客戶：${customerName || "-"}${primaryMoNo ? `（單號 ${primaryMoNo}）` : ""}`,

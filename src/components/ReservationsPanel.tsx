@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { getTodayIso } from "@/lib/taiwanTime";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import {
@@ -101,14 +102,6 @@ interface ScheduleMatch {
   spec_note: string;
   delivery_method: string;
   sku: string;
-}
-
-function getTodayIso(): string {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
 }
 
 function makeIdempotencyKey(): string {

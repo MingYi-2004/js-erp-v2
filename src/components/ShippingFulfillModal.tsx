@@ -15,6 +15,7 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { getTodayIso } from "@/lib/taiwanTime";
 import {
   DEFAULT_SITES,
   getSiteLabel,
@@ -69,13 +70,6 @@ interface ShippingFulfillModalProps {
   onClose: () => void;
   onSuccess: (summary: string) => void;
   onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
-}
-
-function getTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
 }
 
 export function ShippingFulfillModal({

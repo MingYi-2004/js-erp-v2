@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
+import { formatDateTimeShort } from "@/lib/taiwanTime";
 import {
   Calendar,
   Factory,
@@ -202,15 +203,10 @@ const NAV_ITEMS: NavItem[] = [
 const DEFAULT_MOBILE_BAR_IDS: NavTabId[] = ["catalog", "inventory", "calendar", "schedules", "comms"];
 const MAX_MOBILE_BAR_ITEMS = 5;
 
-const DEPARTMENTS = ["全部單位", "管理部", "生管課", "行政課", "業務課", "JS1廠務", "JSH廠務", "倉管", "外務"] as const;
-
-const DEMO_COLLEAGUES: ColleagueOption[] = [];
-
 const RIGHT_PANEL_KEY = "js_erp_v2_right_panel_open";
 const RIGHT_PANEL_WIDTH_KEY = "js_erp_v2_right_panel_width";
 const RIGHT_PANEL_MIN_WIDTH = 300;
 const RIGHT_PANEL_DEFAULT_WIDTH = 384;
-const CURRENT_USER_NAME = "";
 const BASIC_VISIBLE_TABS: NavTabId[] = ["catalog", "calendar", "comms"];
 const PC_AUTO_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
 const PTR_THRESHOLD_PX = 54;
@@ -233,17 +229,6 @@ function getNowTimeDisplay(): string {
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
   return `${y}/${m}/${d} ${hh}:${mm}`;
-}
-
-function formatDateTimeShort(iso: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${m}/${day} ${hh}:${mm}`;
 }
 
 function formatDateYmd(iso?: string | null): string {
@@ -311,7 +296,7 @@ export function ErpAppShell() {
   const [currentAccountHasPassword, setCurrentAccountHasPassword] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
-  const currentUserName = sessionUser?.display_name || CURRENT_USER_NAME;
+  const currentUserName = sessionUser?.display_name || "";
   const isAdminAccount = Boolean(sessionUser?.is_admin);
   const canEditSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_catalog);
   const canVoidDocs = Boolean(sessionUser?.is_admin || sessionUser?.can_void_docs);
@@ -1934,7 +1919,7 @@ export function ErpAppShell() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               tx_id: tx.id,
-              operator_name: CURRENT_USER_NAME,
+              operator_name: currentUserName,
               reason: trimmedReason,
             }),
           });
@@ -2087,10 +2072,15 @@ export function ErpAppShell() {
   };
 
   const handleVoidReservation = (r: ReservationItem) => {
+    const shippedQty = Math.max(0, (r.original_qty ?? 0) - (r.remaining_qty ?? 0));
+    const voidMessage =
+      shippedQty > 0
+        ? `「${r.customer_project} · ${r.sku}」已出貨 ${shippedQty}，作廢將僅結清取消剩餘未出 ${r.remaining_qty}（已出貨帳務不受影響），確定作廢嗎？`
+        : `確定要作廢「${r.customer_project} · ${r.sku}」預扣單嗎？紀錄將保留並加上刪除線。`;
     setNoticeState({
       open: true,
       mode: "prompt",
-      message: `確定要作廢「${r.customer_project} · ${r.sku}」預扣單嗎？紀錄將保留並加上刪除線。`,
+      message: voidMessage,
       placeholder: "輸入作廢原因",
       confirmText: "確定作廢",
       cancelText: "取消",
@@ -2191,7 +2181,7 @@ export function ErpAppShell() {
             department: s.department_name || "未分配",
             jobTitle: s.job_title || "",
           }))
-      : DEMO_COLLEAGUES;
+      : [];
 
   const executeSubmitQuickComms = async (effectiveBroadcast: boolean, allowEmpty: boolean) => {
     setCommsSending(true);
@@ -2543,7 +2533,7 @@ export function ErpAppShell() {
                           修改數量
                         </button>
                       )}
-                      {canVoidDocs && (
+                      {canVoidDocs && it.remaining_qty > 0 && it.status !== "已出完" && (
                         <button
                           type="button"
                           onClick={() => handleVoidReservation(it)}
@@ -2725,7 +2715,7 @@ export function ErpAppShell() {
                 修改預扣單
               </button>
             )}
-            {canVoidDocs && (
+            {canVoidDocs && r.remaining_qty > 0 && r.status !== "已出完" && (
               <button
                 type="button"
                 onClick={() => handleVoidReservation(r)}
@@ -4802,6 +4792,7 @@ export function ErpAppShell() {
             ) : activeTab === "carrier_delivery" ? (
               <CarrierDeliveryPanel
                 sites={activeSites}
+                isAdmin={isAdminAccount}
                 canOperateCarrier={canExternalCarrier}
                 canViewCarriers={canViewCarriers}
                 canManageCarriers={canManageCarriers}

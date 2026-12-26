@@ -60,3 +60,42 @@ export function getTaiwanDateOffsetIso(daysOffset: number): string {
   const target = new Date(Date.now() + daysOffset * 24 * 60 * 60 * 1000);
   return getTaiwanDateIso(target);
 }
+
+/** 今日 YYYY-MM-DD（台灣時區，前／後端共用） */
+export function getTodayIso(): string {
+  return getTaiwanDateIso();
+}
+
+/** MM/DD HH:mm（台灣時區；空值回傳 "-"） */
+export function formatDateTimeShort(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const p = getTaiwanDateParts(d);
+  return `${p.month}/${p.day} ${p.hour}:${p.minute}`;
+}
+
+/** YYYY/MM/DD HH:mm（台灣時區；空值回傳 "-"，供稽核與資料管理跨年檢視用） */
+export function formatDateTimeWithYear(iso?: string | null): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const p = getTaiwanDateParts(d);
+  return `${p.year}/${p.month}/${p.day} ${p.hour}:${p.minute}`;
+}
+
+/** MM/DD HH:mm 別名（與 formatDateTimeShort 共用實作） */
+export function formatShortTime(iso?: string | null): string {
+  return formatDateTimeShort(iso);
+}
+
+/** MM/DD（優先直讀 YYYY-MM-DD 前綴避免時區偏移） */
+export function formatMmDd(iso?: string | null, emptyFallback = "-"): string {
+  if (!iso) return emptyFallback;
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
+  if (m) return `${m[1]}/${m[2]}`;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
+  const p = getTaiwanDateParts(d);
+  return `${p.month}/${p.day}`;
+}

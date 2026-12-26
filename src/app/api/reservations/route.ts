@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
+import {
+  fetchAllSupabaseRows,
+  getActiveSiteSets,
+  requireStaff,
+  requireStaffPerm,
+} from "@/lib/serverAuth";
 import { getBomMap } from "@/lib/bom";
 import type { ReservationItem, SiteCode } from "@/types/erp";
 
@@ -19,20 +24,47 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = getSupabaseServerClient();
-    let query = supabase
-      .from("reservations")
-      .select("*")
-      .order("due_date", { ascending: true })
-      .order("created_at", { ascending: false });
 
-    if (!includeVoided) query = query.eq("is_voided", false);
-    if (activeOnly) query = query.eq("is_voided", false).gt("remaining_qty", 0);
-    if (moNoFilter) query = query.eq("mo_no", moNoFilter);
+    // 進行中未出完預扣單完整讀取（避免因歷史已出完／作廢單據過多而被截斷遺漏）
+    const { data: activeRows, error: activeErr } = await fetchAllSupabaseRows<ReservationItem>(
+      (from, to) => {
+        let q = supabase
+          .from("reservations")
+          .select("*")
+          .eq("is_voided", false)
+          .gt("remaining_qty", 0)
+          .order("due_date", { ascending: true })
+          .order("created_at", { ascending: false });
+        if (moNoFilter) q = q.eq("mo_no", moNoFilter);
+        return q.range(from, to);
+      }
+    );
+    if (activeErr) throw new Error(activeErr.message);
 
-    const { data, error } = await query.limit(500);
-    if (error) throw error;
+    let historicalRows: ReservationItem[] = [];
+    if (!activeOnly) {
+      let histQuery = supabase
+        .from("reservations")
+        .select("*")
+        .order("due_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(300);
+      if (!includeVoided) {
+        histQuery = histQuery.eq("is_voided", false).lte("remaining_qty", 0);
+      } else {
+        histQuery = histQuery.or("remaining_qty.lte.0,is_voided.eq.true");
+      }
+      if (moNoFilter) histQuery = histQuery.eq("mo_no", moNoFilter);
+      const { data: histData, error: histErr } = await histQuery;
+      if (histErr) throw histErr;
+      historicalRows = (histData ?? []) as ReservationItem[];
+    }
 
-    const rows = (data ?? []) as ReservationItem[];
+    const rowMap = new Map<string, ReservationItem>();
+    for (const r of [...activeRows, ...historicalRows]) {
+      rowMap.set(r.id, r);
+    }
+    const rows = Array.from(rowMap.values());
     const skus = Array.from(new Set(rows.map((r) => r.sku)));
     const specMap = new Map<string, { spec_summary: string; unit: string }>();
     const onHandBySkuSite = new Map<string, number>();

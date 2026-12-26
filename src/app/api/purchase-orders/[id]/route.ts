@@ -111,8 +111,39 @@ export async function PATCH(
       patch.voided_by = session.display_name;
       patch.void_reason = reason;
     } else {
+      const { data: currentPo, error: curErr } = await supabase
+        .from("purchase_orders")
+        .select("id, ordered_qty, received_qty, is_voided, is_closed")
+        .eq("id", id)
+        .maybeSingle();
+      if (curErr) {
+        return NextResponse.json({ error: curErr.message }, { status: 500 });
+      }
+      if (!currentPo) {
+        return NextResponse.json({ error: "找不到該筆協力廠訂單" }, { status: 404 });
+      }
+      if (currentPo.is_voided) {
+        return NextResponse.json({ error: "已作廢訂單無法修改" }, { status: 400 });
+      }
+
       if (body.due_date) patch.due_date = body.due_date;
-      if (body.ordered_qty && body.ordered_qty > 0) patch.ordered_qty = body.ordered_qty;
+      if (body.ordered_qty !== undefined) {
+        const nextQty = Number(body.ordered_qty);
+        const receivedQty = Math.max(0, Number(currentPo.received_qty ?? 0));
+        if (!Number.isInteger(nextQty) || nextQty <= 0) {
+          return NextResponse.json({ error: "下訂數量必須為正整數" }, { status: 400 });
+        }
+        if (nextQty < receivedQty) {
+          return NextResponse.json(
+            { error: `新下訂量（${nextQty}）不可小於已進貨量（${receivedQty}）` },
+            { status: 400 }
+          );
+        }
+        patch.ordered_qty = nextQty;
+        if (receivedQty > 0 && nextQty === receivedQty) {
+          patch.is_closed = true;
+        }
+      }
       if (body.order_type) patch.order_type = body.order_type;
       if (body.supplier_note !== undefined) patch.supplier_note = body.supplier_note.trim();
       if (body.internal_note !== undefined) patch.internal_note = body.internal_note.trim();

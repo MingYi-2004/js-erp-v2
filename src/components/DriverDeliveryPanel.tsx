@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
+import { formatDateTimeShort } from "@/lib/taiwanTime";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
 import {
   ShippingFulfillModal,
@@ -59,16 +60,6 @@ interface DriverDeliveryPanelProps {
 }
 
 type DriverSubTab = "assigned" | "unassigned" | "shipped";
-
-function formatDateTimeShort(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
-    2,
-    "0"
-  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 export function DriverDeliveryPanel({
   sites,

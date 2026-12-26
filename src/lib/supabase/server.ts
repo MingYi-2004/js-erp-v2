@@ -6,8 +6,12 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(url && key && !url.includes("your-project-ref"));
 }
 
+let cachedClient: SupabaseClient | null = null;
+let cachedConfigKey = "";
+
 /**
  * 伺服器端專用 Supabase Client（強制僅使用 SUPABASE_SERVICE_ROLE_KEY，絕不降級退回 ANON_KEY）
+ * 透過模組級單例重用連線與內部物件，避免每次 API 請求重複 createClient() 造成記憶體與連線池負擔
  */
 export function getSupabaseServerClient(): SupabaseClient {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
@@ -19,10 +23,17 @@ export function getSupabaseServerClient(): SupabaseClient {
     );
   }
 
-  return createClient(url, key, {
+  const configKey = `${url}::${key}`;
+  if (cachedClient && cachedConfigKey === configKey) {
+    return cachedClient;
+  }
+
+  cachedClient = createClient(url, key, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
     },
   });
+  cachedConfigKey = configKey;
+  return cachedClient;
 }

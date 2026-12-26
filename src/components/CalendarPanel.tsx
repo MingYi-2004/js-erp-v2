@@ -11,6 +11,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
+import { getTodayIso } from "@/lib/taiwanTime";
 import { getScheduleStatusLabel, getScheduleStatusTextClass } from "@/lib/scheduleStatus";
 import { groupPurchaseOrders } from "@/lib/orderGrouping";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
@@ -27,13 +28,6 @@ const WEEK_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
 
 function formatMonthParam(year: number, monthIndex: number): string {
   return `${year}-${String(monthIndex + 1).padStart(2, "0")}`;
-}
-
-function getTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
 }
 
 interface CalendarPanelProps {

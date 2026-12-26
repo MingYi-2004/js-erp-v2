@@ -14,6 +14,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { formatDateTimeWithYear as formatDateTimeShort } from "@/lib/taiwanTime";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import type { DocumentAuditLogItem } from "@/lib/auditLog";
@@ -61,18 +62,6 @@ function getMonthRange(year: number, monthIndex: number): { from: string; to: st
   const lastDay = new Date(year, monthIndex + 1, 0).getDate();
   const to = `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
   return { from, to };
-}
-
-function formatDateTimeShort(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(
-    d.getDate()
-  ).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(
-    2,
-    "0"
-  )}`;
 }
 
 interface DataManagementPanelProps {

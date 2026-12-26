@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import { getTaiwanDateIso } from "@/lib/taiwanTime";
 import { DEFAULT_SITES, type SiteItem, type StocktakeEntryItem } from "@/types/erp";
 
 interface CatalogExportRow {
@@ -337,7 +338,7 @@ export async function GET(req: NextRequest) {
     const rawTitle =
       (sessionRes.data as { title?: string } | null)?.title?.replace(/[\\/:*?"<>|]/g, "_") ||
       "靖聖全品項盤點表";
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getTaiwanDateIso();
     const filename = encodeURIComponent(`${rawTitle}_${today}.xlsx`);
 
     return new NextResponse(new Uint8Array(buf), {

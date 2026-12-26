@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { canSessionViewTab, requireAnySession, requireStaffPerm } from "@/lib/serverAuth";
+import {
+  canSessionViewTab,
+  fetchAllSupabaseRows,
+  requireAnySession,
+  requireStaffPerm,
+} from "@/lib/serverAuth";
 import { getTaiwanCompactDate, getTaiwanDateIso } from "@/lib/taiwanTime";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
 
@@ -43,31 +48,55 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = getSupabaseServerClient();
-    let query = supabase
-      .from("purchase_orders")
-      .select("*")
-      .order("due_date", { ascending: true })
-      .order("created_at", { ascending: false })
-      .limit(300);
 
-    if (!includeVoided) {
-      query = query.eq("is_voided", false);
-    }
-    if (pendingOnly) {
-      query = query.eq("is_closed", false);
-    }
-    if (supplier) {
-      query = query.eq("supplier_name", supplier);
+    // 進行中未結案單據完整讀取（不因歷史已結案筆數累積而被截斷）
+    const { data: activeRows, error: activeErr } = await fetchAllSupabaseRows<
+      Record<string, unknown>
+    >((from, to) => {
+      let q = supabase
+        .from("purchase_orders")
+        .select("*")
+        .eq("is_voided", false)
+        .eq("is_closed", false)
+        .order("due_date", { ascending: true })
+        .order("created_at", { ascending: false });
+      if (supplier) q = q.eq("supplier_name", supplier);
+      return q.range(from, to);
+    });
+    if (activeErr) throw new Error(activeErr.message);
+
+    let historicalRows: Array<Record<string, unknown>> = [];
+    if (!pendingOnly) {
+      let histQuery = supabase
+        .from("purchase_orders")
+        .select("*")
+        .order("due_date", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(300);
+      if (!includeVoided) {
+        histQuery = histQuery.eq("is_voided", false).eq("is_closed", true);
+      } else {
+        histQuery = histQuery.or("is_closed.eq.true,is_voided.eq.true");
+      }
+      if (supplier) histQuery = histQuery.eq("supplier_name", supplier);
+      const { data: histData, error: histErr } = await histQuery;
+      if (histErr) throw histErr;
+      historicalRows = (histData ?? []) as Array<Record<string, unknown>>;
     }
 
-    const { data, error } = await query;
-    if (error) throw error;
+    const mergedMap = new Map<string, Record<string, unknown>>();
+    for (const r of [...activeRows, ...historicalRows]) {
+      mergedMap.set(String(r.id), r);
+    }
+    const mergedRows = Array.from(mergedMap.values());
 
-    const rows = (data ?? []).filter((r) =>
-      pendingOnly ? !r.is_voided && (r.received_qty ?? 0) < (r.ordered_qty ?? 0) : true
+    const rows = mergedRows.filter((r) =>
+      pendingOnly
+        ? !Boolean(r.is_voided) && Number(r.received_qty ?? 0) < Number(r.ordered_qty ?? 0)
+        : true
     );
 
-    const skus = Array.from(new Set(rows.map((r) => r.sku)));
+    const skus = Array.from(new Set(rows.map((r) => String(r.sku || "")).filter(Boolean)));
     const specMap = new Map<string, { spec_summary: string; unit: string }>();
 
     if (skus.length > 0) {
@@ -80,14 +109,19 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const enriched = rows.map((r) => ({
-      ...r,
-      // 協力廠帳號存取時，後端直接清空內部備註，避免透過 API JSON 外洩
-      internal_note: isSupplier ? "" : r.internal_note ?? "",
-      remaining_qty: Math.max(0, (r.ordered_qty ?? 0) - (r.received_qty ?? 0)),
-      spec_summary: specMap.get(r.sku)?.spec_summary || "",
-      unit: specMap.get(r.sku)?.unit || "支",
-    }));
+    const enriched = rows.map((r) => {
+      const sku = String(r.sku || "");
+      const ordered = Number(r.ordered_qty ?? 0);
+      const received = Number(r.received_qty ?? 0);
+      return {
+        ...r,
+        // 協力廠帳號存取時，後端直接清空內部備註，避免透過 API JSON 外洩
+        internal_note: isSupplier ? "" : String(r.internal_note ?? ""),
+        remaining_qty: Math.max(0, ordered - received),
+        spec_summary: specMap.get(sku)?.spec_summary || "",
+        unit: specMap.get(sku)?.unit || "支",
+      };
+    });
 
     return NextResponse.json({ items: enriched });
   } catch (err) {

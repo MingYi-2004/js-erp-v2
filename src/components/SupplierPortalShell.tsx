@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
+import { formatMmDd, getTodayIso } from "@/lib/taiwanTime";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
 import {
   groupPurchaseOrders,
@@ -28,22 +29,6 @@ import type { PurchaseOrderItem, SupplierItem } from "@/types/erp";
 type PortalMenu = "orders" | "calendar";
 
 const WEEK_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
-
-function getTodayIso(): string {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-}
-
-function formatMmDd(iso?: string | null): string {
-  if (!iso) return "-";
-  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(iso);
-  if (m) return `${m[1]}/${m[2]}`;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
-}
 
 function formatDateYmd(iso?: string | null): string {
   if (!iso) return "-";

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatMmDd as formatMmDdShared } from "@/lib/taiwanTime";
 import {
   Plus,
   ChevronLeft,
@@ -174,10 +175,7 @@ function formatShortDate(iso?: string | null): string {
 }
 
 function formatMmDd(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
+  return formatMmDdShared(iso, "");
 }
 
 const ELBOW_PATTERN =

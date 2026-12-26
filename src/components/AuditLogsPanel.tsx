@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, History, Loader2, AlertCircle } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { formatDateTimeWithYear as formatDateTimeShort } from "@/lib/taiwanTime";
 import type { DocumentAuditLogItem } from "@/lib/auditLog";
 import type { StaffMemberItem } from "@/types/erp";
 
@@ -25,17 +26,6 @@ function refTypeLabel(t: string): string {
   if (t === "po") return "協力廠單";
   if (t === "system") return "系統設定";
   return t;
-}
-
-function formatDateTimeShort(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(
-    d.getDate()
-  ).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(
-    d.getMinutes()
-  ).padStart(2, "0")}`;
 }
 
 export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {

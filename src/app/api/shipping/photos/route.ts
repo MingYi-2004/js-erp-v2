@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { getTaiwanDateIso } from "@/lib/taiwanTime";
 
 const BUCKET_NAME = "shipment-photos";
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10MB 防護上限（前端已自動壓縮約 200~400KB）
@@ -30,11 +31,6 @@ function sanitizeAsciiSegment(raw: string, fallback: string): string {
     .replace(/[^A-Za-z0-9_-]+/g, "")
     .slice(0, 32);
   return cleaned || fallback;
-}
-
-function getTaiwanDateIso(): string {
-  const tw = new Date(Date.now() + 8 * 60 * 60 * 1000);
-  return tw.toISOString().slice(0, 10);
 }
 
 /**
@@ -312,6 +308,7 @@ export async function DELETE(req: NextRequest) {
     let targetPath = storagePathInput;
     let refScheduleId = id;
     let folderLabel = "";
+    const linkedScheduleIds = new Set<string>();
 
     if (id) {
       const { data: row } = await supabase
@@ -323,6 +320,37 @@ export async function DELETE(req: NextRequest) {
         targetPath = String(row.storage_path || targetPath);
         refScheduleId = String(row.schedule_id || id);
         folderLabel = String(row.folder_label || "");
+        if (row.schedule_id) linkedScheduleIds.add(String(row.schedule_id));
+      }
+    }
+
+    if (targetPath) {
+      const { data: siblings } = await supabase
+        .from("shipment_photos")
+        .select("schedule_id, folder_label")
+        .eq("storage_path", targetPath);
+      for (const s of siblings ?? []) {
+        if (s.schedule_id) linkedScheduleIds.add(String(s.schedule_id));
+        if (!folderLabel && s.folder_label) folderLabel = String(s.folder_label);
+      }
+    }
+
+    // 存證防竄改：已裝車出廠之外車單照片禁止一般員工直接刪除（須先撤銷出廠或由最高管理者處理）
+    if (!auth.session.is_admin && linkedScheduleIds.size > 0) {
+      const { data: shippedRows } = await supabase
+        .from("production_schedules")
+        .select("id")
+        .in("id", Array.from(linkedScheduleIds))
+        .eq("shipping_status", "shipped")
+        .limit(1);
+      if (shippedRows && shippedRows.length > 0) {
+        return NextResponse.json(
+          {
+            error:
+              "此出貨單已裝車出廠，不可直接刪除存證照片（請先撤銷出廠或聯繫管理者處理）",
+          },
+          { status: 403 }
+        );
       }
     }
 

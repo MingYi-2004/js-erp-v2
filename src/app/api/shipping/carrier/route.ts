@@ -138,7 +138,7 @@ export async function PATCH(req: NextRequest) {
           updated_at: new Date().toISOString(),
         })
         .in("id", ids)
-        .neq("shipping_status", "shipped");
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
@@ -181,7 +181,7 @@ export async function PATCH(req: NextRequest) {
           ...(note ? { dispatch_note: note } : {}),
         })
         .in("id", ids)
-        .neq("shipping_status", "shipped");
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
@@ -222,7 +222,7 @@ export async function PATCH(req: NextRequest) {
           carrier_plate: "",
         })
         .in("id", ids)
-        .neq("shipping_status", "shipped");
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 

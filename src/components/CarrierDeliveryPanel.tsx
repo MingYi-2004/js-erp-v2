@@ -39,6 +39,7 @@ const CarrierPhotoArchiveSection = dynamic(
   }
 );
 import { useIsPcDevice, useIsPhoneDevice } from "@/lib/deviceCheck";
+import { formatDateTimeShort } from "@/lib/taiwanTime";
 import {
   ShippingFulfillModal,
   type FulfillTarget,
@@ -73,6 +74,7 @@ interface CarrierScheduleItem extends ProductionScheduleItem {
 
 interface CarrierDeliveryPanelProps {
   sites: SiteItem[];
+  isAdmin?: boolean;
   canOperateCarrier: boolean;
   canViewCarriers?: boolean;
   canManageCarriers?: boolean;
@@ -84,16 +86,6 @@ interface CarrierDeliveryPanelProps {
   refreshSignal: number;
   onChanged: () => void;
   onJumpToBorrowedRepay?: (sourceIds: string[]) => void;
-}
-
-function formatDateTimeShort(iso?: string | null): string {
-  if (!iso) return "-";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
-    2,
-    "0"
-  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function parseVendorPhones(raw?: string | null): string[] {
@@ -110,6 +102,7 @@ function formatDialHref(phone: string): string {
 
 export function CarrierDeliveryPanel({
   sites,
+  isAdmin = false,
   canOperateCarrier,
   canViewCarriers = false,
   canManageCarriers = false,
@@ -1298,13 +1291,19 @@ export function CarrierDeliveryPanel({
               />
             )}
 
-            {/* 裝車出貨拍照與雲端分類資料夾歸檔（待裝車與已出廠皆可拍照／補拍檢視） */}
+            {/* 裝車出貨拍照與雲端分類資料夾歸檔（待裝車與已出廠皆可拍照／補拍檢視；已出廠照片僅管理者可刪） */}
             <ShipmentPhotoSection
               scheduleIds={activeOrder.items.map((x) => x.id)}
               customerName={activeOrder.customer_name}
               moNo={activeOrder.shanghua_mo_no || ""}
               shipDate={activeOrder.ship_date}
               canUpload={canOperateCarrier || canAssignCarrier}
+              canDelete={
+                (canOperateCarrier || canAssignCarrier) &&
+                (isAdmin ||
+                  (subTab !== "shipped" &&
+                    !activeOrder.items.some((x) => x.shipping_status === "shipped")))
+              }
               isOnline={isOnline}
               onPhotosChanged={(nextCount) => {
                 const targetIds = new Set(activeOrder.items.map((x) => x.id));

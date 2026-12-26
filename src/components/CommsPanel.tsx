@@ -21,6 +21,7 @@ import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
 import { detectIsPcBrowser } from "@/lib/deviceCheck";
+import { formatShortTime } from "@/lib/taiwanTime";
 import {
   COMMS_GENERAL_COOLDOWN_SEC,
   COMMS_GENERAL_MAX_RECIPIENTS,
@@ -47,15 +48,6 @@ import type {
 type CommsTab = "messages" | "memos";
 
 const TIME_PERIODS = ["不限", "上午", "下午", "指定時間"] as const;
-
-function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return `${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(
-    2,
-    "0"
-  )} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
 
 interface CommsPanelProps {
   operatorName: string;
