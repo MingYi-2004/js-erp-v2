@@ -18,11 +18,26 @@ import {
   Camera,
   FolderArchive,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
-import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
 import { LinkedAccessoriesSection } from "@/components/LinkedAccessoriesSection";
+
+const CarrierPhotoArchiveSection = dynamic(
+  () =>
+    import("@/components/CarrierPhotoArchiveSection").then(
+      (m) => m.CarrierPhotoArchiveSection
+    ),
+  {
+    loading: () => (
+      <div className="flex items-center justify-center py-10 text-xs text-[var(--muted-foreground)]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        載入照片歸檔工具中...
+      </div>
+    ),
+  }
+);
 import { useIsPcDevice, useIsPhoneDevice } from "@/lib/deviceCheck";
 import {
   ShippingFulfillModal,
@@ -1736,7 +1751,7 @@ export function CarrierDeliveryPanel({
           </button>
         }
       >
-        <CarrierPhotoArchiveSection isAdmin={false} embeddedCard={false} />
+        {photoArchiveOpen && <CarrierPhotoArchiveSection isAdmin={false} embeddedCard={false} />}
       </SafeFormModal>
 
       {/* === 轉單刪除已上傳照片防呆二次確認 === */}

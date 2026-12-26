@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useRef } from "react";
 import {
   Search,
   RotateCcw,
@@ -94,6 +94,7 @@ export function CatalogLookupPanel({
   const [facets, setFacets] = useState<FacetsState>(INITIAL_FACETS);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CatalogSearchResponse | null>(null);
+  const lastQuerySigRef = useRef("");
 
   useEffect(() => {
     try {
@@ -209,45 +210,50 @@ export function CatalogLookupPanel({
   ]);
 
   const fetchCatalog = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        pageSize: "50",
-        stockableOnly: String(stockableOnly),
-        natureOrder: naturePrefs.order.join(","),
-      });
-      if (debouncedQ) params.set("q", debouncedQ);
-      if (nature) params.set("nature", nature);
-      if (!nature && naturePrefs.hidden.length > 0) {
-        params.set("hiddenNatures", naturePrefs.hidden.join(","));
-      }
-      if (attribute) params.set("attribute", attribute);
-      if (material) params.set("material", material);
-      if (w1) params.set("w1", w1);
-      if (h) params.set("h", h);
-      if (bodyThickness) params.set("bodyThickness", bodyThickness);
-      if (formType) params.set("formType", formType);
-      if (bodyStructure) params.set("bodyStructure", bodyStructure);
-      if (coverOption) params.set("coverOption", coverOption);
-      if (surface) params.set("surface", surface);
-      if (rungSpacing) params.set("rungSpacing", rungSpacing);
+    const params = new URLSearchParams({
+      page: String(page),
+      pageSize: "50",
+      stockableOnly: String(stockableOnly),
+      natureOrder: naturePrefs.order.join(","),
+    });
+    if (debouncedQ) params.set("q", debouncedQ);
+    if (nature) params.set("nature", nature);
+    if (!nature && naturePrefs.hidden.length > 0) {
+      params.set("hiddenNatures", naturePrefs.hidden.join(","));
+    }
+    if (attribute) params.set("attribute", attribute);
+    if (material) params.set("material", material);
+    if (w1) params.set("w1", w1);
+    if (h) params.set("h", h);
+    if (bodyThickness) params.set("bodyThickness", bodyThickness);
+    if (formType) params.set("formType", formType);
+    if (bodyStructure) params.set("bodyStructure", bodyStructure);
+    if (coverOption) params.set("coverOption", coverOption);
+    if (surface) params.set("surface", surface);
+    if (rungSpacing) params.set("rungSpacing", rungSpacing);
 
-      const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
+    const querySig = params.toString();
+    const isSilent = lastQuerySigRef.current === querySig;
+    lastQuerySigRef.current = querySig;
+    if (!isSilent) setLoading(true);
+    try {
+      const res = await fetch(`/api/catalog?${querySig}`, { cache: "no-store" });
       const json = (await res.json()) as CatalogSearchResponse;
       setResult(json);
     } catch {
-      setResult({
-        configured: true,
-        items: [],
-        total: 0,
-        page,
-        pageSize: 50,
-        elapsedMs: 0,
-        error: "無法連線，請檢查網路",
-      });
+      if (!isSilent) {
+        setResult({
+          configured: true,
+          items: [],
+          total: 0,
+          page,
+          pageSize: 50,
+          elapsedMs: 0,
+          error: "無法連線，請檢查網路",
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!isSilent) setLoading(false);
     }
   }, [
     page,

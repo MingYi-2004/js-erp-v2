@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   Calendar,
   Factory,
@@ -45,8 +46,7 @@ import {
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
-import { StocktakePanel } from "@/components/StocktakePanel";
-import { AuditLogsPanel } from "@/components/AuditLogsPanel";
+import { detectIsPcBrowser } from "@/lib/deviceCheck";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -91,10 +91,34 @@ import { ReservationsPanel } from "@/components/ReservationsPanel";
 import { KioskShippingPanel, type PickupSchedule } from "@/components/KioskShippingPanel";
 import { CalendarPanel } from "@/components/CalendarPanel";
 import { SuppliersPanel } from "@/components/SuppliersPanel";
-import { SupplierPortalShell } from "@/components/SupplierPortalShell";
 import { CommsPanel } from "@/components/CommsPanel";
-import { AdminPanel } from "@/components/AdminPanel";
 import { LoginScreen } from "@/components/LoginScreen";
+
+function DynamicModuleLoading({ label }: { label: string }) {
+  return (
+    <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 flex items-center justify-center text-xs text-[var(--muted-foreground)]">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin text-[var(--primary)]" />
+      載入{label}模組中...
+    </div>
+  );
+}
+
+const StocktakePanel = dynamic(
+  () => import("@/components/StocktakePanel").then((m) => m.StocktakePanel),
+  { loading: () => <DynamicModuleLoading label="半年度盤點" /> }
+);
+const AuditLogsPanel = dynamic(
+  () => import("@/components/AuditLogsPanel").then((m) => m.AuditLogsPanel),
+  { loading: () => <DynamicModuleLoading label="稽核紀錄" /> }
+);
+const AdminPanel = dynamic(
+  () => import("@/components/AdminPanel").then((m) => m.AdminPanel),
+  { loading: () => <DynamicModuleLoading label="權限管理" /> }
+);
+const SupplierPortalShell = dynamic(
+  () => import("@/components/SupplierPortalShell").then((m) => m.SupplierPortalShell),
+  { loading: () => <DynamicModuleLoading label="協力廠專區" /> }
+);
 import { PasswordModal } from "@/components/PasswordModal";
 import type { SessionPayload } from "@/lib/auth";
 import { StockActionModal } from "@/components/StockActionModal";
@@ -188,6 +212,8 @@ const RIGHT_PANEL_MIN_WIDTH = 300;
 const RIGHT_PANEL_DEFAULT_WIDTH = 384;
 const CURRENT_USER_NAME = "";
 const BASIC_VISIBLE_TABS: NavTabId[] = ["catalog", "calendar", "comms"];
+const PC_AUTO_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
+const PTR_THRESHOLD_PX = 54;
 
 function getTaiwanTodayDisplay(): string {
   const now = new Date();
@@ -434,23 +460,55 @@ export function ErpAppShell() {
   const [carrierRefreshSignal, setCarrierRefreshSignal] = useState(0);
   const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
+  // 記錄最後同步時間（供電腦版切回視窗超過 2 分鐘自動靜默更新判斷）
+  const lastSyncAtRef = useRef<number>(Date.now());
+  const activeTabRef = useRef<NavTabId>(activeTab);
+  activeTabRef.current = activeTab;
+  const focusedSkuRef = useRef<string | null>(null);
+
+  // 手機／平板端：頂部下拉靜默更新（Pull-to-Refresh，僅於清單置頂且無彈窗時啟用）
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+  const [ptrDistance, setPtrDistance] = useState(0);
+  const [ptrRefreshing, setPtrRefreshing] = useState(false);
+  const ptrDistanceRef = useRef(0);
+  const ptrTouchRef = useRef<{
+    startX: number;
+    startY: number;
+    armed: boolean;
+    pulling: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    lastSyncAtRef.current = Date.now();
+  }, [activeTab]);
+
+  const bumpTabRefreshSignal = useCallback((tab: NavTabId) => {
+    if (tab === "catalog") setCatalogRefreshSignal((n) => n + 1);
+    else if (tab === "inventory") setInventoryRefreshSignal((n) => n + 1);
+    else if (tab === "stocktake") setStocktakeRefreshSignal((n) => n + 1);
+    else if (tab === "calendar") setCalendarRefreshSignal((n) => n + 1);
+    else if (tab === "schedules") setScheduleRefreshSignal((n) => n + 1);
+    else if (tab === "stock_plan") setStockPlanRefreshSignal((n) => n + 1);
+    else if (tab === "reservations") setReservationRefreshSignal((n) => n + 1);
+    else if (tab === "kiosk") setKioskRefreshSignal((n) => n + 1);
+    else if (tab === "driver_delivery") setDriverRefreshSignal((n) => n + 1);
+    else if (tab === "carrier_delivery") setCarrierRefreshSignal((n) => n + 1);
+    else if (tab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
+    else if (tab === "comms") setCommsRefreshSignal((n) => n + 1);
+    else if (tab === "audit_logs") setAuditLogsRefreshSignal((n) => n + 1);
+    else if (tab === "admin") setOrgRefreshSignal((n) => n + 1);
+  }, []);
+
   const handleGlobalRefresh = () => {
     setGlobalRefreshing(true);
+    lastSyncAtRef.current = Date.now();
+    void refreshAuthSession();
     refreshSummaryCounts();
     setOrgRefreshSignal((n) => n + 1);
-    if (activeTab === "catalog") setCatalogRefreshSignal((n) => n + 1);
-    else if (activeTab === "inventory") setInventoryRefreshSignal((n) => n + 1);
-    else if (activeTab === "stocktake") setStocktakeRefreshSignal((n) => n + 1);
-    else if (activeTab === "calendar") setCalendarRefreshSignal((n) => n + 1);
-    else if (activeTab === "schedules") setScheduleRefreshSignal((n) => n + 1);
-    else if (activeTab === "stock_plan") setStockPlanRefreshSignal((n) => n + 1);
-    else if (activeTab === "reservations") setReservationRefreshSignal((n) => n + 1);
-    else if (activeTab === "kiosk") setKioskRefreshSignal((n) => n + 1);
-    else if (activeTab === "driver_delivery") setDriverRefreshSignal((n) => n + 1);
-    else if (activeTab === "carrier_delivery") setCarrierRefreshSignal((n) => n + 1);
-    else if (activeTab === "suppliers") setSupplierRefreshSignal((n) => n + 1);
-    else if (activeTab === "comms") setCommsRefreshSignal((n) => n + 1);
-    else if (activeTab === "audit_logs") setAuditLogsRefreshSignal((n) => n + 1);
+    bumpTabRefreshSignal(activeTab);
+    if (focusedSkuRef.current) {
+      void loadSkuLiveDetails(focusedSkuRef.current);
+    }
     window.setTimeout(() => setGlobalRefreshing(false), 600);
   };
 
@@ -861,27 +919,15 @@ export function ErpAppShell() {
   const sessionUserId = sessionUser?.id ?? null;
   const sessionUserKind = sessionUser?.kind ?? null;
 
-  // 視窗切回前景與每 30 秒輕量檢查登入狀態，確保管理者執行「全員強制登出」或停用帳號時即時踢回登入畫面
-  useEffect(() => {
-    if (!sessionUserId) return;
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === "visible") {
-        void refreshAuthSession();
-      }
-    };
-    window.addEventListener("focus", onFocusOrVisible);
-    document.addEventListener("visibilitychange", onFocusOrVisible);
-    const interval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void refreshAuthSession();
-      }
-    }, 30000);
-    return () => {
-      window.removeEventListener("focus", onFocusOrVisible);
-      document.removeEventListener("visibilitychange", onFocusOrVisible);
-      window.clearInterval(interval);
-    };
-  }, [sessionUserId, refreshAuthSession]);
+  const refreshSummaryCounts = useCallback(() => {
+    fetch("/api/summary", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((j: { pendingComms?: number; pendingMemos?: number }) => {
+        setPendingComms(j.pendingComms ?? 0);
+        setPendingMemos(j.pendingMemos ?? 0);
+      })
+      .catch(() => {});
+  }, []);
 
   const handleLogout = async () => {
     await fetch("/api/auth/session", { method: "DELETE" });
@@ -911,16 +957,6 @@ export function ErpAppShell() {
     setActiveTab("calendar");
     void refreshAuthSession();
   };
-
-  const refreshSummaryCounts = useCallback(() => {
-    fetch("/api/summary", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { pendingComms?: number; pendingMemos?: number }) => {
-        setPendingComms(j.pendingComms ?? 0);
-        setPendingMemos(j.pendingMemos ?? 0);
-      })
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!sessionUserId || sessionUserKind !== "staff") return;
@@ -978,6 +1014,7 @@ export function ErpAppShell() {
       : activeTab === "reservations" || activeTab === "kiosk"
       ? selectedReservation?.sku ?? selectedPickup?.sku ?? null
       : null;
+  focusedSkuRef.current = focusedSku;
 
   const loadSkuLiveDetails = useCallback(async (sku: string) => {
     try {
@@ -1013,6 +1050,125 @@ export function ErpAppShell() {
     }
     void loadSkuLiveDetails(focusedSku);
   }, [focusedSku, inventoryRefreshSignal, loadSkuLiveDetails]);
+
+  // 靜默同步目前開啟頁籤與登入／待辦狀態（不轉圈、不重設捲軸位置）
+  const syncCurrentTabSilently = useCallback(() => {
+    lastSyncAtRef.current = Date.now();
+    void refreshAuthSession();
+    refreshSummaryCounts();
+    bumpTabRefreshSignal(activeTabRef.current);
+    if (focusedSkuRef.current) {
+      void loadSkuLiveDetails(focusedSkuRef.current);
+    }
+  }, [refreshAuthSession, refreshSummaryCounts, bumpTabRefreshSignal, loadSkuLiveDetails]);
+
+  // 電腦版專屬：移除閒置定時輪詢（0 背景請求），僅在切回視窗且距上次同步超過 2 分鐘、無開啟彈窗時自動靜默同步
+  useEffect(() => {
+    if (!sessionUserId) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (!detectIsPcBrowser()) return;
+      if (Date.now() - lastSyncAtRef.current < PC_AUTO_SYNC_COOLDOWN_MS) return;
+      if (document.querySelector('[aria-modal="true"], [role="dialog"]')) return;
+      syncCurrentTabSilently();
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+    return () => {
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [sessionUserId, syncCurrentTabSilently]);
+
+  // 手機／平板端專屬：頂部下拉靜默更新（Pull-to-Refresh）防誤觸判斷
+  const canStartPullToRefresh = (target: EventTarget | null): boolean => {
+    if (detectIsPcBrowser() || ptrRefreshing) return false;
+    if (mobileSheetOpen || mobileNavOpen || Boolean(previewSchedule)) return false;
+    if ((mainScrollRef.current?.scrollTop ?? 0) > 2 || window.scrollY > 2) return false;
+    if (document.querySelector('[aria-modal="true"], [role="dialog"]')) return false;
+
+    let el = target as HTMLElement | null;
+    while (el && el !== mainScrollRef.current && el !== document.body) {
+      const tag = el.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return false;
+      if (el.getAttribute("data-no-ptr") === "true") return false;
+      if (el.scrollTop > 2) return false;
+      el = el.parentElement;
+    }
+    return true;
+  };
+
+  const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (e.touches.length !== 1 || !canStartPullToRefresh(e.target)) {
+      ptrTouchRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    ptrTouchRef.current = {
+      startX: t.clientX,
+      startY: t.clientY,
+      armed: true,
+      pulling: false,
+    };
+  };
+
+  const handleMainTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    const st = ptrTouchRef.current;
+    if (!st || !st.armed || e.touches.length !== 1) return;
+    if ((mainScrollRef.current?.scrollTop ?? 0) > 2 || window.scrollY > 2) {
+      st.armed = false;
+      if (ptrDistanceRef.current > 0) {
+        ptrDistanceRef.current = 0;
+        setPtrDistance(0);
+      }
+      return;
+    }
+    const t = e.touches[0];
+    const dy = t.clientY - st.startY;
+    const dx = Math.abs(t.clientX - st.startX);
+
+    if (dy <= 0) {
+      if (st.pulling && ptrDistanceRef.current > 0) {
+        ptrDistanceRef.current = 0;
+        setPtrDistance(0);
+      }
+      return;
+    }
+
+    if (!st.pulling) {
+      if (dy < 14) return;
+      if (dx > dy * 0.8) {
+        st.armed = false;
+        return;
+      }
+      st.pulling = true;
+    }
+
+    const damped = Math.min(82, Math.round((dy - 14) * 0.48));
+    if (damped !== ptrDistanceRef.current) {
+      ptrDistanceRef.current = damped;
+      setPtrDistance(damped);
+    }
+  };
+
+  const handleMainTouchEnd = () => {
+    const st = ptrTouchRef.current;
+    ptrTouchRef.current = null;
+    const dist = ptrDistanceRef.current;
+    ptrDistanceRef.current = 0;
+
+    if (st?.pulling && dist >= PTR_THRESHOLD_PX && !ptrRefreshing) {
+      setPtrRefreshing(true);
+      setPtrDistance(40);
+      syncCurrentTabSilently();
+      window.setTimeout(() => {
+        setPtrRefreshing(false);
+        setPtrDistance(0);
+      }, 650);
+    } else if (dist > 0) {
+      setPtrDistance(0);
+    }
+  };
 
   // 載入該排程單雙向借調關聯（原客戶單 ↔ 借調補還製單，供一鍵雙向跳轉與即時查看補單進度）
   const selectedScheduleGroupSig = useMemo(() => {
@@ -4416,9 +4572,40 @@ export function ErpAppShell() {
 
         <div className="flex-1 flex min-h-0">
           <main
+            ref={mainScrollRef}
             onClick={handleMainBlankClick}
-            className="flex-1 min-w-0 overflow-y-auto px-3 pt-0 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
+            onTouchStart={handleMainTouchStart}
+            onTouchMove={handleMainTouchMove}
+            onTouchEnd={handleMainTouchEnd}
+            onTouchCancel={handleMainTouchEnd}
+            className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain px-3 pt-0 pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:overflow-visible md:p-4 md:pb-6 scrollbar-thin"
           >
+            {(ptrDistance > 0 || ptrRefreshing) && (
+              <div
+                style={{ height: `${ptrRefreshing ? 40 : ptrDistance}px` }}
+                className="flex items-center justify-center overflow-hidden transition-[height] duration-150 select-none"
+              >
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1 text-[11px] font-semibold text-[var(--foreground)] shadow-sm">
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-[var(--primary)] ${
+                      ptrRefreshing ? "animate-spin" : ""
+                    }`}
+                    style={
+                      ptrRefreshing
+                        ? undefined
+                        : { transform: `rotate(${Math.min(240, ptrDistance * 3.5)}deg)` }
+                    }
+                  />
+                  <span>
+                    {ptrRefreshing
+                      ? "同步最新資料中..."
+                      : ptrDistance >= PTR_THRESHOLD_PX
+                      ? "放開立即更新"
+                      : "下拉更新資料"}
+                  </span>
+                </div>
+              </div>
+            )}
             {!isAdminAccount && visibleNavItems.length === 0 ? (
               <div className="mt-6 rounded-xl border border-[var(--border)] bg-[var(--card)] py-16 px-4 text-center space-y-2 text-xs text-[var(--muted-foreground)]">
                 <ShieldCheck className="mx-auto h-8 w-8 opacity-40" />
