@@ -515,6 +515,7 @@ export interface StaffMemberItem {
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   can_unship?: boolean;
+  can_announce?: boolean;
   has_password?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
@@ -647,6 +648,9 @@ export interface InternalMessageItem {
   due_time: string;
   is_read: boolean;
   is_done: boolean;
+  read_by?: string[];
+  dismissed_by?: string[];
+  done_by?: string;
   created_at: string;
 }
 

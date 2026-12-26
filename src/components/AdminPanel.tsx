@@ -151,6 +151,9 @@ function getStaffDisplayBadges(
         badges.push({ key: "perm_export_carrier_photos", label: "外車照片下載", highlight: true });
       }
     }
+    if (cfg.id === "comms" && m.can_announce) {
+      badges.push({ key: "perm_announce", label: "群組/@all公告", highlight: true });
+    }
   }
 
   for (const hp of HIGH_RISK_PERMS) {
@@ -746,6 +749,7 @@ export function AdminPanel({
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
       can_unship: Boolean(m?.can_unship),
+      can_announce: Boolean(m?.can_announce),
     };
     const nextTabs = m
       ? Array.isArray(m.visible_tabs)
@@ -842,6 +846,9 @@ export function AdminPanel({
             cleanedPerms.can_view_carriers = false;
             cleanedPerms.can_manage_carriers = false;
             cleanedPerms.can_export_carrier_photos = false;
+          }
+          if (cfg.id === "comms") {
+            cleanedPerms.can_announce = false;
           }
         }
       }
@@ -2853,6 +2860,7 @@ export function AdminPanel({
                           can_view_carriers: false,
                           can_manage_carriers: false,
                           can_export_carrier_photos: false,
+                          can_announce: false,
                           can_order_supplier: false,
                           can_approve_audit: false,
                           can_reverse_tx: false,
@@ -2923,6 +2931,9 @@ export function AdminPanel({
                             can_manage_carriers: false,
                             can_export_carrier_photos: false,
                           }));
+                        }
+                        if (cfg.id === "comms") {
+                          setStPerms((prev) => ({ ...prev, can_announce: false }));
                         }
                       } else if (next === "view") {
                         setStVisibleTabs((prev) => (prev.includes(cfg.id) ? prev : [...prev, cfg.id]));
@@ -3025,6 +3036,21 @@ export function AdminPanel({
                                 <span>照片歸檔下載</span>
                               </label>
                             </>
+                          )}
+                          {cfg.id === "comms" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_announce)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_announce: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>@單位／@all 公告</span>
+                            </label>
                           )}
                         </div>
                         <div className="grid w-[202px] sm:w-[224px] shrink-0 grid-cols-[42px_54px_1fr] sm:grid-cols-[46px_58px_1fr] rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5 text-[10.5px] sm:text-[11px]">

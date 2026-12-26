@@ -164,6 +164,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         can_reserve: false,
         can_ship_kiosk: false,
         can_unship: false,
+        can_announce: false,
         visible_tabs: null,
       };
       if (liveSessionCache.size >= SESSION_CACHE_MAX_ENTRIES) liveSessionCache.clear();
@@ -227,6 +228,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       can_reserve: isAdmin || Boolean(member.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
       can_unship: isAdmin || Boolean(member.can_unship),
+      can_announce: isAdmin || Boolean(member.can_announce),
       visible_tabs: visibleTabs,
     };
     if (liveSessionCache.size >= SESSION_CACHE_MAX_ENTRIES) liveSessionCache.clear();

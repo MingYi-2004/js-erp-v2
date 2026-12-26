@@ -14,12 +14,23 @@ import {
   StickyNote,
   AlertCircle,
   Megaphone,
+  Eye,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
-import { isMessageInboxForUser } from "@/lib/commsVisibility";
+import { detectIsPcBrowser } from "@/lib/deviceCheck";
+import {
+  COMMS_GENERAL_COOLDOWN_SEC,
+  COMMS_GENERAL_MAX_RECIPIENTS,
+  getMessageRecipientsList,
+  getStringArrayField,
+  isBroadcastMessage,
+  isMessageDoneForUser,
+  isMessageInboxForUser,
+  isMessageReadByUser,
+} from "@/lib/commsVisibility";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -48,6 +59,8 @@ function formatShortTime(iso: string): string {
 
 interface CommsPanelProps {
   operatorName: string;
+  canAnnounce?: boolean;
+  isAdmin?: boolean;
   initialSubTab?: CommsTab;
   refreshSignal: number;
   onChanged: () => void;
@@ -55,6 +68,8 @@ interface CommsPanelProps {
 
 export function CommsPanel({
   operatorName,
+  canAnnounce = false,
+  isAdmin = false,
   initialSubTab = "messages",
   refreshSignal,
   onChanged,
@@ -65,6 +80,12 @@ export function CommsPanel({
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [migrationRequired, setMigrationRequired] = useState(false);
+  const [serverCanAnnounce, setServerCanAnnounce] = useState<boolean>(
+    Boolean(isAdmin || canAnnounce)
+  );
+  const [cooldownSec, setCooldownSec] = useState<number>(0);
+
+  const effectiveCanAnnounce = Boolean(isAdmin || canAnnounce || serverCanAnnounce);
 
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
@@ -112,6 +133,8 @@ export function CommsPanel({
       const commsJson = (await commsRes.json()) as {
         messages?: InternalMessageItem[];
         memos?: TeamMemoItem[];
+        canAnnounce?: boolean;
+        cooldownRemainingSec?: number;
         migrationRequired?: boolean;
       };
       const orgJson = (await orgRes.json()) as {
@@ -123,6 +146,12 @@ export function CommsPanel({
       setMemos(commsJson.memos ?? []);
       setDepartments((orgJson.departments ?? []).filter((d) => d.is_active));
       setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
+      if (typeof commsJson.canAnnounce === "boolean") {
+        setServerCanAnnounce(commsJson.canAnnounce);
+      }
+      if (typeof commsJson.cooldownRemainingSec === "number") {
+        setCooldownSec(Math.max(0, Math.floor(commsJson.cooldownRemainingSec)));
+      }
       setMigrationRequired(Boolean(commsJson.migrationRequired || orgJson.migrationRequired));
       hasLoadedRef.current = true;
     } finally {
@@ -134,10 +163,31 @@ export function CommsPanel({
     void loadData();
   }, [loadData, refreshSignal]);
 
+  // 一般員工發送冷卻倒數計時（每秒遞減，僅在冷卻 > 0 時啟動）
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSec > 0]);
+
+  // 電腦版（PC）於通聯待處理列表每 2 分鐘靜默更新「對方已點擊查看」狀態；手機與平板不背景輪詢
+  useEffect(() => {
+    if (!detectIsPcBrowser()) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (subTab !== "messages" || showDone || composerOpen) return;
+      void loadData();
+    }, 2 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [loadData, subTab, showDone, composerOpen]);
+
   const filteredMessagesAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
     return messages.filter((m) => {
-      if (showDone ? !m.is_done : m.is_done) return false;
+      const doneForMe = isMessageDoneForUser(m, operatorName);
+      if (showDone ? !doneForMe : doneForMe) return false;
       if (!showDone) {
         const isInbox = isMessageInboxForUser(m, operatorName);
         if (msgScope === "inbox" && !isInbox) return false;
@@ -175,17 +225,29 @@ export function CommsPanel({
     [filteredMemosAll, historyPeriod, showDone]
   );
 
-  const openCountMsgs = useMemo(() => messages.filter((m) => !m.is_done).length, [messages]);
+  const openCountMsgs = useMemo(
+    () => messages.filter((m) => !isMessageDoneForUser(m, operatorName)).length,
+    [messages, operatorName]
+  );
   const inboxOpenCount = useMemo(
-    () => messages.filter((m) => !m.is_done && isMessageInboxForUser(m, operatorName)).length,
+    () =>
+      messages.filter(
+        (m) => !isMessageDoneForUser(m, operatorName) && isMessageInboxForUser(m, operatorName)
+      ).length,
     [messages, operatorName]
   );
   const sentOpenCount = useMemo(
-    () => messages.filter((m) => !m.is_done && !isMessageInboxForUser(m, operatorName)).length,
+    () =>
+      messages.filter(
+        (m) => !isMessageDoneForUser(m, operatorName) && !isMessageInboxForUser(m, operatorName)
+      ).length,
     [messages, operatorName]
   );
   const openCountMemos = useMemo(() => memos.filter((n) => !n.is_done).length, [memos]);
-  const doneCountMsgs = useMemo(() => messages.filter((m) => m.is_done).length, [messages]);
+  const doneCountMsgs = useMemo(
+    () => messages.filter((m) => isMessageDoneForUser(m, operatorName)).length,
+    [messages, operatorName]
+  );
   const doneCountMemos = useMemo(() => memos.filter((n) => n.is_done).length, [memos]);
 
   const staffOptions = useMemo(
@@ -248,10 +310,20 @@ export function CommsPanel({
           due_time: msgDuePeriod === "指定時間" ? msgDueTime : "",
         }),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        retryAfterSec?: number;
+      };
       if (!res.ok || !json.ok) {
+        if (res.status === 429 && typeof json.retryAfterSec === "number" && json.retryAfterSec > 0) {
+          setCooldownSec(json.retryAfterSec);
+        }
         setComposerError(json.error || "送出失敗");
         return;
+      }
+      if (!effectiveCanAnnounce) {
+        setCooldownSec(COMMS_GENERAL_COOLDOWN_SEC);
       }
       setComposerOpen(false);
       setSubTab("messages");
@@ -267,10 +339,19 @@ export function CommsPanel({
   const handleSubmitComposer = async () => {
     setComposerError("");
     if (composerMode === "messages") {
+      if (!effectiveCanAnnounce && cooldownSec > 0) {
+        setComposerError(`為避免重複濫發通聯，請於 ${cooldownSec} 秒後再發送下一則`);
+        return;
+      }
       const effectiveBroadcast =
-        msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all";
+        effectiveCanAnnounce &&
+        (msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all");
       if (!effectiveBroadcast && msgRecipients.length === 0) {
         setMissingRecipientOpen(true);
+        return;
+      }
+      if (!effectiveCanAnnounce && msgRecipients.length > COMMS_GENERAL_MAX_RECIPIENTS) {
+        setComposerError(`一般員工單次最多只能同時向 ${COMMS_GENERAL_MAX_RECIPIENTS} 位同事發送通聯`);
         return;
       }
       if (!msgContent.trim()) {
@@ -315,14 +396,57 @@ export function CommsPanel({
     }
   };
 
+  const openMessageDetail = (m: InternalMessageItem) => {
+    const me = operatorName.trim();
+    const isSender = (m.sender_name || "").trim() === me;
+    const alreadyRead = isMessageReadByUser(m, me);
+
+    if (!isSender && !alreadyRead && me) {
+      const nextReadBy = Array.from(new Set([...getStringArrayField(m.read_by), me]));
+      const updated: InternalMessageItem = { ...m, is_read: true, read_by: nextReadBy };
+      setDetailMsg(updated);
+      setMessages((prev) => prev.map((x) => (x.id === m.id ? updated : x)));
+      void fetch("/api/comms", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "message", id: m.id, mark_read: true }),
+      }).catch(() => {
+        /* 靜默忽略點擊已讀連線錯誤 */
+      });
+    } else {
+      setDetailMsg(m);
+    }
+  };
+
   const toggleMsgDone = async (m: InternalMessageItem) => {
-    const nextDone = !m.is_done;
-    setMessages((prev) =>
-      prev.map((x) => (x.id === m.id ? { ...x, is_done: nextDone, is_read: true } : x))
-    );
-    setDetailMsg((prev) =>
-      prev && prev.id === m.id ? { ...prev, is_done: nextDone, is_read: true } : prev
-    );
+    const me = operatorName.trim();
+    const doneForMe = isMessageDoneForUser(m, me);
+    const nextDone = !doneForMe;
+    const isBroadcast = isBroadcastMessage(m);
+    const isSenderOrAdmin = Boolean(isAdmin) || (m.sender_name || "").trim() === me;
+
+    const applyOptimistic = (x: InternalMessageItem): InternalMessageItem => {
+      if (isBroadcast && !isSenderOrAdmin && me) {
+        const curDismissed = getStringArrayField(x.dismissed_by);
+        const nextDismissed = nextDone
+          ? Array.from(new Set([...curDismissed, me]))
+          : curDismissed.filter((n) => n !== me);
+        const nextReadBy = nextDone
+          ? Array.from(new Set([...getStringArrayField(x.read_by), me]))
+          : getStringArrayField(x.read_by);
+        return { ...x, dismissed_by: nextDismissed, read_by: nextReadBy, is_read: true };
+      }
+      return {
+        ...x,
+        is_done: nextDone,
+        is_read: true,
+        done_by: nextDone ? me : "",
+      };
+    };
+
+    setMessages((prev) => prev.map((x) => (x.id === m.id ? applyOptimistic(x) : x)));
+    setDetailMsg((prev) => (prev && prev.id === m.id ? applyOptimistic(prev) : prev));
+
     await fetch("/api/comms", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -523,6 +647,71 @@ export function CommsPanel({
             <div className="divide-y divide-[var(--border)]">
               {filteredMessages.map((m) => {
                 const isInbox = isMessageInboxForUser(m, operatorName);
+                const msgDoneForMe = isMessageDoneForUser(m, operatorName);
+                const isBroadcast = isBroadcastMessage(m);
+                const isSentByMe = (m.sender_name || "").trim() === operatorName.trim();
+                const readBySet = new Set([
+                  ...getStringArrayField(m.read_by),
+                  ...getStringArrayField(m.dismissed_by),
+                ]);
+                const myUnread = !msgDoneForMe && isInbox && !isMessageReadByUser(m, operatorName);
+
+                // 發件人（或管理者）追蹤已讀狀態
+                let readTrackNode: React.ReactNode = null;
+                if (isSentByMe || isAdmin) {
+                  if (isBroadcast) {
+                    const readers = Array.from(readBySet).filter(
+                      (n) => n !== (m.sender_name || "").trim()
+                    );
+                    readTrackNode = (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                          readers.length > 0
+                            ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                            : "bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                        }`}
+                      >
+                        <Eye className="h-2.5 w-2.5" />
+                        已點擊查看 {readers.length} 人
+                      </span>
+                    );
+                  } else {
+                    const targets = getMessageRecipientsList(m).filter(
+                      (n) => n !== "@all" && n !== (m.sender_name || "").trim()
+                    );
+                    if (targets.length > 0) {
+                      const readTargets = targets.filter((n) => readBySet.has(n));
+                      const unreadTargets = targets.filter((n) => !readBySet.has(n));
+                      if (unreadTargets.length === 0) {
+                        readTrackNode = (
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--success)]">
+                            <Eye className="h-2.5 w-2.5" />
+                            {targets.length === 1
+                              ? "對方已讀"
+                              : `全員已讀 (${readTargets.length}/${targets.length})`}
+                          </span>
+                        );
+                      } else if (readTargets.length > 0) {
+                        readTrackNode = (
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--site-js1-text)]">
+                            <Eye className="h-2.5 w-2.5" />
+                            已讀 {readTargets.length}/{targets.length}（未讀：
+                            {unreadTargets.slice(0, 2).join("、")}
+                            {unreadTargets.length > 2 ? "…" : ""}）
+                          </span>
+                        );
+                      } else {
+                        readTrackNode = (
+                          <span className="inline-flex items-center gap-1 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
+                            <Eye className="h-2.5 w-2.5" />
+                            尚未點擊查看
+                          </span>
+                        );
+                      }
+                    }
+                  }
+                }
+
                 const dueLabel = [
                   m.due_date || "",
                   m.due_period && m.due_period !== "不限" ? m.due_period : "",
@@ -539,15 +728,15 @@ export function CommsPanel({
                     key={m.id}
                     role="button"
                     tabIndex={0}
-                    onClick={() => setDetailMsg(m)}
+                    onClick={() => openMessageDetail(m)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
-                        setDetailMsg(m);
+                        openMessageDetail(m);
                       }
                     }}
                     className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                      m.is_done ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
+                      msgDoneForMe ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
                     }`}
                   >
                     <button
@@ -556,10 +745,10 @@ export function CommsPanel({
                         e.stopPropagation();
                         void toggleMsgDone(m);
                       }}
-                      aria-label={m.is_done ? "標記未完成" : "標記完成"}
+                      aria-label={msgDoneForMe ? "標記未完成" : "標記完成"}
                       className="mt-0.5 shrink-0 text-[var(--primary)]"
                     >
-                      {m.is_done ? (
+                      {msgDoneForMe ? (
                         <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
                       ) : (
                         <Circle className="h-4 w-4 text-[var(--muted-foreground)] hover:text-[var(--primary)]" />
@@ -569,7 +758,7 @@ export function CommsPanel({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {!m.is_done && (
+                          {!msgDoneForMe && (
                             isInbox ? (
                               <span className="rounded border border-amber-300/80 bg-amber-100/85 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                                 收到的待辦
@@ -580,14 +769,16 @@ export function CommsPanel({
                               </span>
                             )
                           )}
+                          {myUnread && (
+                            <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                              未讀
+                            </span>
+                          )}
                           <span className="font-bold text-[var(--foreground)]">
                             發件人：{m.sender_name || "系統"}
                           </span>
                           <span className="text-[var(--muted-foreground)]">→</span>
-                          {m.recipient_name === "全體公告" ||
-                          m.recipient_name === "全體同事" ||
-                          (Array.isArray(m.recipient_names) &&
-                            m.recipient_names.includes("@all")) ? (
+                          {isBroadcast ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
                               <Megaphone className="h-2.5 w-2.5" />
                               全體公告
@@ -595,6 +786,12 @@ export function CommsPanel({
                           ) : (
                             <span className="font-semibold text-[var(--primary)]">
                               @{m.recipient_name}
+                            </span>
+                          )}
+                          {readTrackNode}
+                          {m.is_done && m.done_by && (
+                            <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                              由 {m.done_by} 完成
                             </span>
                           )}
                           {m.ref_label && (
@@ -615,7 +812,7 @@ export function CommsPanel({
                       </div>
                       <div
                         className={`whitespace-pre-wrap break-words line-clamp-3 text-xs leading-relaxed ${
-                          m.is_done ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
+                          msgDoneForMe ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
                         }`}
                       >
                         {m.content || (
@@ -784,14 +981,18 @@ export function CommsPanel({
               type="button"
               disabled={
                 composerSubmitting ||
-                (composerMode === "memos" && !memoContent.trim())
+                (composerMode === "memos" && !memoContent.trim()) ||
+                (composerMode === "messages" && !effectiveCanAnnounce && cooldownSec > 0)
               }
               onClick={() => void handleSubmitComposer()}
               className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
             >
               {composerSubmitting && <Loader2 className="h-3 w-3 animate-spin" />}
               {composerMode === "messages"
-                ? msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all"
+                ? !effectiveCanAnnounce && cooldownSec > 0
+                  ? `冷卻中 (${cooldownSec}s)`
+                  : effectiveCanAnnounce &&
+                    (msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all")
                   ? "送出 (全體公告)"
                   : msgRecipients.length > 0
                   ? `送出 (${msgRecipients.length} 人)`
@@ -840,6 +1041,8 @@ export function CommsPanel({
                 recipients={msgRecipients}
                 isBroadcast={msgIsBroadcast}
                 query={msgRecipientQuery}
+                canAnnounce={effectiveCanAnnounce}
+                maxRecipients={effectiveCanAnnounce ? undefined : COMMS_GENERAL_MAX_RECIPIENTS}
                 onChangeRecipients={setMsgRecipients}
                 onChangeBroadcast={setMsgIsBroadcast}
                 onChangeQuery={setMsgRecipientQuery}
@@ -915,103 +1118,197 @@ export function CommsPanel({
         closeOnBackdropClick={true}
         onClose={() => setDetailMsg(null)}
         footer={
-          detailMsg && (
-            <div className="flex w-full items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => void toggleMsgDone(detailMsg)}
-                className={`h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg px-3 text-xs font-bold ${
-                  detailMsg.is_done
-                    ? "border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                    : "bg-[var(--success)] text-white"
-                }`}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {detailMsg.is_done ? "恢復待處理" : "標記已完成"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDetailMsg(null)}
-                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
-              >
-                關閉
-              </button>
-            </div>
-          )
-        }
-      >
-        {detailMsg && (
-          <div className="space-y-3 text-xs">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-bold text-[var(--foreground)]">
-                    發件人：{detailMsg.sender_name || "系統"}
-                  </span>
-                  <span className="text-[var(--muted-foreground)]">→</span>
-                  {detailMsg.recipient_name === "全體公告" ||
-                  detailMsg.recipient_name === "全體同事" ||
-                  (Array.isArray(detailMsg.recipient_names) &&
-                    detailMsg.recipient_names.includes("@all")) ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
-                      <Megaphone className="h-2.5 w-2.5" />
-                      全體公告
-                    </span>
-                  ) : (
-                    <span className="font-bold text-[var(--primary)]">
-                      @{detailMsg.recipient_name}
-                    </span>
-                  )}
-                </div>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    detailMsg.is_done
-                      ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                      : "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+          detailMsg &&
+          (() => {
+            const detailDoneForMe = isMessageDoneForUser(detailMsg, operatorName);
+            const isPersonalBroadcastDismiss =
+              isBroadcastMessage(detailMsg) &&
+              !isAdmin &&
+              (detailMsg.sender_name || "").trim() !== operatorName.trim();
+            return (
+              <div className="flex w-full items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => void toggleMsgDone(detailMsg)}
+                  className={`h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg px-3 text-xs font-bold ${
+                    detailDoneForMe
+                      ? "border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                      : "bg-[var(--success)] text-white"
                   }`}
                 >
-                  {detailMsg.is_done ? "已完成" : "待處理"}
-                </span>
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {isPersonalBroadcastDismiss
+                    ? detailDoneForMe
+                      ? "恢復至待辦"
+                      : "我已知悉（收合）"
+                    : detailDoneForMe
+                    ? "恢復待處理"
+                    : "標記已完成"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailMsg(null)}
+                  className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
+                >
+                  關閉
+                </button>
               </div>
+            );
+          })()
+        }
+      >
+        {detailMsg &&
+          (() => {
+            const detailDoneForMe = isMessageDoneForUser(detailMsg, operatorName);
+            const isBroadcast = isBroadcastMessage(detailMsg);
+            const isSenderOrAdmin =
+              Boolean(isAdmin) || (detailMsg.sender_name || "").trim() === operatorName.trim();
+            const readBySet = new Set([
+              ...getStringArrayField(detailMsg.read_by),
+              ...getStringArrayField(detailMsg.dismissed_by),
+            ]);
+            const readersNoSender = Array.from(readBySet).filter(
+              (n) => n !== (detailMsg.sender_name || "").trim()
+            );
+            const targets = getMessageRecipientsList(detailMsg).filter(
+              (n) => n !== "@all" && n !== (detailMsg.sender_name || "").trim()
+            );
 
-              {(detailMsg.due_date ||
-                (detailMsg.due_period && detailMsg.due_period !== "不限") ||
-                detailMsg.ref_label) && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border)]/60 text-[11px]">
+            return (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-bold text-[var(--foreground)]">
+                        發件人：{detailMsg.sender_name || "系統"}
+                      </span>
+                      <span className="text-[var(--muted-foreground)]">→</span>
+                      {isBroadcast ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                          <Megaphone className="h-2.5 w-2.5" />
+                          全體公告
+                        </span>
+                      ) : (
+                        <span className="font-bold text-[var(--primary)]">
+                          @{detailMsg.recipient_name}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        detailDoneForMe
+                          ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                          : "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                      }`}
+                    >
+                      {detailDoneForMe
+                        ? isBroadcast && !isSenderOrAdmin
+                          ? "已知悉（收合）"
+                          : "已完成"
+                        : "待處理"}
+                    </span>
+                  </div>
+
                   {(detailMsg.due_date ||
-                    (detailMsg.due_period && detailMsg.due_period !== "不限")) && (
-                    <span className="inline-flex items-center gap-1 font-mono font-bold text-[var(--error)]">
-                      <Clock className="h-3 w-3" />
-                      期限：
-                      {[
-                        detailMsg.due_date || "",
-                        detailMsg.due_period && detailMsg.due_period !== "不限"
-                          ? detailMsg.due_period
-                          : "",
-                        detailMsg.due_time || "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                    </span>
-                  )}
-                  {detailMsg.ref_label && (
-                    <span className="rounded bg-[var(--card)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10.5px]">
-                      關聯：{detailMsg.ref_label}
-                    </span>
+                    (detailMsg.due_period && detailMsg.due_period !== "不限") ||
+                    detailMsg.ref_label ||
+                    (detailMsg.is_done && detailMsg.done_by)) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[var(--border)]/60 text-[11px]">
+                      {(detailMsg.due_date ||
+                        (detailMsg.due_period && detailMsg.due_period !== "不限")) && (
+                        <span className="inline-flex items-center gap-1 font-mono font-bold text-[var(--error)]">
+                          <Clock className="h-3 w-3" />
+                          期限：
+                          {[
+                            detailMsg.due_date || "",
+                            detailMsg.due_period && detailMsg.due_period !== "不限"
+                              ? detailMsg.due_period
+                              : "",
+                            detailMsg.due_time || "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        </span>
+                      )}
+                      {detailMsg.ref_label && (
+                        <span className="rounded bg-[var(--card)] border border-[var(--border)] px-1.5 py-0.5 font-mono text-[10.5px]">
+                          關聯：{detailMsg.ref_label}
+                        </span>
+                      )}
+                      {detailMsg.is_done && detailMsg.done_by && (
+                        <span className="rounded bg-[var(--card)] border border-[var(--border)] px-1.5 py-0.5 text-[10.5px] text-[var(--muted-foreground)]">
+                          由 {detailMsg.done_by} 標記完成
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
-              )}
-            </div>
 
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 max-h-[55vh] overflow-y-auto scrollbar-thin">
-              <div className="whitespace-pre-wrap break-words select-text text-xs leading-relaxed text-[var(--foreground)]">
-                {detailMsg.content || (
-                  <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+                {/* 點擊查看狀態（發件人或管理者可追蹤各同事是否已點開查看） */}
+                {isSenderOrAdmin && (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--foreground)]">
+                      <span className="inline-flex items-center gap-1">
+                        <Eye className="h-3.5 w-3.5 text-[var(--primary)]" />
+                        點擊查看追蹤
+                      </span>
+                      <span className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                        {isBroadcast
+                          ? `已讀 ${readersNoSender.length} 人`
+                          : `已讀 ${targets.filter((n) => readBySet.has(n)).length} / ${targets.length}`}
+                      </span>
+                    </div>
+                    {isBroadcast ? (
+                      readersNoSender.length === 0 ? (
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          尚無同事點擊查看此公告
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {readersNoSender.map((name) => (
+                            <span
+                              key={name}
+                              className="rounded-full bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--success)]"
+                            >
+                              ✓ {name}
+                            </span>
+                          ))}
+                        </div>
+                      )
+                    ) : targets.length === 0 ? (
+                      <div className="text-[11px] text-[var(--muted-foreground)]">無指定其他收件人</div>
+                    ) : (
+                      <div className="flex flex-wrap gap-1">
+                        {targets.map((name) => {
+                          const hasRead = readBySet.has(name);
+                          return (
+                            <span
+                              key={name}
+                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                                hasRead
+                                  ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
+                                  : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                              }`}
+                            >
+                              {hasRead ? `✓ ${name}（已讀）` : `${name}（未讀）`}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 )}
+
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 max-h-[55vh] overflow-y-auto scrollbar-thin">
+                  <div className="whitespace-pre-wrap break-words select-text text-xs leading-relaxed text-[var(--foreground)]">
+                    {detailMsg.content || (
+                      <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            );
+          })()}
       </SafeFormModal>
 
       {/* === 個人備忘錄完整內容檢視浮窗（手機＆電腦通用） === */}
@@ -1109,7 +1406,8 @@ export function CommsPanel({
         onConfirm={() => {
           setEmptyContentConfirmOpen(false);
           const effectiveBroadcast =
-            msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all";
+            effectiveCanAnnounce &&
+            (msgIsBroadcast || msgRecipientQuery.trim().toLowerCase() === "@all");
           void executeSendMessage(effectiveBroadcast, true);
         }}
         onCancel={() => setEmptyContentConfirmOpen(false)}

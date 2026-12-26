@@ -311,6 +311,7 @@ export async function GET(req: NextRequest) {
           can_reserve: Boolean(s.can_reserve),
           can_ship_kiosk: Boolean(s.can_ship_kiosk),
           can_unship: Boolean(s.can_unship),
+          can_announce: Boolean(s.can_announce),
           job_title: typeof s.job_title === "string" ? s.job_title.trim() : "",
           department_name: deptName,
         };
@@ -385,6 +386,7 @@ export async function POST(req: NextRequest) {
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
+      can_announce?: boolean;
       visible_tabs?: string[] | null;
     };
 
@@ -462,6 +464,7 @@ export async function POST(req: NextRequest) {
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       can_unship: Boolean(body.can_unship),
+      can_announce: Boolean(body.can_announce),
       ...(Number.isFinite(body.sort_order) ? { sort_order: Number(body.sort_order) } : {}),
       visible_tabs: Array.isArray(body.visible_tabs)
         ? body.visible_tabs
@@ -485,9 +488,12 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
-        error.message.includes("can_unship"))
+        error.message.includes("can_unship") ||
+        error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_export_carrier_photos")) {
+      if (error.message.includes("can_announce")) {
+        delete insertRow.can_announce;
+      } else if (error.message.includes("can_export_carrier_photos")) {
         delete insertRow.can_export_carrier_photos;
       } else if (
         error.message.includes("can_view_carriers") ||
@@ -585,6 +591,7 @@ export async function PATCH(req: NextRequest) {
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
+      can_announce?: boolean;
       visible_tabs?: string[] | null;
     };
 
@@ -754,6 +761,7 @@ export async function PATCH(req: NextRequest) {
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.can_unship !== undefined) patch.can_unship = Boolean(body.can_unship);
+    if (body.can_announce !== undefined) patch.can_announce = Boolean(body.can_announce);
     if (body.sort_order !== undefined) patch.sort_order = Number(body.sort_order);
     if (body.visible_tabs !== undefined) patch.visible_tabs = body.visible_tabs;
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
@@ -775,9 +783,12 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
-        error.message.includes("can_unship"))
+        error.message.includes("can_unship") ||
+        error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_export_carrier_photos")) {
+      if (error.message.includes("can_announce")) {
+        delete patch.can_announce;
+      } else if (error.message.includes("can_export_carrier_photos")) {
         delete patch.can_export_carrier_photos;
       } else if (
         error.message.includes("can_view_carriers") ||

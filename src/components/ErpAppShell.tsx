@@ -340,6 +340,7 @@ export function ErpAppShell() {
     sessionUser?.is_admin || sessionUser?.can_export_carrier_photos
   );
   const canUnship = Boolean(sessionUser?.is_admin || sessionUser?.can_unship);
+  const canAnnounce = Boolean(sessionUser?.is_admin || sessionUser?.can_announce);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (item.id === "admin") return false;
@@ -2219,7 +2220,8 @@ export function ErpAppShell() {
           ref_label: refLabel,
         }),
       });
-      if (res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (res.ok && json.ok !== false) {
         setCommsModalOpen(false);
         setCommsDraft("");
         setCommsRecipients([]);
@@ -2227,7 +2229,23 @@ export function ErpAppShell() {
         setCommsRecipientQuery("");
         refreshSummaryCounts();
         setCommsRefreshSignal((n) => n + 1);
+      } else {
+        setNoticeState({
+          open: true,
+          mode: "alert",
+          message: json.error || "發送通聯失敗，請稍後再試",
+          confirmText: "我知道了",
+          onConfirm: closeNotice,
+        });
       }
+    } catch {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "連線失敗，請稍後再試",
+        confirmText: "我知道了",
+        onConfirm: closeNotice,
+      });
     } finally {
       setCommsSending(false);
     }
@@ -2235,12 +2253,23 @@ export function ErpAppShell() {
 
   const handleSubmitQuickComms = async () => {
     const effectiveBroadcast =
-      commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all";
+      canAnnounce &&
+      (commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all");
     if (!effectiveBroadcast && commsRecipients.length === 0) {
       setNoticeState({
         open: true,
         mode: "alert",
         message: "尚未選擇通聯人",
+        confirmText: "我知道了",
+        onConfirm: closeNotice,
+      });
+      return;
+    }
+    if (!canAnnounce && commsRecipients.length > 5) {
+      setNoticeState({
+        open: true,
+        mode: "alert",
+        message: "一般員工單次最多只能同時向 5 位同事發送通聯",
         confirmText: "我知道了",
         onConfirm: closeNotice,
       });
@@ -4850,6 +4879,8 @@ export function ErpAppShell() {
             ) : activeTab === "comms" ? (
               <CommsPanel
                 operatorName={currentUserName}
+                canAnnounce={canAnnounce}
+                isAdmin={isAdminAccount}
                 initialSubTab={commsInitialTab}
                 refreshSignal={commsRefreshSignal + orgRefreshSignal}
                 onChanged={() => {
@@ -5455,7 +5486,8 @@ export function ErpAppShell() {
             >
               {commsSending
                 ? "送出中..."
-                : commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all"
+                : canAnnounce &&
+                  (commsIsBroadcast || commsRecipientQuery.trim().toLowerCase() === "@all")
                 ? "送出 (全體公告)"
                 : commsRecipients.length > 0
                 ? `送出 (${commsRecipients.length} 人)`
@@ -5524,6 +5556,8 @@ export function ErpAppShell() {
               recipients={commsRecipients}
               isBroadcast={commsIsBroadcast}
               query={commsRecipientQuery}
+              canAnnounce={canAnnounce}
+              maxRecipients={canAnnounce ? undefined : 5}
               onChangeRecipients={setCommsRecipients}
               onChangeBroadcast={setCommsIsBroadcast}
               onChangeQuery={setCommsRecipientQuery}

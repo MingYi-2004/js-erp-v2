@@ -41,18 +41,16 @@ export function PasswordModal({
     onClose();
   };
 
-  const handleSave = async (clearPassword = false) => {
+  const handleSave = async () => {
     setErrorMsg("");
     setSuccessMsg("");
-    if (!clearPassword) {
-      if (!newPassword.trim()) {
-        setErrorMsg("請輸入新密碼");
-        return;
-      }
-      if (newPassword !== confirmPassword) {
-        setErrorMsg("兩次輸入的新密碼不一致");
-        return;
-      }
+    if (!newPassword.trim()) {
+      setErrorMsg("請輸入新密碼");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMsg("兩次輸入的新密碼不一致");
+      return;
     }
 
     setSaving(true);
@@ -63,8 +61,8 @@ export function PasswordModal({
         body: JSON.stringify({
           mode: "self",
           current_password: currentPassword,
-          new_password: clearPassword ? "" : newPassword.trim(),
-          clear_password: clearPassword,
+          new_password: newPassword.trim(),
+          clear_password: false,
         }),
       });
       const json = (await res.json()) as { ok?: boolean; error?: string };
@@ -72,7 +70,7 @@ export function PasswordModal({
         setErrorMsg(json.error || "更新失敗");
         return;
       }
-      setSuccessMsg(clearPassword ? "已清除密碼（改為空白登入）" : "個人密碼已更新");
+      setSuccessMsg("個人密碼已更新");
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -109,20 +107,10 @@ export function PasswordModal({
 
           {!isPublicLocked ? (
             <div className="flex items-center gap-2">
-              {hasPassword && (
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSave(true)}
-                  className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                >
-                  清除密碼
-                </button>
-              )}
               <button
                 type="button"
                 disabled={saving || !newPassword.trim()}
-                onClick={() => void handleSave(false)}
+                onClick={() => void handleSave()}
                 className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
               >
                 {saving ? (
@@ -193,6 +181,12 @@ export function PasswordModal({
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
           />
         </div>
+
+        {hasPassword && (
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+            已設定個人密碼後不可自行清除回免密登入；如需清除或忘記密碼，請聯繫管理者「陳明義」重設。
+          </div>
+        )}
 
         {errorMsg && (
           <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs text-[var(--error)]">

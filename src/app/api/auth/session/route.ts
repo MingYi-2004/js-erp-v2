@@ -154,6 +154,7 @@ export async function GET(req: NextRequest) {
       can_reserve: isAdmin || Boolean(liveMember.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(liveMember.can_ship_kiosk),
       can_unship: isAdmin || Boolean(liveMember.can_unship),
+      can_announce: isAdmin || Boolean(liveMember.can_announce),
       visible_tabs: isAdmin
         ? null
         : Array.isArray(liveMember.visible_tabs)
@@ -290,6 +291,7 @@ export async function POST(req: NextRequest) {
         can_reserve: isAdmin || Boolean(member.can_reserve),
         can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
         can_unship: isAdmin || Boolean(member.can_unship),
+        can_announce: isAdmin || Boolean(member.can_announce),
         visible_tabs: isAdmin
           ? null
           : Array.isArray(member.visible_tabs)
@@ -317,6 +319,7 @@ export async function POST(req: NextRequest) {
         can_reserve: false,
         can_ship_kiosk: false,
         can_unship: false,
+        can_announce: false,
         iat: nowMs,
         exp,
       };

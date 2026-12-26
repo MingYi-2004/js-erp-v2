@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
-import { isMessageInboxForUser } from "@/lib/commsVisibility";
+import { isMessageDoneForUser, isMessageInboxForUser } from "@/lib/commsVisibility";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -14,11 +14,19 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
     const canApproveAudit = Boolean(auth.session.is_admin || auth.session.can_approve_audit);
     const owner = auth.session.display_name;
-    const [commsRes, memosRes, auditsRes] = await Promise.all([
-      supabase
+    let commsQueryRes = await supabase
+      .from("internal_messages")
+      .select("sender_name, recipient_name, recipient_names, is_done, dismissed_by")
+      .eq("is_done", false);
+
+    if (commsQueryRes.error && commsQueryRes.error.message.includes("dismissed_by")) {
+      commsQueryRes = await supabase
         .from("internal_messages")
-        .select("sender_name, recipient_name, recipient_names")
-        .eq("is_done", false),
+        .select("sender_name, recipient_name, recipient_names, is_done")
+        .eq("is_done", false) as typeof commsQueryRes;
+    }
+
+    const [memosRes, auditsRes] = await Promise.all([
       supabase
         .from("team_memos")
         .select("id", { count: "exact", head: true })
@@ -32,8 +40,8 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ count: 0, error: null }),
     ]);
 
-    const visiblePendingComms = (commsRes.data ?? []).filter((m) =>
-      isMessageInboxForUser(m, owner)
+    const visiblePendingComms = (commsQueryRes.data ?? []).filter(
+      (m) => !isMessageDoneForUser(m, owner) && isMessageInboxForUser(m, owner)
     ).length;
 
     return NextResponse.json({

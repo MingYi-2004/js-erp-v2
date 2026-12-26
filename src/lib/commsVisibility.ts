@@ -1,7 +1,28 @@
+export const COMMS_GENERAL_MAX_RECIPIENTS = 5;
+export const COMMS_GENERAL_COOLDOWN_SEC = 60;
+
 export interface CommsAddressable {
   sender_name?: string | null;
   recipient_name?: string | null;
   recipient_names?: unknown;
+  is_done?: boolean | null;
+  read_by?: unknown;
+  dismissed_by?: unknown;
+  done_by?: string | null;
+}
+
+export function getStringArrayField(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const val = String(item ?? "").trim();
+    if (val && !seen.has(val)) {
+      seen.add(val);
+      out.push(val);
+    }
+  }
+  return out;
 }
 
 export function getMessageRecipientsList(m: CommsAddressable): string[] {
@@ -23,6 +44,30 @@ export function isBroadcastMessage(m: CommsAddressable): boolean {
     m.recipient_name === "全體公告" ||
     m.recipient_name === "全體同事" ||
     list.includes("@all")
+  );
+}
+
+/**
+ * 判斷此則通聯對指定使用者是否已屬於「已完成／已收合」：
+ * - 若整則已被發件人或管理者標記 is_done = true → 全員皆為已完成
+ * - 若屬 @all 全體公告且該使用者已點「我已知悉收合」（在 dismissed_by 內）→ 僅對該使用者視為已收合，不影響其他同事
+ */
+export function isMessageDoneForUser(m: CommsAddressable, userName: string): boolean {
+  if (Boolean(m.is_done)) return true;
+  const u = (userName || "").trim();
+  if (!u) return false;
+  if (isBroadcastMessage(m) && getStringArrayField(m.dismissed_by).includes(u)) {
+    return true;
+  }
+  return false;
+}
+
+export function isMessageReadByUser(m: CommsAddressable, userName: string): boolean {
+  const u = (userName || "").trim();
+  if (!u) return false;
+  return (
+    getStringArrayField(m.read_by).includes(u) ||
+    getStringArrayField(m.dismissed_by).includes(u)
   );
 }
 

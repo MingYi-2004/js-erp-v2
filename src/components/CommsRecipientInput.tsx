@@ -21,6 +21,8 @@ interface CommsRecipientInputProps {
   recipients: string[];
   isBroadcast: boolean;
   query: string;
+  canAnnounce?: boolean;
+  maxRecipients?: number;
   onChangeRecipients: (next: string[]) => void;
   onChangeBroadcast: (next: boolean) => void;
   onChangeQuery: (next: string) => void;
@@ -31,12 +33,18 @@ export function CommsRecipientInput({
   recipients,
   isBroadcast,
   query,
+  canAnnounce = false,
+  maxRecipients,
   onChangeRecipients,
   onChangeBroadcast,
   onChangeQuery,
 }: CommsRecipientInputProps) {
   const trimmed = query.trim();
-  const isExactAtAll = trimmed.toLowerCase() === "@all";
+  const isExactAtAll = canAnnounce && trimmed.toLowerCase() === "@all";
+  const effectiveLimit = !canAnnounce && typeof maxRecipients === "number" && maxRecipients > 0
+    ? maxRecipients
+    : null;
+  const isAtLimit = Boolean(effectiveLimit !== null && recipients.length >= effectiveLimit);
 
   const eligibleStaff = useMemo(
     () => staff.filter((s) => s.name.trim() !== "靖聖金屬"),
@@ -89,27 +97,30 @@ export function CommsRecipientInput({
   }, [eligibleStaff]);
 
   const matchedUnits = useMemo(() => {
-    if (isBroadcast || !trimmed.startsWith("@") || isExactAtAll) return [];
+    if (!canAnnounce || isBroadcast || !trimmed.startsWith("@") || isExactAtAll) return [];
     const kw = trimmed.slice(1).trim().toLowerCase();
     return unitGroups.filter((g) => !kw || g.unitName.toLowerCase().includes(kw));
-  }, [isBroadcast, trimmed, isExactAtAll, unitGroups]);
+  }, [canAnnounce, isBroadcast, trimmed, isExactAtAll, unitGroups]);
 
   const matchedStaff = useMemo(() => {
-    if (isBroadcast || !trimmed || trimmed.startsWith("@")) return [];
+    if (isBroadcast || isAtLimit || !trimmed) return [];
+    if (canAnnounce && trimmed.startsWith("@")) return [];
     const lower = trimmed.toLowerCase();
     return eligibleStaff
       .filter((s) => !recipients.includes(s.name) && s.name.toLowerCase().includes(lower))
       .slice(0, 12);
-  }, [eligibleStaff, recipients, trimmed, isBroadcast]);
+  }, [eligibleStaff, recipients, trimmed, isBroadcast, isAtLimit, canAnnounce]);
 
   const addRecipient = (name: string) => {
     if (recipients.includes(name)) return;
+    if (effectiveLimit !== null && recipients.length >= effectiveLimit) return;
     onChangeBroadcast(false);
     onChangeRecipients([...recipients, name]);
     onChangeQuery("");
   };
 
   const addUnitRecipients = (memberNames: string[]) => {
+    if (!canAnnounce) return;
     const merged = Array.from(new Set([...recipients, ...memberNames]));
     onChangeBroadcast(false);
     onChangeRecipients(merged);
@@ -121,6 +132,7 @@ export function CommsRecipientInput({
   };
 
   const confirmBroadcast = () => {
+    if (!canAnnounce) return;
     onChangeBroadcast(true);
     onChangeRecipients([]);
     onChangeQuery("");
@@ -150,7 +162,15 @@ export function CommsRecipientInput({
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="font-semibold text-[var(--foreground)]">通聯對象（可複選同事或 @單位）</span>
+        <span className="font-semibold text-[var(--foreground)]">
+          {canAnnounce
+            ? "通聯對象（可複選同事、@單位或 @all）"
+            : effectiveLimit !== null
+            ? `通聯對象（最多 ${effectiveLimit} 人${
+                recipients.length > 0 ? `・已選 ${recipients.length}/${effectiveLimit}` : ""
+              }）`
+            : "通聯對象"}
+        </span>
         {(isBroadcast || recipients.length > 0) && (
           <button
             type="button"
@@ -203,17 +223,24 @@ export function CommsRecipientInput({
         </div>
       )}
 
-      {/* 單一輸入欄（支援輸入姓名、@單位 如 @生管 / @行政，或完整輸入 @all 全體公告） */}
+      {/* 單一輸入欄：一般同事僅顯示「請輸入姓名」；獲開放公告權限者才顯示 @單位／@all 提示 */}
       {!isBroadcast && (
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
           <input
             type="text"
             value={query}
+            disabled={isAtLimit}
             onChange={(e) => onChangeQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="請輸入姓名、@單位（如 @生管）或者 @all 全體公告"
-            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-8 pr-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none"
+            placeholder={
+              isAtLimit && effectiveLimit !== null
+                ? `已達單次最多 ${effectiveLimit} 位同事上限`
+                : canAnnounce
+                ? "請輸入姓名、@單位（如 @生管）或者 @all 全體公告"
+                : "請輸入姓名"
+            }
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] py-2 pl-8 pr-3 text-xs text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] focus:border-[var(--primary)] focus:outline-none disabled:opacity-60"
           />
 
           {isExactAtAll && (
@@ -278,13 +305,14 @@ export function CommsRecipientInput({
             </div>
           )}
 
-          {trimmed.length > 0 && !trimmed.startsWith("@") && matchedStaff.length === 0 && (
+          {trimmed.length > 0 && (!canAnnounce || !trimmed.startsWith("@")) && matchedStaff.length === 0 && (
             <div className="mt-1 text-[11px] text-[var(--muted-foreground)]">
               查無姓名包含「{trimmed}」的未選同事
             </div>
           )}
 
-          {trimmed.startsWith("@") &&
+          {canAnnounce &&
+            trimmed.startsWith("@") &&
             trimmed.length > 1 &&
             !isExactAtAll &&
             matchedUnits.length === 0 && (

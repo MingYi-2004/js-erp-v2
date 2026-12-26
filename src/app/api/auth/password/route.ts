@@ -103,15 +103,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // 方案 B：員工設定密碼後禁止自行清除回免密登入（僅管理者陳明義可由 admin_reset 清除或重設）
+    const trimmedNewPassword = String(body.new_password ?? "").trim();
+    if (body.clear_password || !trimmedNewPassword) {
+      return NextResponse.json(
+        { error: "密碼設定後無法自行清除，如需清除或重設請聯繫管理者陳明義" },
+        { status: 403 }
+      );
+    }
+
     if (row.password_hash && !verifyPassword(String(body.current_password ?? ""), row.password_hash)) {
       return NextResponse.json({ error: "目前密碼不正確" }, { status: 401 });
     }
 
-    const nextHash = body.clear_password
-      ? null
-      : body.new_password?.trim()
-      ? hashPassword(body.new_password.trim())
-      : null;
+    const nextHash = hashPassword(trimmedNewPassword);
 
     const { error: updErr } = await supabase
       .from(table)
@@ -125,10 +130,8 @@ export async function POST(req: NextRequest) {
     await recordAuditLog(supabase, {
       ref_type: "system",
       ref_id: session.id,
-      action_label: body.clear_password || !nextHash ? "個人清除密碼" : "個人更新密碼",
-      detail_text: `${session.kind === "supplier" ? "協力廠" : "同事"}「${session.display_name}」自行${
-        body.clear_password || !nextHash ? "清除登入密碼" : "更新登入密碼"
-      }`,
+      action_label: "個人更新密碼",
+      detail_text: `${session.kind === "supplier" ? "協力廠" : "同事"}「${session.display_name}」自行更新登入密碼`,
       operator_name: session.display_name,
     });
 
