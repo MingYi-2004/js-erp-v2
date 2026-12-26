@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import {
   DEFAULT_STAFF_VISIBLE_TABS,
@@ -7,6 +8,201 @@ import {
   requireStaff,
 } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+
+function replaceNameInArray(list: unknown, oldName: string, nextName: string): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of list) {
+    const val = String(raw ?? "").trim();
+    if (!val) continue;
+    const mapped = val === oldName ? nextName : val;
+    if (!seen.has(mapped)) {
+      seen.add(mapped);
+      out.push(mapped);
+    }
+  }
+  return out;
+}
+
+async function cascadeStaffRename(
+  supabase: SupabaseClient,
+  oldName: string,
+  nextName: string
+): Promise<void> {
+  if (!oldName || !nextName || oldName === nextName) return;
+
+  await Promise.allSettled([
+    // 1. 外務派單與未結案排程接單人
+    supabase
+      .from("production_schedules")
+      .update({ assigned_driver: nextName })
+      .eq("assigned_driver", oldName)
+      .neq("shipping_status", "shipped"),
+    supabase
+      .from("production_schedules")
+      .update({ confirmed_by: nextName })
+      .eq("confirmed_by", oldName)
+      .eq("is_voided", false)
+      .neq("shipping_status", "shipped"),
+
+    // 2. 產線接單指派 (dispatch_assignments.staff_names)
+    (async () => {
+      const { data: rows } = await supabase
+        .from("dispatch_assignments")
+        .select("factory_code, line_type, staff_names");
+      const matched = (rows ?? []).filter(
+        (r) => Array.isArray(r.staff_names) && r.staff_names.includes(oldName)
+      );
+      if (matched.length === 0) return;
+      await Promise.all(
+        matched.map((r) =>
+          supabase
+            .from("dispatch_assignments")
+            .update({
+              staff_names: replaceNameInArray(r.staff_names, oldName, nextName),
+              updated_at: new Date().toISOString(),
+            })
+            .eq("factory_code", r.factory_code)
+            .eq("line_type", r.line_type)
+        )
+      );
+    })(),
+
+    // 3. 半年度盤點（僅同步尚未併入正式庫存結案之活躍批次，保留已結案歷史快照）
+    (async () => {
+      const { data: sessions } = await supabase
+        .from("stocktake_sessions")
+        .select("id")
+        .neq("status", "applied");
+      const activeSessionIds = (sessions ?? []).map((s) => String(s.id)).filter(Boolean);
+      if (activeSessionIds.length === 0) return;
+
+      const { data: groups } = await supabase
+        .from("stocktake_groups")
+        .select("id, member_names, leader_names, confirmed_by")
+        .in("session_id", activeSessionIds);
+
+      const groupUpdates = (groups ?? [])
+        .filter(
+          (g) =>
+            (Array.isArray(g.member_names) && g.member_names.includes(oldName)) ||
+            (Array.isArray(g.leader_names) && g.leader_names.includes(oldName)) ||
+            g.confirmed_by === oldName
+        )
+        .map((g) => {
+          const gPatch: Record<string, unknown> = {};
+          if (Array.isArray(g.member_names) && g.member_names.includes(oldName)) {
+            gPatch.member_names = replaceNameInArray(g.member_names, oldName, nextName);
+          }
+          if (Array.isArray(g.leader_names) && g.leader_names.includes(oldName)) {
+            gPatch.leader_names = replaceNameInArray(g.leader_names, oldName, nextName);
+          }
+          if (g.confirmed_by === oldName) {
+            gPatch.confirmed_by = nextName;
+          }
+          return supabase.from("stocktake_groups").update(gPatch).eq("id", g.id);
+        });
+
+      await Promise.all([
+        ...groupUpdates,
+        supabase
+          .from("stocktake_entries")
+          .update({ counted_by: nextName })
+          .in("session_id", activeSessionIds)
+          .eq("counted_by", oldName),
+        supabase
+          .from("stocktake_entries")
+          .update({ updated_by: nextName })
+          .in("session_id", activeSessionIds)
+          .eq("updated_by", oldName),
+        supabase
+          .from("stocktake_entries")
+          .update({ checked_by: nextName })
+          .in("session_id", activeSessionIds)
+          .eq("checked_by", oldName),
+      ]);
+    })(),
+
+    // 4. 個人備忘錄擁有者 (team_memos.owner_name)
+    supabase.from("team_memos").update({ owner_name: nextName }).eq("owner_name", oldName),
+
+    // 5. 同事通聯發件人與收件對象 (internal_messages)
+    (async () => {
+      await supabase
+        .from("internal_messages")
+        .update({ sender_name: nextName })
+        .eq("sender_name", oldName);
+
+      const [byArrRes, byStrRes] = await Promise.all([
+        supabase
+          .from("internal_messages")
+          .select("id, recipient_name, recipient_names")
+          .contains("recipient_names", [oldName]),
+        supabase
+          .from("internal_messages")
+          .select("id, recipient_name, recipient_names")
+          .ilike("recipient_name", `%${oldName}%`),
+      ]);
+
+      const msgMap = new Map<
+        string,
+        { id: string; recipient_name: string | null; recipient_names: unknown }
+      >();
+      for (const row of [...(byArrRes.data ?? []), ...(byStrRes.data ?? [])]) {
+        if (row?.id) msgMap.set(String(row.id), row);
+      }
+      if (msgMap.size === 0) return;
+
+      const updates: PromiseLike<unknown>[] = [];
+      for (const m of msgMap.values()) {
+        const rawList = Array.isArray(m.recipient_names)
+          ? (m.recipient_names as string[])
+          : m.recipient_name
+          ? String(m.recipient_name)
+              .split("、")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+        const hasExactInList = rawList.includes(oldName);
+        const nameTokens = String(m.recipient_name || "")
+          .split("、")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const hasExactInStr = nameTokens.includes(oldName);
+        if (!hasExactInList && !hasExactInStr) continue;
+
+        const nextList = hasExactInList
+          ? replaceNameInArray(rawList, oldName, nextName)
+          : rawList;
+        const isBroadcast =
+          m.recipient_name === "全體公告" ||
+          m.recipient_name === "全體同事" ||
+          nextList.includes("@all");
+        const nextRecipientName = isBroadcast
+          ? m.recipient_name
+          : replaceNameInArray(
+              nameTokens.length > 0 ? nameTokens : nextList,
+              oldName,
+              nextName
+            ).join("、");
+
+        updates.push(
+          supabase
+            .from("internal_messages")
+            .update({
+              ...(Array.isArray(m.recipient_names) ? { recipient_names: nextList } : {}),
+              recipient_name: nextRecipientName,
+            })
+            .eq("id", m.id)
+        );
+      }
+      if (updates.length > 0) {
+        await Promise.all(updates);
+      }
+    })(),
+  ]);
+}
 
 const FALLBACK_DEPARTMENTS = [
   { id: "dept-1", name: "管理部", sort_order: 10, is_active: true },
@@ -493,6 +689,13 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, item: data });
     }
 
+    const { data: prevStaff } = await supabase
+      .from("staff_members")
+      .select("id, display_name")
+      .eq("id", body.id)
+      .maybeSingle();
+    const prevDisplayName = typeof prevStaff?.display_name === "string" ? prevStaff.display_name.trim() : "";
+
     const patch: Record<string, unknown> = {};
     if (body.display_name !== undefined) {
       const nextName = body.display_name.trim();
@@ -608,20 +811,33 @@ export async function PATCH(req: NextRequest) {
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     invalidateLiveSessionCache(body.id);
+
+    const updatedDisplayName =
+      typeof data?.display_name === "string" ? data.display_name.trim() : "";
+    const renamed =
+      Boolean(prevDisplayName) &&
+      Boolean(updatedDisplayName) &&
+      prevDisplayName !== updatedDisplayName;
+    if (renamed) {
+      await cascadeStaffRename(supabase, prevDisplayName, updatedDisplayName);
+    }
+
     if (!(Object.keys(patch).length === 1 && patch.sort_order !== undefined)) {
       const actionLabel =
         body.is_active !== undefined && Object.keys(patch).length === 1
           ? body.is_active
             ? "啟用同事帳號"
             : "停用同事帳號"
+          : renamed
+          ? "修改同事姓名與權限"
           : "修改同事與權限";
       await recordAuditLog(supabase, {
         ref_type: "system",
         ref_id: body.id,
         action_label: actionLabel,
-        detail_text: `${actionLabel}：${data?.display_name || body.id}（廠房：${
-          data?.factory_scope || "ALL"
-        }・職位：${data?.job_title || "未填"}）`,
+        detail_text: `${actionLabel}：${
+          renamed ? `${prevDisplayName} → ${updatedDisplayName}（已自動同步派單／產線／盤點／通聯／備忘）` : data?.display_name || body.id
+        }（廠房：${data?.factory_scope || "ALL"}・職位：${data?.job_title || "未填"}）`,
         operator_name: auth.session.display_name,
       });
     }

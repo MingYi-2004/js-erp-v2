@@ -19,6 +19,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
+import { isMessageInboxForUser } from "@/lib/commsVisibility";
 import {
   createDefaultHistoryPeriod,
   HistoryPeriodFilter,
@@ -68,6 +69,7 @@ export function CommsPanel({
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [showDone, setShowDone] = useState(false);
+  const [msgScope, setMsgScope] = useState<"all" | "inbox" | "sent">("all");
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
 
   // 合併彈窗：通聯與備忘可於頂部隨時切換
@@ -136,11 +138,16 @@ export function CommsPanel({
     const kw = q.trim().toLowerCase();
     return messages.filter((m) => {
       if (showDone ? !m.is_done : m.is_done) return false;
+      if (!showDone) {
+        const isInbox = isMessageInboxForUser(m, operatorName);
+        if (msgScope === "inbox" && !isInbox) return false;
+        if (msgScope === "sent" && isInbox) return false;
+      }
       if (!kw) return true;
       const hay = `${m.sender_name} ${m.recipient_name} ${m.content} ${m.ref_label || ""}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [messages, q, showDone]);
+  }, [messages, msgScope, operatorName, q, showDone]);
 
   const filteredMessages = useMemo(
     () =>
@@ -169,6 +176,14 @@ export function CommsPanel({
   );
 
   const openCountMsgs = useMemo(() => messages.filter((m) => !m.is_done).length, [messages]);
+  const inboxOpenCount = useMemo(
+    () => messages.filter((m) => !m.is_done && isMessageInboxForUser(m, operatorName)).length,
+    [messages, operatorName]
+  );
+  const sentOpenCount = useMemo(
+    () => messages.filter((m) => !m.is_done && !isMessageInboxForUser(m, operatorName)).length,
+    [messages, operatorName]
+  );
   const openCountMemos = useMemo(() => memos.filter((n) => !n.is_done).length, [memos]);
   const doneCountMsgs = useMemo(() => messages.filter((m) => m.is_done).length, [messages]);
   const doneCountMemos = useMemo(() => memos.filter((n) => n.is_done).length, [memos]);
@@ -395,10 +410,10 @@ export function CommsPanel({
               }`}
             >
               <span className="md:hidden">
-                通聯 ({showDone ? doneCountMsgs : openCountMsgs})
+                通聯 ({showDone ? doneCountMsgs : inboxOpenCount})
               </span>
               <span className="hidden md:inline">
-                {showDone ? `通聯歷史 (${doneCountMsgs})` : `同事通聯 (${openCountMsgs})`}
+                {showDone ? `通聯歷史 (${doneCountMsgs})` : `同事通聯 (${inboxOpenCount})`}
               </span>
             </button>
             <button
@@ -434,6 +449,45 @@ export function CommsPanel({
       </div>
       </div>
 
+      {/* 待處理通聯子篩選：清楚區分「收到的待辦」與「我發出的追蹤」 */}
+      {subTab === "messages" && !showDone && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMsgScope("all")}
+            className={`h-7 whitespace-nowrap inline-flex items-center rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+              msgScope === "all"
+                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            全部 ({openCountMsgs})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMsgScope("inbox")}
+            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+              msgScope === "inbox"
+                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            收到的待辦 ({inboxOpenCount})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMsgScope("sent")}
+            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
+              msgScope === "sent"
+                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            我發出的追蹤 ({sentOpenCount})
+          </button>
+        </div>
+      )}
+
       {/* 顯示已完成時：預設顯示近 2 個月已完成紀錄，可切換年月調出舊紀錄 */}
       {showDone && (
         <HistoryPeriodFilter
@@ -455,11 +509,20 @@ export function CommsPanel({
           filteredMessages.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
               <MessageSquare className="h-7 w-7 opacity-40" />
-              <span>{showDone ? "此區間尚無通聯歷史紀錄" : "目前無待處理通聯"}</span>
+              <span>
+                {showDone
+                  ? "此區間尚無通聯歷史紀錄"
+                  : msgScope === "inbox"
+                  ? "目前無收到的待處理通聯"
+                  : msgScope === "sent"
+                  ? "目前無我發出的未完成追蹤通聯"
+                  : "目前無待處理通聯"}
+              </span>
             </div>
           ) : (
             <div className="divide-y divide-[var(--border)]">
               {filteredMessages.map((m) => {
+                const isInbox = isMessageInboxForUser(m, operatorName);
                 const dueLabel = [
                   m.due_date || "",
                   m.due_period && m.due_period !== "不限" ? m.due_period : "",
@@ -506,6 +569,17 @@ export function CommsPanel({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {!m.is_done && (
+                            isInbox ? (
+                              <span className="rounded border border-amber-300/80 bg-amber-100/85 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                收到的待辦
+                              </span>
+                            ) : (
+                              <span className="rounded border border-[var(--border)] bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)]">
+                                我發出的追蹤
+                              </span>
+                            )
+                          )}
                           <span className="font-bold text-[var(--foreground)]">
                             發件人：{m.sender_name || "系統"}
                           </span>

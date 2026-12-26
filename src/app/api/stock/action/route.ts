@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff } from "@/lib/serverAuth";
+import {
+  deductReservationRemainingQtyCas,
+  incrementPoReceivedQtyCas,
+} from "@/lib/casUpdates";
 import { getBomComponents } from "@/lib/bom";
 import type { SiteCode, StockCondition } from "@/types/erp";
 
@@ -217,59 +221,25 @@ export async function POST(req: NextRequest) {
         results.push({ sku: child.child_sku, qty: childQty, result: rpcRes.data?.[0] ?? null });
       }
 
-      // 若綁定協力廠 PO 且非重送，累計該 PO 到貨量
+      // 若綁定協力廠 PO 且非重送，以 CAS 樂觀鎖累計該 PO 到貨量（防止多人同時點收覆蓋）
       let updatedPo = null;
       if (purchaseOrderId && !alreadyExecuted) {
-        const { data: poRow } = await supabase
-          .from("purchase_orders")
-          .select("id, ordered_qty, received_qty")
-          .eq("id", purchaseOrderId)
-          .eq("is_voided", false)
-          .maybeSingle();
-        if (poRow) {
-          const nextReceived = (poRow.received_qty ?? 0) + qty;
-          const isClosed = nextReceived >= poRow.ordered_qty;
-          const { data: updPo } = await supabase
-            .from("purchase_orders")
-            .update({
-              received_qty: nextReceived,
-              is_closed: isClosed,
-              last_received_info: {
-                qty,
-                site_code: site,
-                operator_name: operator,
-                received_at: new Date().toISOString(),
-              },
-            })
-            .eq("id", purchaseOrderId)
-            .select()
-            .single();
-          updatedPo = updPo;
-        }
+        updatedPo = await incrementPoReceivedQtyCas(supabase, {
+          purchaseOrderId,
+          addQty: qty,
+          siteCode: site,
+          operatorName: operator,
+        });
       }
 
-      // 若套件出貨有綁定客戶預扣單，同步扣減預扣剩餘量
+      // 若套件出貨有綁定客戶預扣單，以 CAS 樂觀鎖同步扣減預扣剩餘量
       let updatedReservation = null;
       if (reservationId && !alreadyExecuted) {
-        const { data: resRow } = await supabase
-          .from("reservations")
-          .select("id, remaining_qty")
-          .eq("id", reservationId)
-          .eq("is_voided", false)
-          .maybeSingle();
-        if (resRow) {
-          const nextRem = Math.max(0, resRow.remaining_qty - qty);
-          const { data: updRes } = await supabase
-            .from("reservations")
-            .update({
-              remaining_qty: nextRem,
-              status: nextRem === 0 ? "已出完" : "進行中",
-            })
-            .eq("id", reservationId)
-            .select()
-            .single();
-          updatedReservation = updRes;
-        }
+        const resCas = await deductReservationRemainingQtyCas(supabase, {
+          reservationId,
+          deductQty: qty,
+        });
+        updatedReservation = resCas.updated;
       }
 
       return NextResponse.json({
@@ -451,61 +421,25 @@ export async function POST(req: NextRequest) {
         .eq("color_code", color);
     }
 
-    // 若入庫有綁定協力廠訂單，自動累計到貨量（支援分批交貨）
+    // 若入庫有綁定協力廠訂單，以 CAS 樂觀鎖自動累計到貨量（支援多人同時分批交貨）
     let updatedPo = null;
     if (purchaseOrderId) {
-      const { data: poRow } = await supabase
-        .from("purchase_orders")
-        .select("id, ordered_qty, received_qty")
-        .eq("id", purchaseOrderId)
-        .eq("is_voided", false)
-        .maybeSingle();
-
-      if (poRow) {
-        const nextReceived = (poRow.received_qty ?? 0) + qty;
-        const isClosed = nextReceived >= poRow.ordered_qty;
-        const { data: updPo } = await supabase
-          .from("purchase_orders")
-          .update({
-            received_qty: nextReceived,
-            is_closed: isClosed,
-            last_received_info: {
-              qty,
-              site_code: site,
-              operator_name: operator,
-              received_at: new Date().toISOString(),
-            },
-          })
-          .eq("id", purchaseOrderId)
-          .select()
-          .single();
-        updatedPo = updPo;
-      }
+      updatedPo = await incrementPoReceivedQtyCas(supabase, {
+        purchaseOrderId,
+        addQty: qty,
+        siteCode: site,
+        operatorName: operator,
+      });
     }
 
-    // 若出貨有綁定客戶預扣單，自動扣除預扣剩餘量（支援分批自取）
+    // 若出貨有綁定客戶預扣單，以 CAS 樂觀鎖自動扣除預扣剩餘量（支援多人同時分批自取）
     let updatedReservation = null;
     if (reservationId) {
-      const { data: resRow } = await supabase
-        .from("reservations")
-        .select("id, remaining_qty")
-        .eq("id", reservationId)
-        .eq("is_voided", false)
-        .maybeSingle();
-
-      if (resRow) {
-        const nextRem = Math.max(0, resRow.remaining_qty - qty);
-        const { data: upd } = await supabase
-          .from("reservations")
-          .update({
-            remaining_qty: nextRem,
-            status: nextRem === 0 ? "已出完" : "進行中",
-          })
-          .eq("id", reservationId)
-          .select()
-          .single();
-        updatedReservation = upd;
-      }
+      const resCas = await deductReservationRemainingQtyCas(supabase, {
+        reservationId,
+        deductQty: qty,
+      });
+      updatedReservation = resCas.updated;
     }
 
     return NextResponse.json({

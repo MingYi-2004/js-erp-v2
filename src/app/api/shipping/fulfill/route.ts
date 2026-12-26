@@ -4,6 +4,10 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
 import { getBomComponents } from "@/lib/bom";
 import { recordAuditLog } from "@/lib/auditLog";
+import {
+  deductReservationRemainingQtyCas,
+  restoreReservationRemainingQtyCas,
+} from "@/lib/casUpdates";
 import { stripActualShippedTag } from "@/lib/orderGrouping";
 import { cleanupSpawnedSchedulesOnUnship } from "@/lib/scheduleAutoRestock";
 
@@ -357,7 +361,16 @@ export async function POST(req: NextRequest) {
       let convertedCount = 0;
       for (let i = 0; i < activeResvs.length; i += 1) {
         const r = activeResvs[i];
-        const qty = Math.max(1, Math.floor(Number(r.remaining_qty ?? 0)));
+        // 1. 先以 CAS 樂觀鎖鎖定並結清預扣剩餘量，防止兩人同時點擊改轉造成重複扣庫與重複建單
+        const claim = await deductReservationRemainingQtyCas(supabase, {
+          reservationId: String(r.id),
+          deductQty: Math.max(1, Math.floor(Number(r.remaining_qty ?? 0))),
+          claimAllRemaining: true,
+        });
+        if (claim.alreadyEmpty || claim.notFound || claim.deducted <= 0) {
+          continue;
+        }
+        const qty = claim.deducted;
         const sku = String(r.sku || "").trim();
         const siteCode = validSites.has(String(r.site_code || "").toUpperCase())
           ? String(r.site_code).toUpperCase()
@@ -366,29 +379,25 @@ export async function POST(req: NextRequest) {
         const isPart = cat?.attribute === "配件";
         const specText = cat?.spec_summary || sku;
 
-        // 1. 立即自廠房／倉庫扣庫備貨
-        await execBomAwareStock({
-          supabase,
-          sku,
-          siteCode,
-          action: "出貨",
-          qty,
-          operatorName: operator,
-          refType: "RESERVATION",
-          refId: r.id,
-          note: `臨單自取改轉${targetMethod}扣庫備貨 · ${r.customer_project}${
-            extraNote ? `｜${extraNote}` : ""
-          }`,
-        });
-
-        // 2. 預扣單結案
-        await supabase
-          .from("reservations")
-          .update({
-            remaining_qty: 0,
-            status: "已出完",
-          })
-          .eq("id", r.id);
+        // 2. 立即自廠房／倉庫扣庫備貨（若失敗則自動還原預扣單剩餘量）
+        try {
+          await execBomAwareStock({
+            supabase,
+            sku,
+            siteCode,
+            action: "出貨",
+            qty,
+            operatorName: operator,
+            refType: "RESERVATION",
+            refId: r.id,
+            note: `臨單自取改轉${targetMethod}扣庫備貨 · ${r.customer_project}${
+              extraNote ? `｜${extraNote}` : ""
+            }`,
+          });
+        } catch (stockErr) {
+          await restoreReservationRemainingQtyCas(supabase, String(r.id), qty);
+          throw stockErr;
+        }
 
         // 3. 建立已完工待派／待裝車之配送單據（同批共用 idempotency_key 保持合併卡片）
         const { data: createdSched, error: insErr } = await supabase
@@ -436,6 +445,13 @@ export async function POST(req: NextRequest) {
           });
         }
         convertedCount += 1;
+      }
+
+      if (convertedCount === 0) {
+        return NextResponse.json(
+          { error: "此臨單自取項目剛剛已由其他同仁轉派或結單完成，請重新確認清單" },
+          { status: 409 }
+        );
       }
 
       return NextResponse.json({
@@ -663,7 +679,7 @@ export async function POST(req: NextRequest) {
         const qtyTag = actualQty !== orderedQty ? `[實出:${actualQty}/${orderedQty}]` : "";
         const nextDispatchNote = [cleanExistingDispatchNote, qtyTag].filter(Boolean).join("｜");
 
-        const { error: updErr } = await supabase
+        let schedUpdQuery = supabase
           .from("production_schedules")
           .update({
             shipping_status: "shipped",
@@ -672,8 +688,22 @@ export async function POST(req: NextRequest) {
             delivery_issue: "",
             ...(qtyTag ? { dispatch_note: nextDispatchNote } : {}),
           })
-          .eq("id", sourceId);
+          .eq("id", sourceId)
+          .eq("is_voided", false);
+
+        schedUpdQuery =
+          sched.shipping_status === null || sched.shipping_status === undefined
+            ? schedUpdQuery.is("shipping_status", null)
+            : schedUpdQuery.eq("shipping_status", sched.shipping_status);
+
+        const { data: claimedRows, error: updErr } = await schedUpdQuery.select("id");
         if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+        if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+          return NextResponse.json(
+            { error: "此製單剛剛已由其他同仁完成結單或變更狀態，請重新確認清單" },
+            { status: 409 }
+          );
+        }
 
         summaryParts.push(
           actualQty !== orderedQty
@@ -725,30 +755,41 @@ export async function POST(req: NextRequest) {
           : resv.remaining_qty;
 
       if (shipOriginalNow && shipQty > 0) {
-        const deductFromResv = Math.min(resv.remaining_qty, shipQty);
-        const nextRemaining = Math.max(0, resv.remaining_qty - deductFromResv);
-
-        await execBomAwareStock({
-          supabase,
-          sku: primarySku,
-          siteCode: primarySite,
-          action: "出貨",
-          qty: shipQty,
-          operatorName: operator,
-          refType: "RESERVATION",
-          refId: sourceId,
-          note: `${channelLabel} · ${customerName}${note ? `｜${note}` : ""}`,
+        const claim = await deductReservationRemainingQtyCas(supabase, {
+          reservationId: sourceId,
+          deductQty: shipQty,
         });
+        if (claim.alreadyEmpty) {
+          return NextResponse.json(
+            { error: "此預扣單剛剛已由其他同仁出完結單" },
+            { status: 409 }
+          );
+        }
+        if (claim.notFound || !claim.updated) {
+          return NextResponse.json(
+            { error: "預扣單狀態同步衝突或已作廢，請重新操作" },
+            { status: 409 }
+          );
+        }
 
-        await supabase
-          .from("reservations")
-          .update({
-            remaining_qty: nextRemaining,
-            status: nextRemaining === 0 ? "已出完" : "進行中",
-          })
-          .eq("id", sourceId);
+        try {
+          await execBomAwareStock({
+            supabase,
+            sku: primarySku,
+            siteCode: primarySite,
+            action: "出貨",
+            qty: shipQty,
+            operatorName: operator,
+            refType: "RESERVATION",
+            refId: sourceId,
+            note: `${channelLabel} · ${customerName}${note ? `｜${note}` : ""}`,
+          });
+        } catch (stockErr) {
+          await restoreReservationRemainingQtyCas(supabase, sourceId, claim.deducted);
+          throw stockErr;
+        }
 
-        summaryParts.push(`${channelLabel}扣庫出貨 ${shipQty}（剩餘 ${nextRemaining}）`);
+        summaryParts.push(`${channelLabel}扣庫出貨 ${shipQty}（剩餘 ${claim.nextRemaining}）`);
       }
     }
 

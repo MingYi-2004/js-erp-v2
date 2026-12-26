@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
+import { isMessageInboxForUser } from "@/lib/commsVisibility";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -31,22 +32,9 @@ export async function GET(req: NextRequest) {
         : Promise.resolve({ count: 0, error: null }),
     ]);
 
-    const visiblePendingComms = (commsRes.data ?? []).filter((m) => {
-      if (m.sender_name === owner) return true;
-      const list = Array.isArray(m.recipient_names)
-        ? (m.recipient_names as string[])
-        : m.recipient_name
-        ? String(m.recipient_name).split("、").filter(Boolean)
-        : [];
-      if (
-        m.recipient_name === "全體公告" ||
-        m.recipient_name === "全體同事" ||
-        list.includes("@all")
-      ) {
-        return true;
-      }
-      return list.includes(owner);
-    }).length;
+    const visiblePendingComms = (commsRes.data ?? []).filter((m) =>
+      isMessageInboxForUser(m, owner)
+    ).length;
 
     return NextResponse.json({
       pendingComms: visiblePendingComms,

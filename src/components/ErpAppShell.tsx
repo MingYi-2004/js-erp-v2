@@ -1596,7 +1596,21 @@ export function ErpAppShell() {
       danger: true,
       onConfirm: async (reason) => {
         closeNotice();
+        const trimmedVoidReason = (reason || "").trim() || "手動取消";
         const updatedMap = new Map<string, ProductionScheduleItem>();
+        interface LinkedAccessoryReservation {
+          id: string;
+          sku: string;
+          spec_summary: string;
+          unit: string;
+          customer_project: string;
+          site_code: string;
+          remaining_qty: number;
+          original_qty: number;
+          mo_no: string;
+        }
+        const linkedResvMap = new Map<string, LinkedAccessoryReservation>();
+
         for (const target of targets) {
           const res = await fetch(`/api/schedules/${encodeURIComponent(target.id)}`, {
             method: "PATCH",
@@ -1604,12 +1618,21 @@ export function ErpAppShell() {
             body: JSON.stringify({
               action: "void",
               voided_by: currentUserName,
-              void_reason: (reason || "").trim() || "手動取消",
+              void_reason: trimmedVoidReason,
             }),
           });
-          const json = (await res.json()) as { ok?: boolean; item?: ProductionScheduleItem };
+          const json = (await res.json()) as {
+            ok?: boolean;
+            item?: ProductionScheduleItem;
+            linkedActiveReservations?: LinkedAccessoryReservation[];
+          };
           if (res.ok && json.ok && json.item) {
             updatedMap.set(target.id, { ...target, ...json.item });
+          }
+          if (Array.isArray(json.linkedActiveReservations)) {
+            for (const lr of json.linkedActiveReservations) {
+              if (lr?.id) linkedResvMap.set(lr.id, lr);
+            }
           }
         }
         if (updatedMap.size > 0) {
@@ -1619,6 +1642,47 @@ export function ErpAppShell() {
           );
           setScheduleRefreshSignal((n) => n + 1);
           setInventoryRefreshSignal((n) => n + 1);
+        }
+
+        if (linkedResvMap.size > 0) {
+          const linkedList = Array.from(linkedResvMap.values());
+          const moNoLabel = linkedList[0]?.mo_no || s.shanghua_mo_no || "";
+          const previewLines = linkedList
+            .slice(0, 5)
+            .map(
+              (r) =>
+                `• ${r.spec_summary || r.sku}（剩餘 ${r.remaining_qty} ${r.unit || "只"} · ${r.site_code}）`
+            )
+            .join("\n");
+          const moreLine =
+            linkedList.length > 5 ? `\n…等共 ${linkedList.length} 筆配件預扣單` : "";
+
+          setNoticeState({
+            open: true,
+            mode: "confirm",
+            message: `偵測到同製單號「${moNoLabel}」已無有效主體排程，但尚有 ${linkedList.length} 筆未出貨配件預扣單鎖住庫存：\n${previewLines}${moreLine}\n\n是否一併作廢上述配件預扣單以釋放庫存？`,
+            confirmText: "一併作廢釋放庫存",
+            cancelText: "保留預扣單",
+            danger: true,
+            onConfirm: async () => {
+              closeNotice();
+              await Promise.allSettled(
+                linkedList.map((r) =>
+                  fetch(`/api/reservations/${encodeURIComponent(r.id)}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "void",
+                      voided_by: currentUserName,
+                      void_reason: `隨主體排程 ${moNoLabel} 作廢連動取消（${trimmedVoidReason}）`,
+                    }),
+                  })
+                )
+              );
+              setReservationRefreshSignal((n) => n + 1);
+              setInventoryRefreshSignal((n) => n + 1);
+            },
+          });
         }
       },
     });

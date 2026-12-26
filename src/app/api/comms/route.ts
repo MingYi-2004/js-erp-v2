@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
+import { isMessageInboxForUser, isMessageVisibleToUser } from "@/lib/commsVisibility";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -73,24 +74,17 @@ export async function GET(req: NextRequest) {
     }));
 
     // 僅顯示「發給自己」、「自己發出」以及「@all 全體公告」之通聯
-    const messages = allMessages.filter((m) => {
-      if (m.sender_name === owner) return true;
-      if (
-        m.recipient_name === "全體公告" ||
-        m.recipient_name === "全體同事" ||
-        m.recipient_names.includes("@all")
-      ) {
-        return true;
-      }
-      return m.recipient_names.includes(owner);
-    });
+    const messages = allMessages.filter((m) => isMessageVisibleToUser(m, owner));
 
     const memos = memoErr ? [] : [...(openMemoRes.data ?? []), ...(doneMemoRes.data ?? [])];
 
     return NextResponse.json({
       messages,
       memos,
-      unreadMessages: messages.filter((m) => !m.is_done).length,
+      unreadMessages: messages.filter((m) => !m.is_done && isMessageInboxForUser(m, owner)).length,
+      sentTrackingMessages: messages.filter(
+        (m) => !m.is_done && !isMessageInboxForUser(m, owner)
+      ).length,
       openMemos: memos.filter((n) => !n.is_done).length,
       migrationRequired,
     });

@@ -139,7 +139,76 @@ export async function PATCH(
         detail_text: (body.void_reason || "").trim() || "手動取消",
         operator_name: session.display_name,
       });
-      return NextResponse.json({ ok: true, item: data });
+
+      // 若同製單號 (OO...) 已無其他有效主體排程，檢查是否仍有未出貨配件預扣單鎖住庫存，回傳供前端一鍵連動釋放
+      let linkedActiveReservations: Array<{
+        id: string;
+        sku: string;
+        spec_summary: string;
+        unit: string;
+        customer_project: string;
+        site_code: string;
+        remaining_qty: number;
+        original_qty: number;
+        mo_no: string;
+      }> = [];
+      const moNo = String(prevRow?.shanghua_mo_no || "").trim();
+      if (moNo && moNo !== "待補單號" && moNo !== "-") {
+        const { count: remSchedCount } = await supabase
+          .from("production_schedules")
+          .select("id", { count: "exact", head: true })
+          .eq("shanghua_mo_no", moNo)
+          .eq("is_voided", false);
+
+        if ((remSchedCount ?? 0) === 0) {
+          const { data: activeResvs } = await supabase
+            .from("reservations")
+            .select("id, sku, customer_project, site_code, remaining_qty, original_qty, mo_no")
+            .eq("mo_no", moNo)
+            .eq("is_voided", false)
+            .gt("remaining_qty", 0);
+
+          if (activeResvs && activeResvs.length > 0) {
+            const skus = Array.from(
+              new Set(activeResvs.map((r) => String(r.sku || "").trim()).filter(Boolean))
+            );
+            const catMap = new Map<string, { spec_summary: string; unit: string }>();
+            if (skus.length > 0) {
+              const { data: cats } = await supabase
+                .from("product_catalog")
+                .select("sku, spec_summary, unit")
+                .in("sku", skus);
+              for (const c of cats ?? []) {
+                catMap.set(c.sku, {
+                  spec_summary: c.spec_summary || c.sku,
+                  unit: c.unit || "只",
+                });
+              }
+            }
+            linkedActiveReservations = activeResvs.map((r) => {
+              const sku = String(r.sku || "").trim();
+              const cat = catMap.get(sku);
+              return {
+                id: String(r.id),
+                sku,
+                spec_summary: cat?.spec_summary || sku,
+                unit: cat?.unit || "只",
+                customer_project: String(r.customer_project || ""),
+                site_code: String(r.site_code || "JS1"),
+                remaining_qty: Number(r.remaining_qty ?? 0),
+                original_qty: Number(r.original_qty ?? 0),
+                mo_no: String(r.mo_no || moNo),
+              };
+            });
+          }
+        }
+      }
+
+      return NextResponse.json({
+        ok: true,
+        item: data,
+        linkedActiveReservations,
+      });
     }
 
     // 2. 現場組長 1 鍵確認接單
@@ -177,7 +246,6 @@ export async function PATCH(
         .single();
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      await cleanupPhotosForSchedules(supabase, [id], session.display_name, "作廢排程同步清除外車照片");
       await recordAuditLog(supabase, {
         ref_type: "schedule",
         ref_id: id,
