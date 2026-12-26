@@ -71,15 +71,6 @@ interface KioskShippingPanelProps {
   onJumpToBorrowedRepay?: (sourceIds: string[]) => void;
 }
 
-function isSameLocalDay(iso: string, todayIso: string): boolean {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return false;
-  const localIso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-  return localIso === todayIso;
-}
-
 function parseHistoryNote(note: string): { customerName: string; extraNote: string } {
   const parts = (note || "")
     .split(/[｜|]/)
@@ -118,6 +109,7 @@ export function KioskShippingPanel({
   const [pickupHistory, setPickupHistory] = useState<TransactionItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const hasLoadedListRef = useRef(false);
+  const historyLoadedRef = useRef(false);
   const [searchText, setSearchText] = useState("");
   const [banner, setBanner] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -147,25 +139,40 @@ export function KioskShippingPanel({
 
   const today = useMemo(() => getTodayIso(), []);
 
-  const loadLists = useCallback(async () => {
+  const loadHistoryTransactions = useCallback(async () => {
+    try {
+      const histResp = await fetch("/api/transactions?action=出貨&limit=50", { cache: "no-store" });
+      if (histResp.ok) {
+        const histJson = (await histResp.json()) as { items?: TransactionItem[] };
+        setPickupHistory(histJson.items ?? []);
+        historyLoadedRef.current = true;
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadLists = useCallback(async (includeHistory = false) => {
     const isInitial = !hasLoadedListRef.current;
     if (isInitial) setLoadingList(true);
     try {
-      const [resResp, pickupResp, shippedPickupResp, histResp] = await Promise.all([
+      const [resResp, pickupResp, shippedPickupResp] = await Promise.all([
         fetch("/api/reservations?activeOnly=true&includeVoided=false", { cache: "no-store" }),
         fetch("/api/schedules/lookup?pickupOnly=true", { cache: "no-store" }),
         fetch("/api/schedules/lookup?shippedPickupOnly=true", { cache: "no-store" }),
-        fetch("/api/transactions?action=出貨&limit=50", { cache: "no-store" }),
       ]);
       const resJson = (await resResp.json()) as { items?: ReservationItem[] };
       const pickupJson = (await pickupResp.json()) as { items?: PickupSchedule[] };
       const shippedPickupJson = (await shippedPickupResp.json()) as { items?: PickupSchedule[] };
-      const histJson = (await histResp.json()) as { items?: TransactionItem[] };
       setReservations(resJson.items ?? []);
       setPickupSchedules(pickupJson.items ?? []);
       setShippedPickupSchedules(shippedPickupJson.items ?? []);
-      setPickupHistory(histJson.items ?? []);
       hasLoadedListRef.current = true;
+      if (includeHistory) {
+        await loadHistoryTransactions();
+      } else {
+        historyLoadedRef.current = false;
+      }
     } catch {
       if (isInitial) {
         setReservations([]);
@@ -176,11 +183,19 @@ export function KioskShippingPanel({
     } finally {
       if (isInitial) setLoadingList(false);
     }
-  }, []);
+  }, [loadHistoryTransactions]);
 
   useEffect(() => {
-    void loadLists();
+    void loadLists(mode === "history");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadLists, refreshSignal]);
+
+  // 延遲載入：點進「取貨紀錄」分頁時才拉取近 50 筆出貨流水帳，減少日常取貨首屏請求量
+  useEffect(() => {
+    if (mode === "history" && !historyLoadedRef.current) {
+      void loadHistoryTransactions();
+    }
+  }, [mode, loadHistoryTransactions]);
 
   const filteredReservations = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
@@ -320,76 +335,78 @@ export function KioskShippingPanel({
     setSubmittingBatch(true);
     setModalError("");
     setBanner(null);
-    let okCount = 0;
-    const errs: string[] = [];
 
     try {
+      const batchItems: Array<{
+        source_type: "schedule" | "reservation";
+        source_id: string;
+        actual_qty: number;
+        note?: string;
+        label: string;
+      }> = [];
+
       if (activeResGroup) {
         const targets = activeResGroup.items.filter((x) => checkedIds.includes(x.id));
         for (const r of targets) {
-          const res = await fetch("/api/shipping/fulfill", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "fulfill",
-              channel: "pickup",
-              source_type: "reservation",
-              source_id: r.id,
-              operator_name: effectiveOperator,
-              note: pickupNote.trim(),
-              actual_qty: r.remaining_qty,
-              adj_mode: "none",
-            }),
+          batchItems.push({
+            source_type: "reservation",
+            source_id: r.id,
+            actual_qty: r.remaining_qty,
+            note: pickupNote.trim(),
+            label: r.spec_summary || r.sku,
           });
-          const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-          if (res.ok && json.ok) okCount += 1;
-          else errs.push(`${r.spec_summary || r.sku}: ${json.error || "失敗"}`);
         }
       } else if (activePickupGroup) {
         const targets = activePickupGroup.items.filter((x) => checkedIds.includes(x.id));
         for (const s of targets) {
-          const res = await fetch("/api/shipping/fulfill", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "fulfill",
-              channel: "pickup",
-              source_type: "schedule",
-              source_id: s.id,
-              operator_name: effectiveOperator,
-              note: pickupNote.trim(),
-              actual_qty: Math.max(1, s.main_qty + s.part_qty),
-              adj_mode: "none",
-            }),
+          batchItems.push({
+            source_type: "schedule",
+            source_id: s.id,
+            actual_qty: Math.max(1, s.main_qty + s.part_qty),
+            note: pickupNote.trim(),
+            label: s.spec_summary || s.sku || s.customer_name,
           });
-          const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-          if (res.ok && json.ok) okCount += 1;
-          else errs.push(`${s.spec_summary || s.sku}: ${json.error || "失敗"}`);
         }
         // 同單號關聯配件預扣一併扣庫結單
         for (const acc of linkedPickupAccessories) {
-          const res = await fetch("/api/shipping/fulfill", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "fulfill",
-              channel: "pickup",
-              source_type: "reservation",
-              source_id: acc.id,
-              operator_name: effectiveOperator,
-              note: pickupNote.trim() || `隨主體 ${activePickupGroup.shanghua_mo_no} 一併取貨扣庫`,
-              actual_qty: acc.remaining_qty,
-              adj_mode: "none",
-            }),
+          batchItems.push({
+            source_type: "reservation",
+            source_id: acc.id,
+            actual_qty: acc.remaining_qty,
+            note: pickupNote.trim() || `隨主體 ${activePickupGroup.shanghua_mo_no} 一併取貨扣庫`,
+            label: `配件 ${acc.spec_summary || acc.sku}`,
           });
-          const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-          if (res.ok && json.ok) okCount += 1;
-          else errs.push(`配件 ${acc.spec_summary || acc.sku}: ${json.error || "失敗"}`);
         }
       }
 
+      if (batchItems.length === 0) return;
+
+      const res = await fetch("/api/shipping/fulfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "fulfill_batch",
+          channel: "pickup",
+          operator_name: effectiveOperator,
+          note: pickupNote.trim(),
+          items: batchItems,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        okCount?: number;
+        errors?: string[];
+        error?: string;
+      };
+      const okCount = json.okCount ?? 0;
+      const errs = json.errors ?? (res.ok ? [] : [json.error || "結單失敗"]);
+
       if (errs.length > 0) {
-        setModalError(`成功 ${okCount} 項，失敗 ${errs.length} 項：${errs[0]}`);
+        setModalError(
+          okCount > 0
+            ? `成功 ${okCount} 項，失敗 ${errs.length} 項：${errs[0]}`
+            : errs[0] || "結單失敗"
+        );
       } else {
         const cust = activeResGroup?.customer_project || activePickupGroup?.customer_name || "";
         closeVerifyModal();
@@ -398,7 +415,7 @@ export function KioskShippingPanel({
           text: `「${cust}」已完成取貨結單（共 ${okCount} 項 · 操作人：${effectiveOperator}）`,
         });
       }
-      void loadLists();
+      void loadLists(mode === "history");
       onShipped(null);
     } finally {
       setSubmittingBatch(false);
@@ -409,21 +426,19 @@ export function KioskShippingPanel({
     setSubmittingBatch(true);
     setModalError("");
     try {
-      for (const s of grp.items) {
-        const res = await fetch("/api/shipping/fulfill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "switch_to_driver",
-            source_id: s.id,
-            operator_name: effectiveOperator || operatorName,
-          }),
-        });
-        if (!res.ok) {
-          const json = (await res.json().catch(() => ({}))) as { error?: string };
-          setModalError(json.error || "改轉外務失敗");
-          return;
-        }
+      const res = await fetch("/api/shipping/fulfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "switch_to_driver",
+          source_ids: grp.items.map((s) => s.id),
+          operator_name: effectiveOperator || operatorName,
+        }),
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setModalError(json.error || "改轉外務失敗");
+        return;
       }
       closeVerifyModal();
       setBanner({ kind: "ok", text: `「${grp.customer_name}」已改轉為外務配送（待派單）` });

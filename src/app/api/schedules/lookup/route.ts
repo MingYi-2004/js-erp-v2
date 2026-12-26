@@ -152,31 +152,6 @@ export async function GET(req: NextRequest) {
     const { data, error } = await query;
 
     if (error) {
-      // 若尚未執行 003 migration（無 delivery_method 或 sku 欄位），優雅降級查詢基礎欄位
-      if (error.message.includes("delivery_method") || error.message.includes("sku")) {
-        if (pickupOnly || shippedPickupOnly || sku) {
-          return NextResponse.json({ items: [], needsMigration003: true });
-        }
-        let fb = supabase
-          .from("production_schedules")
-          .select(
-            "id, factory_code, ship_date, customer_name, shanghua_mo_no, main_qty, part_qty, spec_note, status"
-          )
-          .eq("is_voided", false)
-          .neq("status", "已完成")
-          .order("ship_date", { ascending: true })
-          .limit(30);
-        if (mo) fb = fb.ilike("shanghua_mo_no", `%${mo}%`);
-        else if (customer) fb = fb.ilike("customer_name", `%${customer}%`);
-        const fbRes = await fb;
-        return NextResponse.json({
-          items: (fbRes.data ?? []).map((r) => ({
-            ...r,
-            delivery_method: "公司送貨",
-            sku: "",
-          })),
-        });
-      }
       return NextResponse.json({ error: error.message, items: [] }, { status: 500 });
     }
 

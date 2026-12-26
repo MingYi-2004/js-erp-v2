@@ -51,6 +51,7 @@ interface CommsPanelProps {
   operatorName: string;
   canAnnounce?: boolean;
   isAdmin?: boolean;
+  initialStaff?: StaffMemberItem[];
   initialSubTab?: CommsTab;
   refreshSignal: number;
   onChanged: () => void;
@@ -60,6 +61,7 @@ export function CommsPanel({
   operatorName,
   canAnnounce = false,
   isAdmin = false,
+  initialStaff,
   initialSubTab = "messages",
   refreshSignal,
   onChanged,
@@ -67,7 +69,7 @@ export function CommsPanel({
   const [subTab, setSubTab] = useState<CommsTab>(initialSubTab);
   const [messages, setMessages] = useState<InternalMessageItem[]>([]);
   const [memos, setMemos] = useState<TeamMemoItem[]>([]);
-  const [staff, setStaff] = useState<StaffMemberItem[]>([]);
+  const [staff, setStaff] = useState<StaffMemberItem[]>(initialStaff ?? []);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [serverCanAnnounce, setServerCanAnnounce] = useState<boolean>(
     Boolean(isAdmin || canAnnounce)
@@ -156,7 +158,16 @@ export function CommsPanel({
   }, []);
 
   useEffect(() => {
-    void loadData(true);
+    if (initialStaff && initialStaff.length > 0) {
+      setStaff(initialStaff.filter((s) => s.is_active));
+    }
+  }, [initialStaff]);
+
+  const hasInitialStaffRef = useRef(Boolean(initialStaff && initialStaff.length > 0));
+  hasInitialStaffRef.current = Boolean(initialStaff && initialStaff.length > 0);
+
+  useEffect(() => {
+    void loadData(!hasInitialStaffRef.current);
   }, [loadData, refreshSignal]);
 
   // 一般員工發送冷卻倒數計時（每秒遞減，僅在冷卻 > 0 時啟動）

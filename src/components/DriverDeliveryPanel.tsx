@@ -397,48 +397,44 @@ export function DriverDeliveryPanel({
     setConfirmDeliverOpen(false);
     setDeliverSubmitting(true);
     setBanner(null);
-    let okCount = 0;
-    const errs: string[] = [];
     try {
-      for (const it of targets) {
-        const res = await fetch("/api/shipping/fulfill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "fulfill",
-            channel: "driver",
-            source_type: "schedule",
-            source_id: it.id,
-            operator_name: operatorName,
-            note: deliverNote.trim(),
-            actual_qty: Math.max(1, it.main_qty + it.part_qty),
-            adj_mode: "none",
-          }),
-        });
-        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-        if (res.ok && json.ok) okCount += 1;
-        else errs.push(`${it.sku || it.spec_summary}: ${json.error || "失敗"}`);
-      }
-      // 同 OO 單關聯配件預扣一併扣庫結單
-      for (const acc of linkedDriverAccessories) {
-        const res = await fetch("/api/shipping/fulfill", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "fulfill",
-            channel: "driver",
-            source_type: "reservation",
-            source_id: acc.id,
-            operator_name: operatorName,
-            note: deliverNote.trim() || `隨外務配送 ${activeOrder.shanghua_mo_no} 一併扣庫`,
-            actual_qty: acc.remaining_qty,
-            adj_mode: "none",
-          }),
-        });
-        const json = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-        if (res.ok && json.ok) okCount += 1;
-        else errs.push(`配件 ${acc.spec_summary || acc.sku}: ${json.error || "失敗"}`);
-      }
+      const batchItems = [
+        ...targets.map((it) => ({
+          source_type: "schedule" as const,
+          source_id: it.id,
+          actual_qty: Math.max(1, it.main_qty + it.part_qty),
+          note: deliverNote.trim(),
+          label: it.sku || it.spec_summary || it.customer_name,
+        })),
+        ...linkedDriverAccessories.map((acc) => ({
+          source_type: "reservation" as const,
+          source_id: acc.id,
+          actual_qty: acc.remaining_qty,
+          note: deliverNote.trim() || `隨外務配送 ${activeOrder.shanghua_mo_no} 一併扣庫`,
+          label: `配件 ${acc.spec_summary || acc.sku}`,
+        })),
+      ];
+
+      const res = await fetch("/api/shipping/fulfill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "fulfill_batch",
+          channel: "driver",
+          operator_name: operatorName,
+          note: deliverNote.trim(),
+          items: batchItems,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        okCount?: number;
+        errors?: string[];
+        error?: string;
+      };
+      const okCount = json.okCount ?? 0;
+      const errs = json.errors ?? (res.ok ? [] : [json.error || "配送結單失敗"]);
+
       setActiveOrderKey(null);
       setLinkedDriverAccessories([]);
       setDeliverNote("");
@@ -450,7 +446,10 @@ export function DriverDeliveryPanel({
       } else {
         setBanner({
           kind: "err",
-          text: `成功 ${okCount} 項，失敗 ${errs.length} 項：${errs[0]}`,
+          text:
+            okCount > 0
+              ? `成功 ${okCount} 項，失敗 ${errs.length} 項：${errs[0]}`
+              : errs[0] || "配送結單失敗",
         });
       }
       void loadData(true);

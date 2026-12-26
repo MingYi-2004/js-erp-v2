@@ -176,24 +176,12 @@ export async function PATCH(
         void_reason: (body.void_reason || "").trim(),
         auto_restock_tx_ids: [],
       };
-      let { data, error } = await supabase
+      const { data, error } = await supabase
         .from("production_schedules")
         .update(voidPatch)
         .eq("id", id)
         .select()
         .single();
-
-      if (error && error.message.includes("auto_restock_tx_ids")) {
-        delete voidPatch.auto_restock_tx_ids;
-        const retry = await supabase
-          .from("production_schedules")
-          .update(voidPatch)
-          .eq("id", id)
-          .select()
-          .single();
-        data = retry.data;
-        error = retry.error;
-      }
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       await cleanupPhotosForSchedules(supabase, [id], session.display_name, "作廢排程同步清除外車照片");
@@ -468,32 +456,12 @@ export async function PATCH(
         patch.issue_note = body.issue_note.trim();
       }
 
-      let { data, error } = await supabase
+      const { data, error } = await supabase
         .from("production_schedules")
         .update(patch)
         .eq("id", id)
         .select()
         .single();
-
-      if (
-        error &&
-        (error.message.includes("shipping_status") ||
-          error.message.includes("auto_restock_tx_ids") ||
-          error.message.includes("shipped_at"))
-      ) {
-        delete patch.shipping_status;
-        delete patch.shipped_at;
-        delete patch.shipped_by;
-        delete patch.auto_restock_tx_ids;
-        const retry = await supabase
-          .from("production_schedules")
-          .update(patch)
-          .eq("id", id)
-          .select()
-          .single();
-        data = retry.data;
-        error = retry.error;
-      }
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       const auditParts: string[] = [];
@@ -666,35 +634,15 @@ export async function PATCH(
       }
     }
 
-    const firstTry = await supabase
+    const { data: updatedSchedule, error: updateErr } = await supabase
       .from("production_schedules")
       .update(patch)
       .eq("id", id)
       .select()
       .single();
 
-    if (firstTry.error) {
-      if (
-        firstTry.error.message.includes("delivery_method") ||
-        firstTry.error.message.includes("order_purpose") ||
-        firstTry.error.message.includes("shipping_status") ||
-        firstTry.error.message.includes("sku")
-      ) {
-        delete patch.order_purpose;
-        delete patch.shipping_status;
-        if (patch.delivery_method && patch.delivery_method !== "客戶自取") {
-          patch.delivery_method = "公司送貨";
-        }
-        const fbRes = await supabase
-          .from("production_schedules")
-          .update(patch)
-          .eq("id", id)
-          .select()
-          .single();
-        if (fbRes.error) return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
-        return NextResponse.json({ ok: true, item: fbRes.data });
-      }
-      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    if (updateErr) {
+      return NextResponse.json({ error: updateErr.message }, { status: 500 });
     }
 
     if (
@@ -744,7 +692,7 @@ export async function PATCH(
         operator_name: session.display_name,
       });
     }
-    return NextResponse.json({ ok: true, item: firstTry.data });
+    return NextResponse.json({ ok: true, item: updatedSchedule });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "更新排程失敗" },

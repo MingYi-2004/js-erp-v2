@@ -38,7 +38,7 @@ export async function GET(req: NextRequest) {
       const cutoffIso = `${thresholdYear + 1}-01-01`;
       const cutoffTs = `${thresholdYear + 1}-01-01T00:00:00Z`;
 
-      const [schedRes, resvRes, poRes, txRes, commsRes, auditRes] = await Promise.all([
+      const [schedRes, resvRes, poRes, txRes, commsRes] = await Promise.all([
         supabase
           .from("production_schedules")
           .select("ship_date, status, shipping_status, is_voided")
@@ -68,11 +68,6 @@ export async function GET(req: NextRequest) {
           .lt("created_at", cutoffTs)
           .eq("is_done", true)
           .limit(5000),
-        supabase
-          .from("document_audit_logs")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .limit(60),
       ]);
 
       const byYear = new Map<
@@ -118,8 +113,6 @@ export async function GET(req: NextRequest) {
         thresholdYear,
         totalOldCount,
         oldYears,
-        auditLogs: auditRes.error ? [] : auditRes.data ?? [],
-        auditMigrationRequired: Boolean(auditRes.error),
       });
     }
 

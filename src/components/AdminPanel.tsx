@@ -88,25 +88,6 @@ const HIGH_RISK_PERMS: Array<{ key: keyof StaffMemberItem; label: string }> = [
   { key: "can_void_docs", label: "作廢單據" },
 ];
 
-const SUMMARY_PERM_BADGES: Array<{ key: keyof StaffMemberItem; label: string }> = [
-  { key: "can_stock_tx", label: "入出庫" },
-  { key: "can_transfer", label: "廠間調撥" },
-  { key: "can_schedule", label: "排程" },
-  { key: "can_confirm_mo", label: "組長接單" },
-  { key: "can_stock_plan", label: "備庫排程" },
-  { key: "can_reserve", label: "預扣" },
-  { key: "can_ship_kiosk", label: "取貨出貨" },
-  { key: "can_dispatch", label: "派單權限" },
-  { key: "can_driver", label: "外務配送" },
-  { key: "can_external_carrier", label: "外車配送" },
-  { key: "can_unship", label: "撤銷出貨" },
-  { key: "can_order_supplier", label: "協力下訂" },
-  { key: "can_approve_audit", label: "盤點核准" },
-  { key: "can_reverse_tx", label: "帳務沖銷" },
-  { key: "can_void_docs", label: "作廢單據" },
-  { key: "can_manage_catalog", label: "型錄維護" },
-];
-
 const ALL_STANDARD_TABS = PAGE_PERM_MATRIX.map((t) => t.id);
 
 function getStaffDisplayBadges(

@@ -47,8 +47,6 @@ import {
   type SiteItem,
 } from "@/types/erp";
 
-const SITES: SiteCode[] = ["JS1", "JSH", "W3"];
-
 interface LineStockInfo {
   js1_qty: number;
   jsh_qty: number;

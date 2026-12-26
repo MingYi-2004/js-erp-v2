@@ -229,44 +229,13 @@ export async function POST(req: NextRequest) {
       idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
     }));
 
-    const firstTry = await supabase.from("reservations").insert(rowsWithMo).select();
+    const { data, error } = await supabase.from("reservations").insert(rowsWithMo).select();
 
-    if (firstTry.error) {
-      // 若尚未執行 003 migration（尚無 mo_no 欄位），自動改存到備註並順利寫入
-      if (
-        firstTry.error.message.includes("mo_no") ||
-        firstTry.error.message.includes("sales_order_no")
-      ) {
-        const extraTags = [moNo ? `製單:${moNo}` : "", salesOrderNo ? `銷貨:${salesOrderNo}` : ""]
-          .filter(Boolean)
-          .join("｜");
-        const fallbackNote = extraTags
-          ? `${extraTags}${baseNote ? `｜${baseNote}` : ""}`
-          : baseNote;
-        const rowsFallback = expandedLines.map((line, idx) => ({
-          sku: line.sku,
-          site_code: line.site_code,
-          stock_condition: "成品",
-          color_code: "無",
-          customer_project: customer,
-          original_qty: line.qty,
-          remaining_qty: line.qty,
-          due_date: dueDate,
-          note: extraTags ? `${extraTags}${line.note ? `｜${line.note}` : ""}` : line.note,
-          status: "進行中",
-          created_by: createdBy,
-          idempotency_key: baseKey ? `${baseKey}_${idx}` : null,
-        }));
-        const fbRes = await supabase.from("reservations").insert(rowsFallback).select();
-        if (fbRes.error) {
-          return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
-        }
-        return NextResponse.json({ ok: true, items: fbRes.data ?? [] });
-      }
-      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, items: firstTry.data ?? [] });
+    return NextResponse.json({ ok: true, items: data ?? [] });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "建立預扣單失敗" },

@@ -8,16 +8,12 @@ import {
   Loader2,
   AlertTriangle,
   CheckCircle2,
-  History,
   Database,
   ShieldAlert,
-  AlertCircle,
 } from "lucide-react";
 import { DatePickerInput } from "@/components/DatePickerInput";
-import { formatDateTimeWithYear as formatDateTimeShort } from "@/lib/taiwanTime";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CarrierPhotoArchiveSection } from "@/components/CarrierPhotoArchiveSection";
-import type { DocumentAuditLogItem } from "@/lib/auditLog";
 
 interface OldYearSummary {
   year: number;
@@ -103,10 +99,6 @@ export function DataManagementPanel({
   ]);
   const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
-
-  // 3. 系統操作稽核日誌
-  const [auditLogs, setAuditLogs] = useState<DocumentAuditLogItem[]>([]);
-  const [auditMigrationRequired, setAuditMigrationRequired] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const loadOverview = useCallback(async () => {
@@ -118,8 +110,6 @@ export function DataManagementPanel({
         thresholdYear?: number;
         totalOldCount?: number;
         oldYears?: OldYearSummary[];
-        auditLogs?: DocumentAuditLogItem[];
-        auditMigrationRequired?: boolean;
       };
       if (typeof json.thresholdYear === "number") setThresholdYear(json.thresholdYear);
       const yrs = json.oldYears ?? [];
@@ -127,8 +117,6 @@ export function DataManagementPanel({
       setSelectedCleanupYear((prev) =>
         prev && yrs.some((y) => y.year === prev) ? prev : yrs[0]?.year ?? null
       );
-      setAuditLogs(json.auditLogs ?? []);
-      setAuditMigrationRequired(Boolean(json.auditMigrationRequired));
       onOldCountLoaded?.(json.totalOldCount ?? 0);
     } finally {
       setLoading(false);
@@ -326,19 +314,6 @@ export function DataManagementPanel({
 
   return (
     <div className="space-y-3 text-xs">
-      {auditMigrationRequired && (
-        <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/70 px-3.5 py-2.5 text-xs text-[var(--foreground)]">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
-          <span>
-            請至 Supabase SQL Editor 執行{" "}
-            <code className="rounded bg-[var(--secondary)] px-1 font-mono text-[11px]">
-              011_audit_logs_and_data_mgmt.sql
-            </code>{" "}
-            即可啟用全站「操作異動歷史」紀錄功能。
-          </span>
-        </div>
-      )}
-
       {feedback && (
         <div
           className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 font-medium ${

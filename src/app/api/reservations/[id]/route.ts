@@ -205,32 +205,15 @@ export async function PATCH(
       patch.note = baseNote;
     }
 
-    const firstTry = await supabase
+    const { data: updatedResv, error: updErr } = await supabase
       .from("reservations")
       .update(patch)
       .eq("id", id)
       .select()
       .single();
 
-    if (firstTry.error) {
-      if (
-        firstTry.error.message.includes("mo_no") ||
-        firstTry.error.message.includes("sales_order_no")
-      ) {
-        delete patch.mo_no;
-        delete patch.sales_order_no;
-        const fbRes = await supabase
-          .from("reservations")
-          .update(patch)
-          .eq("id", id)
-          .select()
-          .single();
-        if (fbRes.error) {
-          return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
-        }
-        return NextResponse.json({ ok: true, item: fbRes.data });
-      }
-      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    if (updErr) {
+      return NextResponse.json({ error: updErr.message }, { status: 500 });
     }
 
     if (changeLogs.length > 0) {
@@ -242,7 +225,7 @@ export async function PATCH(
         operator_name: editor,
       });
     }
-    return NextResponse.json({ ok: true, item: firstTry.data });
+    return NextResponse.json({ ok: true, item: updatedResv });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "更新預扣單失敗" },

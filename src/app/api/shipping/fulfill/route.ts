@@ -128,11 +128,23 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = (await req.json()) as {
-      action?: "fulfill" | "switch_to_driver" | "unship" | "convert_reservation_delivery";
+      action?:
+        | "fulfill"
+        | "fulfill_batch"
+        | "switch_to_driver"
+        | "unship"
+        | "convert_reservation_delivery";
       channel?: "pickup" | "driver" | "carrier";
       source_type?: "schedule" | "reservation";
       source_id?: string;
       source_ids?: string[];
+      items?: Array<{
+        source_type: "schedule" | "reservation";
+        source_id: string;
+        actual_qty?: number;
+        note?: string;
+        label?: string;
+      }>;
       target_method?: "外務配送" | "外車配送";
       reason?: string;
       operator_name?: string;
@@ -470,41 +482,277 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 虛線轉單：客戶自取排程 → 臨時改轉外務配送
+    // 批次單次請求結單（客戶自取／外務配送整單勾選＋關聯配件一次送出，免前端串列輪打多次 API）
+    if (body.action === "fulfill_batch") {
+      const batchChannel =
+        body.channel === "driver"
+          ? "driver"
+          : body.channel === "carrier"
+          ? "carrier"
+          : "pickup";
+      const batchChannelLabel =
+        batchChannel === "driver"
+          ? "外務配送"
+          : batchChannel === "carrier"
+          ? "外車配送"
+          : "客戶自取";
+
+      if (!auth.session.is_admin) {
+        if (batchChannel === "pickup" && !auth.session.can_ship_kiosk) {
+          return NextResponse.json({ error: "您的帳號無客戶取貨結單權限" }, { status: 403 });
+        }
+        if (
+          batchChannel === "driver" &&
+          !auth.session.can_driver &&
+          !auth.session.can_dispatch
+        ) {
+          return NextResponse.json({ error: "您的帳號無外務配送結單權限" }, { status: 403 });
+        }
+        if (
+          batchChannel === "carrier" &&
+          !auth.session.can_external_carrier &&
+          !auth.session.can_ship_kiosk
+        ) {
+          return NextResponse.json({ error: "您的帳號無外車配送結單權限" }, { status: 403 });
+        }
+      }
+
+      const batchItems = Array.isArray(body.items) ? body.items : [];
+      if (batchItems.length === 0) {
+        return NextResponse.json({ error: "請至少勾選一項要結單的貨品" }, { status: 400 });
+      }
+
+      const { factories: validFactories } = await getActiveSiteSets(supabase);
+      const defaultFactory = Array.from(validFactories)[0] || "JS1";
+      const sharedNote = (body.note || "").trim();
+
+      let okCount = 0;
+      const errors: string[] = [];
+
+      for (const item of batchItems) {
+        const sType = item.source_type;
+        const sId = String(item.source_id || "").trim();
+        const itemLabel = (item.label || sId).trim();
+        const itemNote = (item.note !== undefined ? item.note : sharedNote).trim();
+        if (!sId || (sType !== "schedule" && sType !== "reservation")) {
+          errors.push(`${itemLabel}: 單據參數不完整`);
+          continue;
+        }
+
+        try {
+          if (sType === "schedule") {
+            const { data: sched } = await supabase
+              .from("production_schedules")
+              .select("*")
+              .eq("id", sId)
+              .maybeSingle();
+
+            if (!sched || sched.is_voided) {
+              errors.push(`${itemLabel}: 找不到有效排程單`);
+              continue;
+            }
+            if (sched.status !== "已完成") {
+              errors.push(`${itemLabel}: 尚未製作完成`);
+              continue;
+            }
+            if (
+              sched.shipping_status === "shipped" ||
+              sched.shipping_status === "closed_restock"
+            ) {
+              errors.push(`${itemLabel}: 此單已結單`);
+              continue;
+            }
+
+            const orderedQty = Math.max(0, (sched.main_qty ?? 0) + (sched.part_qty ?? 0));
+            const actualQty =
+              typeof item.actual_qty === "number" && item.actual_qty >= 0
+                ? Math.floor(item.actual_qty)
+                : orderedQty;
+
+            let updQuery = supabase
+              .from("production_schedules")
+              .update({
+                shipping_status: "shipped",
+                shipped_at: new Date().toISOString(),
+                shipped_by: operator,
+                delivery_issue: "",
+              })
+              .eq("id", sId)
+              .eq("is_voided", false);
+
+            updQuery =
+              sched.shipping_status === null || sched.shipping_status === undefined
+                ? updQuery.is("shipping_status", null)
+                : updQuery.eq("shipping_status", sched.shipping_status);
+
+            const { data: claimedRows, error: updErr } = await updQuery.select("id");
+            if (updErr) {
+              errors.push(`${itemLabel}: ${updErr.message}`);
+              continue;
+            }
+            if (!Array.isArray(claimedRows) || claimedRows.length === 0) {
+              errors.push(`${itemLabel}: 剛剛已由其他同仁結單`);
+              continue;
+            }
+
+            await recordAuditLog(supabase, {
+              ref_type: "schedule",
+              ref_id: sId,
+              action_label: `${batchChannelLabel}出貨`,
+              detail_text: `${batchChannelLabel}出貨結單（實出 ${actualQty}）${
+                itemNote ? `｜備註：${itemNote}` : ""
+              }`,
+              operator_name: operator,
+            });
+            okCount += 1;
+          } else {
+            const { data: resv } = await supabase
+              .from("reservations")
+              .select("*")
+              .eq("id", sId)
+              .maybeSingle();
+
+            if (!resv || resv.is_voided) {
+              errors.push(`${itemLabel}: 找不到有效預扣單`);
+              continue;
+            }
+            if (resv.remaining_qty <= 0 || resv.status === "已出完") {
+              errors.push(`${itemLabel}: 此預扣單已出完結單`);
+              continue;
+            }
+
+            const shipQty =
+              typeof item.actual_qty === "number" && item.actual_qty > 0
+                ? Math.floor(item.actual_qty)
+                : resv.remaining_qty;
+
+            const claim = await deductReservationRemainingQtyCas(supabase, {
+              reservationId: sId,
+              deductQty: shipQty,
+            });
+            if (claim.alreadyEmpty) {
+              errors.push(`${itemLabel}: 剛剛已由其他同仁出完結單`);
+              continue;
+            }
+            if (claim.notFound || !claim.updated) {
+              errors.push(`${itemLabel}: 預扣單狀態同步衝突`);
+              continue;
+            }
+
+            const resvSku = (resv.sku || "").trim();
+            const resvSite = resv.site_code || defaultFactory;
+            const resvCustomer = resv.customer_project || "";
+            try {
+              await execBomAwareStock({
+                supabase,
+                sku: resvSku,
+                siteCode: resvSite,
+                action: "出貨",
+                qty: shipQty,
+                operatorName: operator,
+                refType: "RESERVATION",
+                refId: sId,
+                note: `${batchChannelLabel} · ${resvCustomer}${itemNote ? `｜${itemNote}` : ""}`,
+              });
+            } catch (stockErr) {
+              await restoreReservationRemainingQtyCas(supabase, sId, claim.deducted);
+              errors.push(
+                `${itemLabel}: ${stockErr instanceof Error ? stockErr.message : "扣庫失敗"}`
+              );
+              continue;
+            }
+
+            await recordAuditLog(supabase, {
+              ref_type: "reservation",
+              ref_id: sId,
+              action_label: `${batchChannelLabel}出貨`,
+              detail_text: `${batchChannelLabel}扣庫出貨 ${shipQty}（剩餘 ${claim.nextRemaining}）${
+                itemNote ? `｜備註：${itemNote}` : ""
+              }`,
+              operator_name: operator,
+            });
+            okCount += 1;
+          }
+        } catch (itemErr) {
+          errors.push(
+            `${itemLabel}: ${itemErr instanceof Error ? itemErr.message : "結單失敗"}`
+          );
+        }
+      }
+
+      return NextResponse.json({
+        ok: errors.length === 0,
+        okCount,
+        errors,
+      });
+    }
+
+    // 虛線轉單：客戶自取排程 → 臨時改轉外務配送（支援單筆與批次 source_ids）
     if (body.action === "switch_to_driver") {
       if (!auth.session.is_admin && !auth.session.can_ship_kiosk && !auth.session.can_dispatch) {
         return NextResponse.json({ error: "您的帳號無客戶自取改轉外務權限" }, { status: 403 });
       }
-      if (!body.source_id) {
+      const targetIds = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(body.source_ids) ? body.source_ids : []),
+            ...(body.source_id ? [body.source_id] : []),
+          ]
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        )
+      );
+      if (targetIds.length === 0) {
         return NextResponse.json({ error: "缺少排程單 ID" }, { status: 400 });
       }
-      const { data: sched } = await supabase
+      const { data: schedRows } = await supabase
         .from("production_schedules")
         .select("id, status, shipping_status, delivery_method")
-        .eq("id", body.source_id)
-        .maybeSingle();
-      if (!sched) {
+        .in("id", targetIds)
+        .eq("is_voided", false);
+      if (!schedRows || schedRows.length === 0) {
         return NextResponse.json({ error: "找不到該排程單" }, { status: 404 });
       }
-      const nextShipping = sched.status === "已完成" ? "ready_dispatch" : "pending_prod";
-      const { data, error } = await supabase
-        .from("production_schedules")
-        .update({
-          delivery_method: "外務配送",
-          shipping_status: nextShipping,
-        })
-        .eq("id", body.source_id)
-        .select()
-        .single();
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      await recordAuditLog(supabase, {
-        ref_type: "schedule",
-        ref_id: body.source_id,
-        action_label: "改轉外務配送",
-        detail_text: "客戶自取 → 外務配送（待派單）",
-        operator_name: operator,
+
+      const completedIds = schedRows.filter((s) => s.status === "已完成").map((s) => s.id);
+      const pendingIds = schedRows.filter((s) => s.status !== "已完成").map((s) => s.id);
+      const updatedItems: Array<Record<string, unknown>> = [];
+
+      if (completedIds.length > 0) {
+        const { data, error } = await supabase
+          .from("production_schedules")
+          .update({ delivery_method: "外務配送", shipping_status: "ready_dispatch" })
+          .in("id", completedIds)
+          .or("shipping_status.is.null,shipping_status.neq.shipped")
+          .select();
+        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        if (data) updatedItems.push(...(data as Array<Record<string, unknown>>));
+      }
+      if (pendingIds.length > 0) {
+        const { data, error } = await supabase
+          .from("production_schedules")
+          .update({ delivery_method: "外務配送", shipping_status: "pending_prod" })
+          .in("id", pendingIds)
+          .select();
+        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        if (data) updatedItems.push(...(data as Array<Record<string, unknown>>));
+      }
+
+      for (const sid of targetIds) {
+        await recordAuditLog(supabase, {
+          ref_type: "schedule",
+          ref_id: sid,
+          action_label: "改轉外務配送",
+          detail_text: "客戶自取 → 外務配送（待派單）",
+          operator_name: operator,
+        });
+      }
+      return NextResponse.json({
+        ok: true,
+        item: updatedItems[0] ?? null,
+        items: updatedItems,
+        count: updatedItems.length,
       });
-      return NextResponse.json({ ok: true, item: data });
     }
 
     const channel =

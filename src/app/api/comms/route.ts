@@ -267,7 +267,7 @@ export async function POST(req: NextRequest) {
     const recipientName = isBroadcast ? "全體公告" : recipients.join("、");
     const storedRecipientNames = isBroadcast ? ["@all"] : recipients;
 
-    const firstTry = await supabase
+    const { data, error } = await supabase
       .from("internal_messages")
       .insert({
         sender_name: senderName,
@@ -286,42 +286,11 @@ export async function POST(req: NextRequest) {
       .select()
       .single();
 
-    if (firstTry.error) {
-      // 若尚未執行 004 migration，相容寫入舊欄位
-      if (
-        firstTry.error.message.includes("due_date") ||
-        firstTry.error.message.includes("recipient_names")
-      ) {
-        const timeTag = [
-          body.due_date ? `期限:${body.due_date}` : "",
-          body.due_period && body.due_period !== "不限" ? body.due_period : "",
-          body.due_time || "",
-        ]
-          .filter(Boolean)
-          .join(" ");
-        const fb = await supabase
-          .from("internal_messages")
-          .insert({
-            sender_name: senderName,
-            recipient_name: recipientName,
-            content: timeTag ? `[${timeTag}] ${content}` : content,
-            ref_type: body.ref_type || null,
-            ref_id: body.ref_id || null,
-            ref_label: body.ref_label || null,
-            is_read: false,
-            is_done: false,
-          })
-          .select()
-          .single();
-        if (fb.error) {
-          return NextResponse.json({ error: fb.error.message }, { status: 500 });
-        }
-        return NextResponse.json({ ok: true, message: fb.data });
-      }
-      return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, message: firstTry.data });
+    return NextResponse.json({ ok: true, message: data });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "送出失敗" },

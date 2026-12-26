@@ -70,7 +70,6 @@ import {
   type BomComponentInfo,
   type CatalogItem,
   type DeliveryMethod,
-  type DepartmentItem,
   type DispatchAssignmentItem,
   type DispatchLineType,
   type InventoryBalanceRow,
@@ -411,7 +410,6 @@ export function ErpAppShell() {
   const [selectedPickup, setSelectedPickup] = useState<PickupSchedule | null>(null);
   const [reservationHistory, setReservationHistory] = useState<TransactionItem[]>([]);
   const [commsInitialTab, setCommsInitialTab] = useState<"messages" | "memos">("messages");
-  const [liveDepartments, setLiveDepartments] = useState<DepartmentItem[]>([]);
   const [liveStaff, setLiveStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [liveSites, setLiveSites] = useState<SiteItem[]>(DEFAULT_SITES);
@@ -933,7 +931,6 @@ export function ErpAppShell() {
     setSkuSchedules([]);
     setSkuTransactions([]);
     setLiveStaff([]);
-    setLiveDepartments([]);
     setDispatchAssignments([]);
     setSuppliers([]);
     setPendingComms(0);
@@ -944,6 +941,14 @@ export function ErpAppShell() {
     void refreshAuthSession();
   };
 
+  const needsSuppliersMeta = Boolean(
+    isAdminAccount ||
+      canViewSuppliers ||
+      canOrderSupplier ||
+      canEditSupplier ||
+      visibleNavItems.some((i) => i.id === "catalog" || i.id === "inventory")
+  );
+
   useEffect(() => {
     if (!sessionUserId || sessionUserKind !== "staff") return;
     refreshSummaryCounts();
@@ -951,16 +956,11 @@ export function ErpAppShell() {
       .then((r) => r.json())
       .then(
         (j: {
-          departments?: DepartmentItem[];
           staff?: StaffMemberItem[];
           dispatchAssignments?: DispatchAssignmentItem[];
         }) => {
-          const nextDepts = (j.departments ?? []).filter((d) => d.is_active);
           const nextStaff = (j.staff ?? []).filter((s) => s.is_active);
           const nextAssign = j.dispatchAssignments ?? [];
-          setLiveDepartments((prev) =>
-            JSON.stringify(prev) === JSON.stringify(nextDepts) ? prev : nextDepts
-          );
           setLiveStaff((prev) =>
             JSON.stringify(prev) === JSON.stringify(nextStaff) ? prev : nextStaff
           );
@@ -970,15 +970,17 @@ export function ErpAppShell() {
         }
       )
       .catch(() => {});
-    fetch("/api/suppliers", { cache: "no-store" })
-      .then((r) => r.json())
-      .then((j: { suppliers?: SupplierOption[] }) => {
-        const nextSup = j.suppliers ?? [];
-        setSuppliers((prev) =>
-          JSON.stringify(prev) === JSON.stringify(nextSup) ? prev : nextSup
-        );
-      })
-      .catch(() => {});
+    if (needsSuppliersMeta) {
+      fetch("/api/suppliers", { cache: "no-store" })
+        .then((r) => r.json())
+        .then((j: { suppliers?: SupplierOption[] }) => {
+          const nextSup = j.suppliers ?? [];
+          setSuppliers((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextSup) ? prev : nextSup
+          );
+        })
+        .catch(() => {});
+    }
     fetch("/api/admin/sites", { cache: "no-store" })
       .then((r) => r.json())
       .then((j: { sites?: SiteItem[] }) => {
@@ -990,7 +992,14 @@ export function ErpAppShell() {
         }
       })
       .catch(() => {});
-  }, [sessionUserId, sessionUserKind, orgRefreshSignal, supplierRefreshSignal, refreshSummaryCounts]);
+  }, [
+    sessionUserId,
+    sessionUserKind,
+    needsSuppliersMeta,
+    orgRefreshSignal,
+    supplierRefreshSignal,
+    refreshSummaryCounts,
+  ]);
 
   const focusedSku =
     activeTab === "catalog"
@@ -4872,6 +4881,7 @@ export function ErpAppShell() {
                 operatorName={currentUserName}
                 canAnnounce={canAnnounce}
                 isAdmin={isAdminAccount}
+                initialStaff={liveStaff}
                 initialSubTab={commsInitialTab}
                 refreshSignal={commsRefreshSignal + orgRefreshSignal}
                 onChanged={() => {

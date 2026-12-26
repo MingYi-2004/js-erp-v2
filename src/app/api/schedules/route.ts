@@ -253,44 +253,14 @@ export async function POST(req: NextRequest) {
         };
       });
 
-      const firstTry = await supabase.from("production_schedules").insert(rowsFull).select();
-      if (firstTry.error) {
-        if (
-          firstTry.error.message.includes("delivery_method") ||
-          firstTry.error.message.includes("order_purpose") ||
-          firstTry.error.message.includes("shipping_status") ||
-          firstTry.error.message.includes("borrowed_from_schedule_id") ||
-          firstTry.error.message.includes("sku")
-        ) {
-          // 尚未執行 Migration 013 時的降級相容寫入
-          const legacyMethod = deliveryMethod === "客戶自取" ? "客戶自取" : "公司送貨";
-          const rowsFb = rowsFull.map((r) => ({
-            factory_code: r.factory_code,
-            ship_date: r.ship_date,
-            customer_name: r.customer_name,
-            shanghua_mo_no: r.shanghua_mo_no,
-            main_qty: r.main_qty,
-            part_qty: r.part_qty,
-            spec_note:
-              deliveryMethod === "外車配送" || deliveryMethod === "補單製作"
-                ? `[${deliveryMethod}] ${r.spec_note}`
-                : r.spec_note,
-            delivery_method: legacyMethod,
-            sku: r.sku,
-            status: r.status,
-            created_by: r.created_by,
-            idempotency_key: r.idempotency_key,
-          }));
-          const fbRes = await supabase.from("production_schedules").insert(rowsFb).select();
-          if (fbRes.error) return NextResponse.json({ error: fbRes.error.message }, { status: 500 });
-          return NextResponse.json({ ok: true, items: fbRes.data ?? [] });
-        }
-        return NextResponse.json({ error: firstTry.error.message }, { status: 500 });
+      const { data, error } = await supabase.from("production_schedules").insert(rowsFull).select();
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
       }
-      if (!firstTry.error && Array.isArray(firstTry.data)) {
+      if (Array.isArray(data)) {
         await recordAuditLogsBatch(
           supabase,
-          firstTry.data.map((row) => ({
+          data.map((row) => ({
             ref_type: "schedule" as const,
             ref_id: String(row.id),
             action_label: "建立排程",
@@ -299,7 +269,7 @@ export async function POST(req: NextRequest) {
           }))
         );
       }
-      return NextResponse.json({ ok: true, items: firstTry.data ?? [] });
+      return NextResponse.json({ ok: true, items: data ?? [] });
     }
 
     // 單筆相容模式
@@ -327,27 +297,11 @@ export async function POST(req: NextRequest) {
       idempotency_key: baseKey,
     };
 
-    let { data, error } = await supabase
+    const { data, error } = await supabase
       .from("production_schedules")
       .insert(singleRow)
       .select()
       .single();
-
-    if (
-      error &&
-      (error.message.includes("delivery_method") ||
-        error.message.includes("order_purpose") ||
-        error.message.includes("shipping_status") ||
-        error.message.includes("borrowed_from_schedule_id"))
-    ) {
-      delete singleRow.order_purpose;
-      delete singleRow.shipping_status;
-      delete singleRow.borrowed_from_schedule_id;
-      singleRow.delivery_method = deliveryMethod === "客戶自取" ? "客戶自取" : "公司送貨";
-      const retry = await supabase.from("production_schedules").insert(singleRow).select().single();
-      data = retry.data;
-      error = retry.error;
-    }
 
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true, item: data });

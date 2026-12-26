@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { detectIsPcBrowser } from "@/lib/deviceCheck";
 import { formatMmDd as formatMmDdShared } from "@/lib/taiwanTime";
 import {
   Plus,
@@ -50,7 +51,6 @@ import {
   type DispatchLineType,
   type ProductionLineType,
   type ProductionScheduleItem,
-  type ScheduleStatus,
   type SiteCode,
   type SiteItem,
 } from "@/types/erp";
@@ -165,13 +165,6 @@ function groupSchedulesByOrder(list: ProductionScheduleItem[]): ScheduleOrderGro
     }
   }
   return Array.from(map.values());
-}
-
-function formatShortDate(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10).replace(/-/g, "/");
-  return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, "0")}/${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function formatMmDd(iso?: string | null): string {
@@ -480,7 +473,10 @@ export function SchedulesPanel({
   useEffect(() => {
     void fetchIssueAlerts();
     if (!isAdmin && !canSchedule) return;
+    // 僅電腦版設 2 小時背景定時檢查；手機與平板維持 0 背景定時器（依賴下拉重整或開啟頁面更新）
+    if (!detectIsPcBrowser()) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
       void fetchIssueAlerts();
     }, 2 * 60 * 60 * 1000);
     return () => window.clearInterval(timer);
