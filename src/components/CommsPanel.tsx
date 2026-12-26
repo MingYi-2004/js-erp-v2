@@ -38,7 +38,6 @@ import {
   type HistoryPeriodState,
 } from "@/components/HistoryPeriodFilter";
 import type {
-  DepartmentItem,
   InternalMessageItem,
   StaffMemberItem,
   TeamMemoItem,
@@ -68,7 +67,6 @@ export function CommsPanel({
   const [subTab, setSubTab] = useState<CommsTab>(initialSubTab);
   const [messages, setMessages] = useState<InternalMessageItem[]>([]);
   const [memos, setMemos] = useState<TeamMemoItem[]>([]);
-  const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [staff, setStaff] = useState<StaffMemberItem[]>([]);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [serverCanAnnounce, setServerCanAnnounce] = useState<boolean>(
@@ -115,14 +113,16 @@ export function CommsPanel({
 
   const hasLoadedRef = useRef(false);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (includeOrg = false) => {
     const isInitial = !hasLoadedRef.current;
     if (isInitial) setLoading(true);
     try {
-      const [commsRes, orgRes] = await Promise.all([
-        fetch(`/api/comms?owner=${encodeURIComponent(operatorName)}`, { cache: "no-store" }),
-        fetch("/api/admin/org", { cache: "no-store" }),
-      ]);
+      const commsPromise = fetch("/api/comms", { cache: "no-store" });
+      const orgPromise = includeOrg
+        ? fetch("/api/admin/org", { cache: "no-store" })
+        : null;
+
+      const [commsRes, orgRes] = await Promise.all([commsPromise, orgPromise]);
       const commsJson = (await commsRes.json()) as {
         messages?: InternalMessageItem[];
         memos?: TeamMemoItem[];
@@ -130,30 +130,33 @@ export function CommsPanel({
         cooldownRemainingSec?: number;
         migrationRequired?: boolean;
       };
-      const orgJson = (await orgRes.json()) as {
-        departments?: DepartmentItem[];
-        staff?: StaffMemberItem[];
-        migrationRequired?: boolean;
-      };
       setMessages(commsJson.messages ?? []);
       setMemos(commsJson.memos ?? []);
-      setDepartments((orgJson.departments ?? []).filter((d) => d.is_active));
-      setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
       if (typeof commsJson.canAnnounce === "boolean") {
         setServerCanAnnounce(commsJson.canAnnounce);
       }
       if (typeof commsJson.cooldownRemainingSec === "number") {
         setCooldownSec(Math.max(0, Math.floor(commsJson.cooldownRemainingSec)));
       }
-      setMigrationRequired(Boolean(commsJson.migrationRequired || orgJson.migrationRequired));
+
+      let orgMigrationRequired = false;
+      if (orgRes) {
+        const orgJson = (await orgRes.json()) as {
+          staff?: StaffMemberItem[];
+          migrationRequired?: boolean;
+        };
+        setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
+        orgMigrationRequired = Boolean(orgJson.migrationRequired);
+      }
+      setMigrationRequired(Boolean(commsJson.migrationRequired || orgMigrationRequired));
       hasLoadedRef.current = true;
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, [operatorName]);
+  }, []);
 
   useEffect(() => {
-    void loadData();
+    void loadData(true);
   }, [loadData, refreshSignal]);
 
   // 一般員工發送冷卻倒數計時（每秒遞減，僅在冷卻 > 0 時啟動）
