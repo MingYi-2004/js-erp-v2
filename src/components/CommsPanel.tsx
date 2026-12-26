@@ -14,7 +14,6 @@ import {
   StickyNote,
   AlertCircle,
   Megaphone,
-  Eye,
 } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -641,60 +640,49 @@ export function CommsPanel({
                 const isInbox = isMessageInboxForUser(m, operatorName);
                 const msgDoneForMe = isMessageDoneForUser(m, operatorName);
                 const isBroadcast = isBroadcastMessage(m);
-                const isSentByMe = (m.sender_name || "").trim() === operatorName.trim();
                 const readBySet = new Set([
                   ...getStringArrayField(m.read_by),
                   ...getStringArrayField(m.dismissed_by),
                 ]);
                 const myUnread = !msgDoneForMe && isInbox && !isMessageReadByUser(m, operatorName);
 
-                // 發件人（或管理者）追蹤已讀狀態
-                let readTrackNode: React.ReactNode = null;
-                if (isSentByMe || isAdmin) {
+                // 「我發出的追蹤」單一精簡已讀狀態（與收件列表共用同一個左方小標籤位置，不額外堆疊標籤）
+                let sentReadBadge: React.ReactNode = null;
+                if (!msgDoneForMe && !isInbox) {
                   if (isBroadcast) {
-                    const readers = Array.from(readBySet).filter(
+                    const readersCount = Array.from(readBySet).filter(
                       (n) => n !== (m.sender_name || "").trim()
-                    );
-                    readTrackNode = (
-                      <span
-                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                          readers.length > 0
-                            ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                            : "bg-[var(--secondary)] text-[var(--muted-foreground)]"
-                        }`}
-                      >
-                        <Eye className="h-2.5 w-2.5" />
-                        已點擊查看 {readers.length} 人
-                      </span>
-                    );
+                    ).length;
+                    sentReadBadge =
+                      readersCount > 0 ? (
+                        <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
+                          已讀 {readersCount} 人
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--muted-foreground)]">
+                          未讀
+                        </span>
+                      );
                   } else {
                     const targets = getMessageRecipientsList(m).filter((n) => n !== "@all");
                     if (targets.length > 0) {
-                      const readTargets = targets.filter((n) => readBySet.has(n));
-                      const unreadTargets = targets.filter((n) => !readBySet.has(n));
-                      if (unreadTargets.length === 0) {
-                        readTrackNode = (
-                          <span className="inline-flex items-center gap-1 rounded bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--success)]">
-                            <Eye className="h-2.5 w-2.5" />
-                            {targets.length === 1
-                              ? "對方已讀"
-                              : `全員已讀 (${readTargets.length}/${targets.length})`}
+                      const readCount = targets.filter((n) => readBySet.has(n)).length;
+                      if (readCount >= targets.length) {
+                        sentReadBadge = (
+                          <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
+                            已讀
                           </span>
                         );
-                      } else if (readTargets.length > 0) {
-                        readTrackNode = (
-                          <span className="inline-flex items-center gap-1 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--site-js1-text)]">
-                            <Eye className="h-2.5 w-2.5" />
-                            已讀 {readTargets.length}/{targets.length}（未讀：
-                            {unreadTargets.slice(0, 2).join("、")}
-                            {unreadTargets.length > 2 ? "…" : ""}）
+                      } else if (readCount > 0) {
+                        sentReadBadge = (
+                          <span className="rounded-full bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                            已讀 {readCount}/{targets.length}
                           </span>
                         );
                       } else {
-                        readTrackNode = (
-                          <span className="inline-flex items-center gap-1 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
-                            <Eye className="h-2.5 w-2.5" />
-                            尚未點擊查看
+                        sentReadBadge = (
+                          <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--muted-foreground)]">
+                            未讀
                           </span>
                         );
                       }
@@ -748,18 +736,7 @@ export function CommsPanel({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {!msgDoneForMe && (
-                            isInbox ? (
-                              <span className="rounded border border-amber-300/80 bg-amber-100/85 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                收到的待辦
-                              </span>
-                            ) : (
-                              <span className="rounded border border-[var(--border)] bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)]">
-                                我發出的追蹤
-                              </span>
-                            )
-                          )}
-                          {!msgDoneForMe && isInbox && (
+                          {!msgDoneForMe && isInbox ? (
                             myUnread ? (
                               <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
                                 未讀
@@ -769,6 +746,8 @@ export function CommsPanel({
                                 已讀
                               </span>
                             )
+                          ) : (
+                            sentReadBadge
                           )}
                           <span className="font-bold text-[var(--foreground)]">
                             發件人：{m.sender_name || "系統"}
@@ -784,7 +763,6 @@ export function CommsPanel({
                               @{m.recipient_name}
                             </span>
                           )}
-                          {readTrackNode}
                           {m.is_done && m.done_by && (
                             <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
                               由 {m.done_by} 完成
@@ -1159,14 +1137,6 @@ export function CommsPanel({
             const isBroadcast = isBroadcastMessage(detailMsg);
             const isSenderOrAdmin =
               Boolean(isAdmin) || (detailMsg.sender_name || "").trim() === operatorName.trim();
-            const readBySet = new Set([
-              ...getStringArrayField(detailMsg.read_by),
-              ...getStringArrayField(detailMsg.dismissed_by),
-            ]);
-            const readersNoSender = Array.from(readBySet).filter(
-              (n) => n !== (detailMsg.sender_name || "").trim()
-            );
-            const targets = getMessageRecipientsList(detailMsg).filter((n) => n !== "@all");
 
             return (
               <div className="space-y-3 text-xs">
@@ -1237,61 +1207,6 @@ export function CommsPanel({
                     </div>
                   )}
                 </div>
-
-                {/* 點擊查看狀態（發件人或管理者可追蹤各同事是否已點開查看） */}
-                {isSenderOrAdmin && (
-                  <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--foreground)]">
-                      <span className="inline-flex items-center gap-1">
-                        <Eye className="h-3.5 w-3.5 text-[var(--primary)]" />
-                        點擊查看追蹤
-                      </span>
-                      <span className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
-                        {isBroadcast
-                          ? `已讀 ${readersNoSender.length} 人`
-                          : `已讀 ${targets.filter((n) => readBySet.has(n)).length} / ${targets.length}`}
-                      </span>
-                    </div>
-                    {isBroadcast ? (
-                      readersNoSender.length === 0 ? (
-                        <div className="text-[11px] text-[var(--muted-foreground)]">
-                          尚無同事點擊查看此公告
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {readersNoSender.map((name) => (
-                            <span
-                              key={name}
-                              className="rounded-full bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--success)]"
-                            >
-                              ✓ {name}
-                            </span>
-                          ))}
-                        </div>
-                      )
-                    ) : targets.length === 0 ? (
-                      <div className="text-[11px] text-[var(--muted-foreground)]">無指定其他收件人</div>
-                    ) : (
-                      <div className="flex flex-wrap gap-1">
-                        {targets.map((name) => {
-                          const hasRead = readBySet.has(name);
-                          return (
-                            <span
-                              key={name}
-                              className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                                hasRead
-                                  ? "bg-[var(--site-jsh-bg)] text-[var(--success)]"
-                                  : "border border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
-                              }`}
-                            >
-                              {hasRead ? `✓ ${name}（已讀）` : `${name}（未讀）`}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
 
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 max-h-[55vh] overflow-y-auto scrollbar-thin">
                   <div className="whitespace-pre-wrap break-words select-text text-xs leading-relaxed text-[var(--foreground)]">
