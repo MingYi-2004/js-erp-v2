@@ -19,6 +19,8 @@ import { DatePickerInput } from "@/components/DatePickerInput";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
+  isDefaultJs1Product,
+  resolveJs1SiteCode,
   type CatalogItem,
   type SiteItem,
   type StockReplenishRuleItem,
@@ -787,6 +789,12 @@ export function StockReplenishPanel({
                           setRuleSku(c.sku);
                           setRuleSpec(c.spec_summary);
                           setRuleUnit(c.unit || "支");
+                          if (!editingRule) {
+                            const js1Code = resolveJs1SiteCode(activeFactories);
+                            if (isDefaultJs1Product(c) && js1Code) {
+                              setRuleFactory(js1Code);
+                            }
+                          }
                           setSkuResults([]);
                         }}
                         className="w-full px-3 py-1.5 text-left hover:bg-[var(--secondary)]"

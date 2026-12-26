@@ -60,7 +60,9 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  isDefaultJs1Product,
   normalizeDeliveryMethod,
+  resolveJs1SiteCode,
   SITE_LABELS,
   siteSupportsLine,
   type ActiveInventoryItem,
@@ -372,6 +374,7 @@ export function ErpAppShell() {
     spec_summary: string;
     nature?: string;
     attribute?: string;
+    material?: string;
     unit?: string;
     qty?: number;
     site_code?: SiteCode;
@@ -382,6 +385,7 @@ export function ErpAppShell() {
       spec_summary: string;
       nature?: string;
       attribute?: string;
+      material?: string;
       unit?: string;
       qty?: number;
       site_code?: SiteCode;
@@ -2570,6 +2574,7 @@ export function ErpAppShell() {
     const skuDefaultSupplier = catalogObj?.default_supplier ?? invObj?.default_supplier ?? null;
     const skuNature = catalogObj?.nature ?? invObj?.nature ?? "";
     const skuAttribute = catalogObj?.attribute ?? invObj?.attribute ?? "";
+    const skuMaterial = catalogObj?.material ?? invObj?.material ?? "";
     const isAccessory = skuAttribute === "配件" || skuNature === "配件";
     const showSupplierReorder = canOrderSupplier && isAccessory;
     const showScheduleReorder = canSchedule && !isAccessory;
@@ -2902,6 +2907,7 @@ export function ErpAppShell() {
                       spec_summary: specSummary,
                       nature: skuNature,
                       attribute: skuAttribute,
+                      material: skuMaterial,
                       unit: unit || "支",
                       nonce: Date.now(),
                     });
@@ -5178,6 +5184,27 @@ export function ErpAppShell() {
         open={stockModalOpen}
         initialSku={stockModalSku}
         initialSpec={stockModalSpec}
+        initialNature={
+          selectedItem?.sku === stockModalSku
+            ? selectedItem.nature
+            : selectedInvItem?.sku === stockModalSku
+            ? selectedInvItem.nature
+            : ""
+        }
+        initialAttribute={
+          selectedItem?.sku === stockModalSku
+            ? selectedItem.attribute
+            : selectedInvItem?.sku === stockModalSku
+            ? selectedInvItem.attribute
+            : ""
+        }
+        initialMaterial={
+          selectedItem?.sku === stockModalSku
+            ? selectedItem.material
+            : selectedInvItem?.sku === stockModalSku
+            ? selectedInvItem.material
+            : ""
+        }
         initialAction={stockModalAction}
         initialPurchaseOrderId={stockModalPoId}
         initialQty={stockModalQty}
@@ -5779,18 +5806,23 @@ export function ErpAppShell() {
                           setEditSchedUnit(c.unit || "支");
                           setEditSchedSkuResults([]);
                           const editFactories = activeSites.filter((st) => st.site_type === "factory");
-                          const prodLine: ProductionLineType =
-                            c.attribute === "配件"
-                              ? "配件"
-                              : c.nature === "線架" || (c.spec_summary || "").includes("線架")
-                              ? "線架"
-                              : c.nature === "燈槽" || (c.spec_summary || "").includes("燈槽")
-                              ? "燈槽"
-                              : "線槽";
-                          const curObj = editFactories.find((st) => st.code === editSchedFactory);
-                          if (!curObj || !siteSupportsLine(curObj, prodLine)) {
-                            const matched = editFactories.find((st) => siteSupportsLine(st, prodLine));
-                            if (matched) setEditSchedFactory(matched.code);
+                          const js1Code = resolveJs1SiteCode(editFactories);
+                          if (isDefaultJs1Product(c) && js1Code) {
+                            setEditSchedFactory(js1Code);
+                          } else {
+                            const prodLine: ProductionLineType =
+                              c.attribute === "配件"
+                                ? "配件"
+                                : c.nature === "線架" || (c.spec_summary || "").includes("線架")
+                                ? "線架"
+                                : c.nature === "燈槽" || (c.spec_summary || "").includes("燈槽")
+                                ? "燈槽"
+                                : "線槽";
+                            const curObj = editFactories.find((st) => st.code === editSchedFactory);
+                            if (!curObj || !siteSupportsLine(curObj, prodLine)) {
+                              const matched = editFactories.find((st) => siteSupportsLine(st, prodLine));
+                              if (matched) setEditSchedFactory(matched.code);
+                            }
                           }
                         }}
                         className="w-full px-2.5 py-1.5 text-left hover:bg-[var(--secondary)]"
@@ -5960,6 +5992,7 @@ export function ErpAppShell() {
                     spec_summary: first.spec_summary,
                     nature: first.nature,
                     attribute: first.attribute,
+                    material: first.material,
                     unit: first.unit,
                     qty: first.shortage_qty,
                     site_code: first.site_code,
@@ -5970,6 +6003,7 @@ export function ErpAppShell() {
                       spec_summary: it.spec_summary,
                       nature: it.nature,
                       attribute: it.attribute,
+                      material: it.material,
                       unit: it.unit,
                       qty: it.shortage_qty,
                       site_code: it.site_code,

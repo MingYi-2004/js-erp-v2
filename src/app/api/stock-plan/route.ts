@@ -4,6 +4,8 @@ import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverA
 import { recordAuditLogsBatch } from "@/lib/auditLog";
 import {
   DEFAULT_SITES,
+  isDefaultJs1Product,
+  resolveJs1SiteCode,
   siteSupportsLine,
   type ProductionLineType,
   type SiteItem,
@@ -28,10 +30,15 @@ function inferLineType(nature?: string | null, spec?: string | null): Production
 function pickFactory(
   preferred: string,
   line: ProductionLineType,
-  factories: SiteItem[]
+  factories: SiteItem[],
+  forceJs1Default = false
 ): string {
   const pref = preferred.trim().toUpperCase();
   if (pref && factories.some((f) => f.code === pref)) return pref;
+  if (forceJs1Default) {
+    const js1 = resolveJs1SiteCode(factories);
+    if (js1) return js1;
+  }
   const matched = factories.find((f) => siteSupportsLine(f, line));
   return matched?.code || factories[0]?.code || "JS1";
 }
@@ -100,7 +107,7 @@ export async function GET(req: NextRequest) {
 
     const catMap = new Map<
       string,
-      { spec_summary: string; nature: string; attribute: string; unit: string }
+      { spec_summary: string; nature: string; attribute: string; material: string; unit: string }
     >();
     const siteQtyMap = new Map<string, Record<string, number>>();
     const totalOnHandMap = new Map<string, number>();
@@ -112,7 +119,7 @@ export async function GET(req: NextRequest) {
       const [catRes, balRes, resvRes, schedRes] = await Promise.all([
         supabase
           .from("product_catalog")
-          .select("sku, spec_summary, nature, attribute, unit")
+          .select("sku, spec_summary, nature, attribute, material, unit")
           .in("sku", skus),
         supabase
           .from("inventory_balances")
@@ -137,6 +144,7 @@ export async function GET(req: NextRequest) {
           spec_summary: c.spec_summary || c.sku,
           nature: c.nature || "",
           attribute: c.attribute || "",
+          material: c.material || "",
           unit: c.unit || "支",
         });
       }
@@ -204,7 +212,17 @@ export async function GET(req: NextRequest) {
           safety_stock: safetyMap.get(r.sku) ?? 0,
           in_production_qty: inProductionQty,
           effective_qty: effectiveQty,
-          suggested_factory: pickFactory(r.preferred_factory || "", line, activeFactories),
+          suggested_factory: pickFactory(
+            r.preferred_factory || "",
+            line,
+            activeFactories,
+            isDefaultJs1Product({
+              nature: cat?.nature,
+              attribute: cat?.attribute,
+              material: cat?.material,
+              spec_summary: cat?.spec_summary,
+            })
+          ),
         };
       });
 

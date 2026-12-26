@@ -62,6 +62,62 @@ export function siteSupportsLine(site: SiteItem | undefined | null, line: Produc
   return lines.length === 0 ? true : lines.includes(line);
 }
 
+/**
+ * 判斷產品是否屬於「預設由 JS1 出貨／排產」之四項類別：
+ * 1. 所有配件（attribute === "配件" 或 nature === "配件"）
+ * 2. 線槽 — 黑鐵（nature === "線槽" 且材質為 鐵製／黑鐵製／黑鐵）
+ * 3. 線槽 — 鍍鋅鋼板（nature === "線槽" 且材質為 鍍鋅製／鍍鋅鋼板／鍍鋅）
+ * 4. 線槽 — 不鏽鋼（nature === "線槽" 且材質為 不鏽鋼製／不鏽鋼）
+ */
+export function isDefaultJs1Product(item: {
+  nature?: string | null;
+  attribute?: string | null;
+  material?: string | null;
+  spec_summary?: string | null;
+}): boolean {
+  const nature = (item.nature || "").trim();
+  const attr = (item.attribute || "").trim();
+  const mat = (item.material || "").trim();
+  const spec = (item.spec_summary || "").trim();
+
+  // 1. 所有配件一律預設 JS1 出貨
+  if (attr === "配件" || nature === "配件") {
+    return true;
+  }
+
+  // 2~4. 線槽 且材質為 黑鐵（鐵製）／鍍鋅鋼板（鍍鋅製）／不鏽鋼（不鏽鋼製）
+  const isTrunking = nature === "線槽" || (!nature && spec.includes("線槽"));
+  if (isTrunking) {
+    if (
+      mat === "鐵製" ||
+      mat === "黑鐵製" ||
+      mat === "黑鐵" ||
+      mat === "鍍鋅製" ||
+      mat === "鍍鋅鋼板" ||
+      mat === "鍍鋅" ||
+      mat === "不鏽鋼製" ||
+      mat === "不鏽鋼"
+    ) {
+      return true;
+    }
+    if (!mat && spec) {
+      if (/^(?:黑?鐵製|黑鐵|鍍鋅(?:鋼板)?製?|不鏽鋼製?)/u.test(spec)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+export function resolveJs1SiteCode(sites?: SiteItem[]): SiteCode | null {
+  const list = sites && sites.length > 0 ? sites : DEFAULT_SITES;
+  const activeJs1 = list.find((s) => s.is_active && s.code.toUpperCase() === "JS1");
+  if (activeJs1) return activeJs1.code;
+  const anyJs1 = list.find((s) => s.code.toUpperCase() === "JS1");
+  return anyJs1 ? anyJs1.code : null;
+}
+
 export const SITE_LABELS: Record<string, string> = {
   JS1: "JS1",
   JSH: "JSH",
@@ -529,6 +585,7 @@ export interface NegativeStockAlertItem {
   unit?: string;
   nature?: string;
   attribute?: string;
+  material?: string;
   site_code?: SiteCode;
   current_qty: number;
   shortage_qty: number;

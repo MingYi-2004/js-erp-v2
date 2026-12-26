@@ -630,6 +630,7 @@ export async function POST(req: NextRequest) {
       unit: string;
       nature?: string;
       attribute?: string;
+      material?: string;
       site_code: string;
       current_qty: number;
       shortage_qty: number;
@@ -822,7 +823,7 @@ export async function POST(req: NextRequest) {
         if (afterAvail < 0) {
           const { data: catInfo } = await supabase
             .from("product_catalog")
-            .select("spec_summary, unit, nature, attribute")
+            .select("spec_summary, unit, nature, attribute, material")
             .eq("sku", adjSku)
             .maybeSingle();
           negativeStockAlert = {
@@ -831,6 +832,7 @@ export async function POST(req: NextRequest) {
             unit: catInfo?.unit || "支",
             nature: catInfo?.nature || "",
             attribute: catInfo?.attribute || "",
+            material: catInfo?.material || "",
             site_code: deductSite,
             current_qty: afterAvail,
             shortage_qty: Math.abs(afterAvail),

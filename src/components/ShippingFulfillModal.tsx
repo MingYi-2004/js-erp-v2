@@ -18,6 +18,8 @@ import { DatePickerInput } from "@/components/DatePickerInput";
 import {
   DEFAULT_SITES,
   getSiteLabel,
+  isDefaultJs1Product,
+  resolveJs1SiteCode,
   type CatalogItem,
   type NegativeStockAlertItem,
   type SiteCode,
@@ -551,6 +553,10 @@ export function ShippingFulfillModal({
                           onClick={() => {
                             setAdjSku(c.sku);
                             setAdjSpec(c.spec_summary);
+                            const js1Code = resolveJs1SiteCode(activeSites);
+                            if (isDefaultJs1Product(c) && js1Code) {
+                              setAdjSite(js1Code);
+                            }
                             setChangingAdjSku(false);
                             setSkuQuery("");
                             setSkuResults([]);

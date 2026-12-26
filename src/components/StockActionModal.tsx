@@ -16,6 +16,8 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  isDefaultJs1Product,
+  resolveJs1SiteCode,
   type BomComponentInfo,
   type CatalogItem,
   type InventoryBalanceRow,
@@ -50,6 +52,9 @@ interface StockActionModalProps {
   open: boolean;
   initialSku?: string;
   initialSpec?: string;
+  initialNature?: string;
+  initialAttribute?: string;
+  initialMaterial?: string;
   initialAction?: ActionType;
   initialPurchaseOrderId?: string;
   initialQty?: number;
@@ -76,6 +81,9 @@ export function StockActionModal({
   open,
   initialSku = "",
   initialSpec = "",
+  initialNature = "",
+  initialAttribute = "",
+  initialMaterial = "",
   initialAction = "入庫",
   initialPurchaseOrderId = "",
   initialQty = 1,
@@ -94,6 +102,9 @@ export function StockActionModal({
   const siteCodes = activeSites.map((s) => s.code);
   const [sku, setSku] = useState(initialSku);
   const [specSummary, setSpecSummary] = useState(initialSpec);
+  const [skuNature, setSkuNature] = useState(initialNature);
+  const [skuAttribute, setSkuAttribute] = useState(initialAttribute);
+  const [skuMaterial, setSkuMaterial] = useState(initialMaterial);
   const [unit, setUnit] = useState<string>("");
   const [skuQuery, setSkuQuery] = useState("");
   const [skuResults, setSkuResults] = useState<CatalogItem[]>([]);
@@ -128,11 +139,25 @@ export function StockActionModal({
     if (!open) return;
     setSku(initialSku);
     setSpecSummary(initialSpec);
+    setSkuNature(initialNature);
+    setSkuAttribute(initialAttribute);
+    setSkuMaterial(initialMaterial);
     setUnit("");
     setSkuQuery("");
     setSkuResults([]);
     setAction(initialAction);
-    setSiteCode(null);
+    const js1Code = resolveJs1SiteCode(activeSites);
+    const autoJs1 =
+      initialAction === "出貨" &&
+      Boolean(initialSku) &&
+      Boolean(js1Code) &&
+      isDefaultJs1Product({
+        nature: initialNature,
+        attribute: initialAttribute,
+        material: initialMaterial,
+        spec_summary: initialSpec,
+      });
+    setSiteCode(autoJs1 ? js1Code : null);
     setTargetSiteCode(null);
     setStorageLocation("");
     setReservationId("");
@@ -151,7 +176,7 @@ export function StockActionModal({
     } else {
       setPendingPos([]);
     }
-  }, [open, initialSku, initialSpec, initialAction, initialPurchaseOrderId, initialQty, canViewSuppliers]);
+  }, [open, initialSku, initialSpec, initialNature, initialAttribute, initialMaterial, initialAction, initialPurchaseOrderId, initialQty, canViewSuppliers, activeSites]);
 
   // 取得該 SKU 三廠即時庫存與進行中預扣單
   useEffect(() => {
@@ -319,6 +344,9 @@ export function StockActionModal({
             {
               sku,
               spec_summary: specSummary || sku,
+              nature: skuNature,
+              attribute: skuAttribute,
+              material: skuMaterial,
               site_code: siteCode,
               current_qty: afterAvail,
               shortage_qty: Math.abs(afterAvail),
@@ -389,6 +417,20 @@ export function StockActionModal({
                   setAction(act);
                   setReservationId("");
                   if (act !== "入庫") setPurchaseOrderId("");
+                  if (act === "出貨" && !siteCode && sku) {
+                    const js1Code = resolveJs1SiteCode(activeSites);
+                    if (
+                      js1Code &&
+                      isDefaultJs1Product({
+                        nature: skuNature,
+                        attribute: skuAttribute,
+                        material: skuMaterial,
+                        spec_summary: specSummary,
+                      })
+                    ) {
+                      setSiteCode(js1Code);
+                    }
+                  }
                 }}
                 className={`flex items-center justify-center gap-1 rounded-lg border py-2 text-xs font-semibold transition-colors ${
                   active
@@ -474,6 +516,9 @@ export function StockActionModal({
                   onClick={() => {
                     setSku("");
                     setSpecSummary("");
+                    setSkuNature("");
+                    setSkuAttribute("");
+                    setSkuMaterial("");
                     setPurchaseOrderId("");
                     setSiteCode(null);
                   }}
@@ -506,7 +551,16 @@ export function StockActionModal({
                         onClick={() => {
                           setSku(item.sku);
                           setSpecSummary(item.spec_summary);
+                          setSkuNature(item.nature || "");
+                          setSkuAttribute(item.attribute || "");
+                          setSkuMaterial(item.material || "");
                           setUnit(item.unit || "支");
+                          if (action === "出貨" && !siteCode) {
+                            const js1Code = resolveJs1SiteCode(activeSites);
+                            if (js1Code && isDefaultJs1Product(item)) {
+                              setSiteCode(js1Code);
+                            }
+                          }
                           setSkuResults([]);
                         }}
                         className="w-full px-3 py-2 text-left hover:bg-[var(--secondary)]"

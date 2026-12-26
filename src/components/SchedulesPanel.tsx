@@ -38,7 +38,9 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  isDefaultJs1Product,
   normalizeDeliveryMethod,
+  resolveJs1SiteCode,
   SITE_LABELS,
   siteSupportsLine,
   type CatalogItem,
@@ -87,6 +89,7 @@ interface ScheduleProductLine {
   specSummary: string;
   nature: string;
   attribute: string;
+  material: string;
   unit: string;
   qty: number;
   query: string;
@@ -103,6 +106,7 @@ function createEmptyLine(defaultFactory: SiteCode = "JS1"): ScheduleProductLine 
     specSummary: "",
     nature: "",
     attribute: "",
+    material: "",
     unit: "",
     qty: 1,
     query: "",
@@ -327,6 +331,7 @@ interface SchedulesPanelProps {
     spec_summary: string;
     nature?: string;
     attribute?: string;
+    material?: string;
     unit?: string;
     qty?: number;
     site_code?: SiteCode;
@@ -337,6 +342,7 @@ interface SchedulesPanelProps {
       spec_summary: string;
       nature?: string;
       attribute?: string;
+      material?: string;
       unit?: string;
       qty?: number;
       site_code?: SiteCode;
@@ -637,6 +643,7 @@ export function SchedulesPanel({
     consumedPrefillNonceRef.current = prefillItem.nonce;
 
     const firstFactory = factoryCodes[0] || "JS1";
+    const js1Code = resolveJs1SiteCode(activeFactories);
     const batch =
       prefillItem.items && prefillItem.items.length > 0
         ? prefillItem.items
@@ -646,6 +653,7 @@ export function SchedulesPanel({
               spec_summary: prefillItem.spec_summary,
               nature: prefillItem.nature,
               attribute: prefillItem.attribute,
+              material: prefillItem.material,
               unit: prefillItem.unit,
               qty: prefillItem.qty,
               site_code: prefillItem.site_code,
@@ -658,10 +666,12 @@ export function SchedulesPanel({
         item.attribute,
         item.spec_summary
       );
-      const preferredFac =
-        item.site_code && factoryCodes.includes(item.site_code)
-          ? item.site_code
-          : resolveDefaultFactoryForLine(inferredLine, firstFactory, activeFactories);
+      const forceJs1 = isDefaultJs1Product(item) && Boolean(js1Code);
+      const preferredFac = forceJs1
+        ? js1Code!
+        : item.site_code && factoryCodes.includes(item.site_code)
+        ? item.site_code
+        : resolveDefaultFactoryForLine(inferredLine, firstFactory, activeFactories);
       return {
         key: `sl_${Date.now()}_prefill_${idx}`,
         factoryCode: preferredFac,
@@ -670,6 +680,7 @@ export function SchedulesPanel({
         specSummary: item.spec_summary || item.sku,
         nature: item.nature || "",
         attribute: item.attribute || "",
+        material: item.material || "",
         unit: item.unit || "支",
         qty: Math.max(1, Math.floor(item.qty || 1)),
         query: "",
@@ -3489,8 +3500,11 @@ export function SchedulesPanel({
                               key={cat}
                               type="button"
                               onClick={() => {
+                                const js1Code = resolveJs1SiteCode(activeFactories);
                                 const autoFac =
-                                  cat !== "全部"
+                                  cat === "配件" && js1Code
+                                    ? js1Code
+                                    : cat !== "全部"
                                     ? resolveDefaultFactoryForLine(
                                         cat,
                                         line.factoryCode,
@@ -3555,6 +3569,7 @@ export function SchedulesPanel({
                             specSummary: "",
                             nature: "",
                             attribute: "",
+                            material: "",
                             unit: "",
                             query: "",
                             results: [],
@@ -3587,21 +3602,26 @@ export function SchedulesPanel({
                               key={item.id}
                               type="button"
                               onClick={() => {
+                                const js1Code = resolveJs1SiteCode(activeFactories);
                                 const prodLine = inferProductLineType(
                                   item.nature,
                                   item.attribute,
                                   item.spec_summary
                                 );
-                                const nextFac = resolveDefaultFactoryForLine(
-                                  prodLine,
-                                  line.factoryCode,
-                                  activeFactories
-                                );
+                                const nextFac =
+                                  isDefaultJs1Product(item) && js1Code
+                                    ? js1Code
+                                    : resolveDefaultFactoryForLine(
+                                        prodLine,
+                                        line.factoryCode,
+                                        activeFactories
+                                      );
                                 updateLine(line.key, {
                                   sku: item.sku,
                                   specSummary: item.spec_summary,
                                   nature: item.nature || "",
                                   attribute: item.attribute,
+                                  material: item.material || "",
                                   unit: item.unit || "支",
                                   factoryCode: nextFac,
                                   results: [],

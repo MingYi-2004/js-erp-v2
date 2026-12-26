@@ -3,6 +3,7 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
 import {
+  isDefaultJs1Product,
   normalizeDeliveryMethod,
   type DeliveryMethod,
   type OrderPurpose,
@@ -180,11 +181,11 @@ export async function POST(req: NextRequest) {
     if (Array.isArray(body.items) && body.items.length > 0) {
       const validItems = body.items
         .map((it) => {
-          const itemFactory = (it.factory_code || "").trim().toUpperCase();
+          const rawItemFactory = (it.factory_code || "").trim().toUpperCase();
           return {
             sku: String(it.sku || "").trim(),
             qty: Math.floor(Number(it.qty)),
-            factory_code: validFactories.has(itemFactory) ? itemFactory : defaultFactory,
+            explicit_factory: validFactories.has(rawItemFactory) ? rawItemFactory : "",
             attribute: (it.attribute || "").trim(),
             spec_summary: (it.spec_summary || "").trim(),
           };
@@ -195,24 +196,44 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "請選擇至少一項產品並填寫數量" }, { status: 400 });
       }
 
-      // 補查型錄屬性與規格
+      // 補查型錄屬性、材質與規格
       const skus = Array.from(new Set(validItems.map((v) => v.sku)));
       const { data: catRows } = await supabase
         .from("product_catalog")
-        .select("sku, attribute, spec_summary")
+        .select("sku, nature, attribute, material, spec_summary")
         .in("sku", skus);
-      const catMap = new Map<string, { attribute: string; spec_summary: string }>();
+      const catMap = new Map<
+        string,
+        { nature: string; attribute: string; material: string; spec_summary: string }
+      >();
       for (const c of catRows ?? []) {
-        catMap.set(c.sku, { attribute: c.attribute || "", spec_summary: c.spec_summary || "" });
+        catMap.set(c.sku, {
+          nature: c.nature || "",
+          attribute: c.attribute || "",
+          material: c.material || "",
+          spec_summary: c.spec_summary || "",
+        });
       }
 
       const rowsFull = validItems.map((it, idx) => {
-        const attr = it.attribute || catMap.get(it.sku)?.attribute || "";
-        const spec = it.spec_summary || catMap.get(it.sku)?.spec_summary || it.sku;
+        const cat = catMap.get(it.sku);
+        const attr = it.attribute || cat?.attribute || "";
+        const spec = it.spec_summary || cat?.spec_summary || it.sku;
         const isPart = attr === "配件";
+        const resolvedFactory =
+          it.explicit_factory ||
+          (validFactories.has("JS1") &&
+          isDefaultJs1Product({
+            nature: cat?.nature,
+            attribute: attr,
+            material: cat?.material,
+            spec_summary: spec,
+          })
+            ? "JS1"
+            : defaultFactory);
         const noteText = baseSpecNote ? `${spec}｜${baseSpecNote}` : spec;
         return {
-          factory_code: it.factory_code,
+          factory_code: resolvedFactory,
           ship_date: shipDate,
           customer_name: customerName,
           shanghua_mo_no: moNo,

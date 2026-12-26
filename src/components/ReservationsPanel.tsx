@@ -34,6 +34,8 @@ import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
+  isDefaultJs1Product,
+  resolveJs1SiteCode,
   SITE_LABELS,
   siteSupportsLine,
   type CatalogItem,
@@ -76,6 +78,7 @@ interface ProductLine {
   specSummary: string;
   nature: string;
   attribute: string;
+  material: string;
   unit: string;
   qty: number;
   routeMode: "reserve" | "schedule";
@@ -124,6 +127,7 @@ function createEmptyLine(defaultSite: SiteCode = "JS1"): ProductLine {
     specSummary: "",
     nature: "",
     attribute: "",
+    material: "",
     unit: "",
     qty: 1,
     routeMode: "reserve",
@@ -296,6 +300,7 @@ export function ReservationsPanel({
           specSummary: match.spec_note || match.sku,
           nature: "",
           attribute: "",
+          material: "",
           unit: "支",
           qty,
           routeMode: "reserve",
@@ -436,6 +441,13 @@ export function ReservationsPanel({
   );
 
   const pickFactoryForLine = (l: ProductLine): SiteCode => {
+    const js1Code = resolveJs1SiteCode(activeFactories);
+    const isJs1Def = isDefaultJs1Product({
+      nature: l.nature,
+      attribute: l.attribute,
+      material: l.material,
+      spec_summary: l.specSummary,
+    });
     const lineType: ProductionLineType =
       l.attribute === "配件"
         ? "配件"
@@ -446,6 +458,7 @@ export function ReservationsPanel({
         : "線槽";
     const curSite = activeFactories.find((f) => f.code === l.site_code);
     if (curSite && siteSupportsLine(curSite, lineType)) return curSite.code;
+    if (isJs1Def && js1Code) return js1Code;
     const matched = activeFactories.find((f) => siteSupportsLine(f, lineType));
     return matched?.code || activeFactories[0]?.code || "JS1";
   };
@@ -548,6 +561,7 @@ export function ReservationsPanel({
               unit: l.unit || "支",
               nature: l.nature,
               attribute: l.attribute,
+              material: l.material,
               site_code: l.site_code,
               current_qty: afterQty,
               shortage_qty: Math.abs(afterQty),
@@ -1093,10 +1107,14 @@ export function ReservationsPanel({
                               key={cat}
                               type="button"
                               onClick={() => {
+                                const js1Code = resolveJs1SiteCode(activeSites);
+                                const sitePatch =
+                                  cat === "配件" && js1Code ? { site_code: js1Code } : {};
                                 if (line.query.trim()) {
+                                  if (sitePatch.site_code) updateLine(line.key, sitePatch);
                                   searchLineSku(line.key, line.query, cat);
                                 } else {
-                                  updateLine(line.key, { category: cat });
+                                  updateLine(line.key, { category: cat, ...sitePatch });
                                 }
                               }}
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
@@ -1139,6 +1157,9 @@ export function ReservationsPanel({
                           updateLine(line.key, {
                             sku: "",
                             specSummary: "",
+                            nature: "",
+                            attribute: "",
+                            material: "",
                             unit: "",
                             query: "",
                             results: [],
@@ -1173,12 +1194,17 @@ export function ReservationsPanel({
                               key={item.id}
                               type="button"
                               onClick={() => {
+                                const js1Code = resolveJs1SiteCode(activeSites);
                                 updateLine(line.key, {
                                   sku: item.sku,
                                   specSummary: item.spec_summary,
                                   nature: item.nature || "",
                                   attribute: item.attribute || "",
+                                  material: item.material || "",
                                   unit: item.unit || "支",
+                                  ...(isDefaultJs1Product(item) && js1Code
+                                    ? { site_code: js1Code }
+                                    : {}),
                                   routeMode: "reserve",
                                   results: [],
                                 });

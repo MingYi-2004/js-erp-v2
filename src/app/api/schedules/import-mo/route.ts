@@ -5,7 +5,9 @@ import { getActiveSiteSets, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
 import {
   DEFAULT_SITES,
+  isDefaultJs1Product,
   normalizeDeliveryMethod,
+  resolveJs1SiteCode,
   siteSupportsLine,
   type ProductionLineType,
   type SiteItem,
@@ -594,7 +596,7 @@ export async function POST(req: NextRequest) {
         allExcelSkus.length > 0
           ? supabase
               .from("product_catalog")
-              .select("sku, nature, attribute, unit, spec_summary, default_supplier")
+              .select("sku, nature, attribute, material, unit, spec_summary, default_supplier")
               .in("sku", allExcelSkus)
           : Promise.resolve({ data: [] }),
         excelMoNos.length > 0
@@ -622,6 +624,7 @@ export async function POST(req: NextRequest) {
         {
           nature: string;
           attribute: string;
+          material: string;
           unit: string;
           spec_summary: string;
           default_supplier: string;
@@ -631,6 +634,7 @@ export async function POST(req: NextRequest) {
         catMap.set(String(c.sku).toUpperCase(), {
           nature: c.nature || "",
           attribute: c.attribute || "",
+          material: c.material || "",
           unit: c.unit || "支",
           spec_summary: c.spec_summary || c.sku,
           default_supplier: (c.default_supplier || "").trim(),
@@ -716,17 +720,28 @@ export async function POST(req: NextRequest) {
             return;
           }
 
-          // 主體／彎頭／特製品 → 補入原製造單排程
+          // 主體／彎頭／特製品 → 補入原製造單排程（若屬配件或黑鐵／鍍鋅鋼板／不鏽鋼線槽，預設歸入 JS1）
           const lineType = inferLineType(
             cat?.nature || "",
             cat?.attribute || "",
             cat?.spec_summary || ex.spec
           );
-          const recFactory = pickFactoryForLine(
-            lineType,
-            group.factory_codes[0] || "JS1",
-            activeFactories
-          );
+          const js1Fac = resolveJs1SiteCode(activeFactories);
+          const forceJs1 =
+            Boolean(js1Fac) &&
+            isDefaultJs1Product({
+              nature: cat?.nature,
+              attribute: cat?.attribute,
+              material: cat?.material,
+              spec_summary: cat?.spec_summary || ex.spec,
+            });
+          const recFactory = forceJs1
+            ? js1Fac!
+            : pickFactoryForLine(
+                lineType,
+                group.factory_codes[0] || "JS1",
+                activeFactories
+              );
           missingSchedules.push({
             key: `ms_${order.mo_no}_${idx}_${sku || "00"}`,
             mo_no: order.mo_no,
