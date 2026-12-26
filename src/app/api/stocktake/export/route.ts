@@ -213,6 +213,28 @@ export async function GET(req: NextRequest) {
         return row;
       });
 
+    // 工作表 4：未建檔臨時新品獨立彙總（方便會後單獨清查，併入正式庫存時自動排除）
+    const unlistedSummaryRows = Array.from(countedAggMap.values())
+      .filter((agg) => agg.isUnlisted)
+      .sort((a, b) => a.spec_summary.localeCompare(b.spec_summary, "zh-Hant"))
+      .map((agg, idx) => {
+        const row: Record<string, string | number> = {
+          序號: idx + 1,
+          臨時新品品名規格: agg.spec_summary,
+          單位: agg.unit,
+          盤點筆數: agg.entryCount,
+        };
+        for (const s of activeSites) {
+          const colName = `${s.name}(${s.code})`;
+          row[colName] = agg.siteQtys.has(s.code) ? agg.siteQtys.get(s.code) ?? 0 : "";
+        }
+        row["總盤點數量"] = agg.totalQty;
+        row["盤點小組"] = agg.groups.join("、");
+        row["盤點人員"] = agg.counters.join("、");
+        row["備註彙整"] = agg.notes.join("；");
+        return row;
+      });
+
     // 工作表 3：逐筆盤點紀錄明細（含抽查狀態與修正前原數）
     const detailRows = entries.map((e, idx) => ({
       序號: idx + 1,
@@ -292,6 +314,24 @@ export async function GET(req: NextRequest) {
       { wch: 24 },
     ];
     XLSX.utils.book_append_sheet(wb, wsDetail, "盤點紀錄明細");
+
+    const wsUnlisted = XLSX.utils.json_to_sheet(
+      unlistedSummaryRows.length > 0
+        ? unlistedSummaryRows
+        : [{ 說明: "本批次尚無現場未建檔臨時新品紀錄（此分頁品項僅供備查，併入庫存時系統自動排除）。" }]
+    );
+    wsUnlisted["!cols"] = [
+      { wch: 7 },
+      { wch: 42 },
+      { wch: 6 },
+      { wch: 10 },
+      ...activeSites.map(() => ({ wch: 12 })),
+      { wch: 12 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 26 },
+    ];
+    XLSX.utils.book_append_sheet(wb, wsUnlisted, "未建檔臨時新品");
 
     const buf = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
     const rawTitle =

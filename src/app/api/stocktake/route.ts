@@ -354,7 +354,7 @@ export async function POST(req: NextRequest) {
       }
       const qty = Math.max(0, Math.round(Number(body.qty ?? 0)));
 
-      // 自動解析所屬小組（非管理者須受所屬分組與組長確認鎖定限制）
+      // 自動解析所屬小組（非管理者須受所屬分組、未分組阻擋、固定廠區與組長確認鎖定限制）
       let targetGroup: StocktakeGroupItem | null = null;
       if (body.group_id) {
         const { data: oneGroup } = await supabase
@@ -375,17 +375,20 @@ export async function POST(req: NextRequest) {
             (Array.isArray(g.member_names) && g.member_names.includes(userName)) ||
             (Array.isArray(g.leader_names) && g.leader_names.includes(userName))
         );
-        if (
-          targetGroup &&
-          myAssigned.length > 0 &&
-          !myAssigned.some((g) => g.id === targetGroup?.id)
-        ) {
+        // 提議 A：尚未分配至任何盤點小組者，禁止以未分組身分新增盤點紀錄
+        if (myAssigned.length === 0) {
+          return NextResponse.json(
+            { error: "您尚未被分配到盤點小組，請聯繫盤點組長／管理者設定分組後再進行盤點" },
+            { status: 403 }
+          );
+        }
+        if (targetGroup && !myAssigned.some((g) => g.id === targetGroup?.id)) {
           return NextResponse.json(
             { error: "您僅可新增自己所屬盤點小組的盤點紀錄" },
             { status: 403 }
           );
         }
-        if (!targetGroup && myAssigned.length > 0) {
+        if (!targetGroup) {
           targetGroup = myAssigned.find((g) => !g.is_confirmed) ?? myAssigned[0] ?? null;
         }
       } else if (!targetGroup) {
@@ -409,10 +412,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // 一般組員（非管理者、非該組組長）強制鎖定使用該組設定的盤點廠區，不可自行更動
+      const isLeaderOfTargetGroup = Boolean(
+        targetGroup &&
+          Array.isArray(targetGroup.leader_names) &&
+          targetGroup.leader_names.includes(userName)
+      );
       const siteCode = (
-        body.site_code ||
-        targetGroup?.default_site_code ||
-        "JS1"
+        !isAdmin && !isLeaderOfTargetGroup && targetGroup?.default_site_code
+          ? targetGroup.default_site_code
+          : body.site_code || targetGroup?.default_site_code || "JS1"
       )
         .trim()
         .toUpperCase();
@@ -669,7 +678,14 @@ export async function PATCH(req: NextRequest) {
         );
       }
       const nextQty = Math.max(0, Math.round(Number(body.qty ?? entry.qty)));
-      const nextSite = (body.site_code || entry.site_code).trim().toUpperCase();
+      // 一般組員不可更改盤點廠區（僅管理者或該組組長可調整）
+      const nextSite = (
+        !isAdmin && !isGroupLeader
+          ? entry.site_code
+          : body.site_code || entry.site_code
+      )
+        .trim()
+        .toUpperCase();
       const nextNote = body.note !== undefined ? body.note.trim() : entry.note;
 
       const { data: updated, error: upErr } = await supabase

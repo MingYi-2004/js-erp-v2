@@ -187,6 +187,7 @@ export function StocktakePanel({
     }>;
   } | null>(null);
   const [importError, setImportError] = useState("");
+  const [importExcludedUnlistedCount, setImportExcludedUnlistedCount] = useState(0);
   const [importToken, setImportToken] = useState("");
   const [forceOverrideUnconfirmed, setForceOverrideUnconfirmed] = useState(false);
 
@@ -255,11 +256,21 @@ export function StocktakePanel({
       ),
     [groups, myGroupIds, myLeaderGroupIds]
   );
+  const isUnassignedMember = Boolean(
+    !isSessionApplied && !isAdmin && myAssignedGroups.length === 0
+  );
   const isMemberFullyLocked = Boolean(
     isSessionApplied ||
+      isUnassignedMember ||
       (!isAdmin &&
         myAssignedGroups.length > 0 &&
         myAssignedGroups.every((g) => g.is_confirmed))
+  );
+  const isGroupConfirmedLocked = Boolean(
+    !isSessionApplied &&
+      !isAdmin &&
+      myAssignedGroups.length > 0 &&
+      myAssignedGroups.every((g) => g.is_confirmed)
   );
 
   const openEntryDetail = async (entry: StocktakeEntryItem) => {
@@ -294,6 +305,13 @@ export function StocktakePanel({
       });
       return;
     }
+    if (isUnassignedMember) {
+      setBanner({
+        kind: "err",
+        text: "您尚未被分配到盤點小組，請聯繫盤點組長／管理者完成分組後再開始盤點",
+      });
+      return;
+    }
     if (isMemberFullyLocked) {
       setBanner({
         kind: "err",
@@ -303,9 +321,7 @@ export function StocktakePanel({
     }
     const defGroup = isAdmin
       ? myPrimaryGroup ?? groups[0] ?? null
-      : myAssignedGroups.find((g) => !g.is_confirmed) ??
-        groups.find((g) => !g.is_confirmed) ??
-        null;
+      : myAssignedGroups.find((g) => !g.is_confirmed) ?? null;
     setAddGroupId(defGroup?.id ?? "");
     setAddSite(defGroup?.default_site_code || activeSites[0]?.code || "JS1");
     setAddUnlisted(false);
@@ -959,9 +975,14 @@ export function StocktakePanel({
       }
 
       const parsed: Array<{ sku: string; site_quantities: Record<string, number | null> }> = [];
+      let excludedUnlisted = 0;
       for (const r of rawRows) {
         const sku = String(r["產品編號"] ?? r["SKU"] ?? r["sku"] ?? "").trim();
-        if (!sku || sku === "(臨時新品)") continue;
+        if (sku === "(臨時新品)") {
+          excludedUnlisted += 1;
+          continue;
+        }
+        if (!sku) continue;
         const sq: Record<string, number | null> = {};
         for (const { col, siteCode } of siteColPairs) {
           const rawVal = r[col];
@@ -975,6 +996,7 @@ export function StocktakePanel({
         parsed.push({ sku, site_quantities: sq });
       }
 
+      setImportExcludedUnlistedCount(excludedUnlisted);
       setImportRows(parsed);
       setImportToken(`xls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
       await runImportPreview(parsed, importBlankPolicy);
@@ -984,17 +1006,32 @@ export function StocktakePanel({
   };
 
   const handleUseCurrentSessionForImport = async () => {
-    const rows = summaryRows
-      .filter((r) => !r.is_unlisted && r.sku)
-      .map((r) => {
-        const sq: Record<string, number | null> = {};
-        for (const s of activeSites) {
-          sq[s.code] = s.code in r.siteQtys ? r.siteQtys[s.code] : null;
-        }
-        return { sku: r.sku, site_quantities: sq };
-      });
+    // 使用本批次完整盤點紀錄（不受畫面上方搜尋字影響），並自動排除未建檔臨時新品
+    const skuSiteMap = new Map<string, Record<string, number>>();
+    const unlistedKeys = new Set<string>();
+    for (const e of entries) {
+      if (e.is_unlisted || !e.sku) {
+        unlistedKeys.add(e.spec_summary || e.id);
+        continue;
+      }
+      const cur = skuSiteMap.get(e.sku) ?? {};
+      cur[e.site_code] = (cur[e.site_code] ?? 0) + (e.qty ?? 0);
+      skuSiteMap.set(e.sku, cur);
+    }
+    const rows = Array.from(skuSiteMap.entries()).map(([sku, siteQtys]) => {
+      const sq: Record<string, number | null> = {};
+      for (const s of activeSites) {
+        sq[s.code] = s.code in siteQtys ? siteQtys[s.code] : null;
+      }
+      return { sku, site_quantities: sq };
+    });
+    setImportExcludedUnlistedCount(unlistedKeys.size);
     if (rows.length === 0) {
-      setImportError("目前盤點批次尚無已綁定產編的盤點紀錄");
+      setImportError(
+        unlistedKeys.size > 0
+          ? `本批次僅有 ${unlistedKeys.size} 項未建檔臨時新品（已自動排除），尚無已綁定正式產編的盤點紀錄`
+          : "目前盤點批次尚無已綁定產編的盤點紀錄"
+      );
       return;
     }
     setImportSourceName(`本批次盤點統整（${rows.length} 品項）`);
@@ -1057,6 +1094,9 @@ export function StocktakePanel({
           (myLeaderGroupIds.includes(detailEntry.group_id || "") ||
             myGroupIds.includes(detailEntry.group_id || "") ||
             detailEntry.counted_by === operatorName)))
+  );
+  const canEditDetailSite = Boolean(
+    canEditDetail && (isAdmin || myLeaderGroupIds.includes(detailEntry?.group_id || ""))
   );
   const canCheckDetail = Boolean(
     !isSessionApplied &&
@@ -1132,7 +1172,12 @@ export function StocktakePanel({
               onClick={openAddModal}
               className="hidden md:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
             >
-              {isMemberFullyLocked ? (
+              {isUnassignedMember ? (
+                <>
+                  <Lock className="h-3.5 w-3.5" />
+                  尚未分組
+                </>
+              ) : isMemberFullyLocked ? (
                 <>
                   <Lock className="h-3.5 w-3.5" />
                   已確認鎖定
@@ -1199,6 +1244,7 @@ export function StocktakePanel({
                       setImportSourceName("");
                       setImportPreview(null);
                       setImportError("");
+                      setImportExcludedUnlistedCount(0);
                       setImportToken(`imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
                       setImportBlankPolicy("skip");
                       setForceOverrideUnconfirmed(false);
@@ -1239,8 +1285,18 @@ export function StocktakePanel({
         </div>
       )}
 
+      {/* 未分組人員防呆提示條 */}
+      {isUnassignedMember && activeSession && (
+        <div className="flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
+          <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+          <span>
+            您尚未被分配到盤點小組，暫無法新增盤點紀錄（請聯繫盤點組長／管理者完成分組設定）。
+          </span>
+        </div>
+      )}
+
       {/* 組長確認鎖定提示條（鎖定後組員不可新增、修改或刪除） */}
-      {!isSessionApplied && isMemberFullyLocked && (
+      {isGroupConfirmedLocked && (
         <div className="flex items-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900">
           <Lock className="h-4 w-4 shrink-0 text-amber-700" />
           <span>
@@ -1738,50 +1794,76 @@ export function StocktakePanel({
         }
       >
         <div className="space-y-3.5 text-xs">
-          {/* 盤點廠區 & 小組 */}
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="mb-1 block font-semibold">盤點廠區</label>
-              <select
-                value={addSite}
-                onChange={(e) => setAddSite(e.target.value)}
-                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-bold"
-              >
-                {activeSites.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold">所屬小組</label>
-              {groups.length > 0 ? (
-                <select
-                  value={addGroupId}
-                  onChange={(e) => {
-                    const gid = e.target.value;
-                    setAddGroupId(gid);
-                    const g = groups.find((x) => x.id === gid);
-                    if (g?.default_site_code) setAddSite(g.default_site_code);
-                  }}
-                  disabled={!isAdmin && myGroupIds.length === 1}
-                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold disabled:opacity-80"
-                >
-                  {groups.map((g) => (
-                    <option key={g.id} value={g.id} disabled={!isAdmin && g.is_confirmed}>
-                      {g.group_name}
-                      {g.is_confirmed ? "（組長已鎖定）" : ""}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="h-9 flex items-center rounded-lg border border-[var(--border)] bg-[var(--secondary)]/50 px-2.5 text-[var(--muted-foreground)]">
-                  未分組（{operatorName}）
+          {/* 盤點廠區 & 小組（一般組員依分組設定唯讀鎖定，僅管理者／指派組長可彈性調整） */}
+          {(() => {
+            const canPickSite = isAdmin || myLeaderGroupIds.includes(addGroupId);
+            const selectableGroups = isAdmin ? groups : myAssignedGroups;
+            const canPickGroup = isAdmin || selectableGroups.length > 1;
+            const currentGroupObj =
+              groups.find((g) => g.id === addGroupId) ?? selectableGroups[0] ?? null;
+            return (
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block font-semibold">盤點廠區</label>
+                  {canPickSite ? (
+                    <select
+                      value={addSite}
+                      onChange={(e) => setAddSite(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-bold"
+                    >
+                      {activeSites.map((s) => (
+                        <option key={s.code} value={s.code}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div
+                      title="已依組長分組設定鎖定廠區"
+                      className="h-9 w-full flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/70 px-2.5 text-xs font-bold text-[var(--foreground)] select-none"
+                    >
+                      <span className="truncate">{getSiteLabel(addSite, activeSites)}</span>
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          </div>
+                <div>
+                  <label className="mb-1 block font-semibold">所屬小組</label>
+                  {canPickGroup && selectableGroups.length > 0 ? (
+                    <select
+                      value={addGroupId}
+                      onChange={(e) => {
+                        const gid = e.target.value;
+                        setAddGroupId(gid);
+                        const g = selectableGroups.find((x) => x.id === gid);
+                        if (g?.default_site_code) setAddSite(g.default_site_code);
+                      }}
+                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold"
+                    >
+                      {selectableGroups.map((g) => (
+                        <option key={g.id} value={g.id} disabled={!isAdmin && g.is_confirmed}>
+                          {g.group_name}
+                          {g.is_confirmed ? "（組長已鎖定）" : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : currentGroupObj ? (
+                    <div
+                      title="已依組長分組設定鎖定小組"
+                      className="h-9 w-full flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/70 px-2.5 text-xs font-bold text-[var(--foreground)] select-none"
+                    >
+                      <span className="truncate">{currentGroupObj.group_name}</span>
+                      <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                    </div>
+                  ) : (
+                    <div className="h-9 flex items-center rounded-lg border border-[var(--border)] bg-[var(--secondary)]/50 px-2.5 text-[var(--muted-foreground)]">
+                      未分組（{operatorName}）
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 切換：已建檔產編 vs 臨時新品 */}
           <div className="flex items-center justify-between gap-2">
@@ -1794,6 +1876,7 @@ export function StocktakePanel({
                   setAddUnlisted(e.target.checked);
                   setAddSku("");
                   setAddSpec("");
+                  setAddUnit("只");
                   setAddSkuQuery("");
                   setAddSkuResults([]);
                 }}
@@ -1805,13 +1888,30 @@ export function StocktakePanel({
 
           {addUnlisted ? (
             <div className="space-y-2">
-              <input
-                type="text"
-                value={addSpec}
-                onChange={(e) => setAddSpec(e.target.value)}
-                placeholder="請輸入臨時新品完整品名／規格"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={addSpec}
+                  onChange={(e) => setAddSpec(e.target.value)}
+                  placeholder="請輸入臨時新品完整品名／規格"
+                  className="flex-1 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                />
+                <select
+                  value={addUnit}
+                  onChange={(e) => setAddUnit(e.target.value)}
+                  aria-label="單位"
+                  className="h-9 w-16 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 text-xs font-bold"
+                >
+                  {["只", "支", "片", "組", "盒", "包", "個"].map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="rounded-lg border border-[var(--border)] bg-[var(--secondary)]/50 px-2.5 py-1.5 text-[10.5px] text-[var(--muted-foreground)]">
+                僅記錄於本次盤點表單與匯出 Excel 備查，不會建入正式產編；併入庫存時系統會自動比對產編並排除。
+              </div>
             </div>
           ) : (
             <div className="space-y-2">
@@ -2095,18 +2195,27 @@ export function StocktakePanel({
               </div>
               <div>
                 <label className="mb-1 block font-semibold">盤點廠區</label>
-                <select
-                  value={detailSite}
-                  disabled={!canEditDetail}
-                  onChange={(e) => setDetailSite(e.target.value)}
-                  className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-bold disabled:opacity-60"
-                >
-                  {activeSites.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                {canEditDetailSite ? (
+                  <select
+                    value={detailSite}
+                    onChange={(e) => setDetailSite(e.target.value)}
+                    className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-bold"
+                  >
+                    {activeSites.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div
+                    title="已依組長分組設定鎖定廠區"
+                    className="h-10 w-full flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/70 px-2.5 text-xs font-bold text-[var(--foreground)] select-none"
+                  >
+                    <span className="truncate">{getSiteLabel(detailSite, activeSites)}</span>
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2552,6 +2661,12 @@ export function StocktakePanel({
                 </div>
               )}
 
+              {importExcludedUnlistedCount > 0 && (
+                <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/60 px-3 py-2 text-[11px] font-medium text-[var(--site-js1-text)]">
+                  已自動排除 <strong>{importExcludedUnlistedCount}</strong> 項「現場未建檔臨時新品」（僅留存於盤點紀錄與 Excel 備查，不會寫入正式產編與庫存）。
+                </div>
+              )}
+
               {importPreview.unknownSkuCount > 0 && (
                 <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
                   有 {importPreview.unknownSkuCount} 筆產編不存在於產編主檔（已自動略過）：
@@ -2638,7 +2753,12 @@ export function StocktakePanel({
           onClick={openAddModal}
           className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform disabled:opacity-45"
         >
-          {isMemberFullyLocked ? (
+          {isUnassignedMember ? (
+            <>
+              <Lock className="h-4 w-4" />
+              尚未分組
+            </>
+          ) : isMemberFullyLocked ? (
             <>
               <Lock className="h-4 w-4" />
               已確認鎖定
