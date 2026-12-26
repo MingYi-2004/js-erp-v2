@@ -105,6 +105,8 @@ export function CommsPanel({
 
   const [deleteMemoTarget, setDeleteMemoTarget] = useState<TeamMemoItem | null>(null);
   const [detailMsg, setDetailMsg] = useState<InternalMessageItem | null>(null);
+  const [expandReadNames, setExpandReadNames] = useState(false);
+  const [expandUnreadNames, setExpandUnreadNames] = useState(false);
   const [detailMemo, setDetailMemo] = useState<TeamMemoItem | null>(null);
 
   useEffect(() => {
@@ -388,6 +390,8 @@ export function CommsPanel({
   };
 
   const openMessageDetail = (m: InternalMessageItem) => {
+    setExpandReadNames(false);
+    setExpandUnreadNames(false);
     const me = operatorName.trim();
     const isInbox = isMessageInboxForUser(m, me);
     const alreadyRead = isMessageReadByUser(m, me);
@@ -1133,10 +1137,50 @@ export function CommsPanel({
       >
         {detailMsg &&
           (() => {
+            const me = operatorName.trim();
             const detailDoneForMe = isMessageDoneForUser(detailMsg, operatorName);
             const isBroadcast = isBroadcastMessage(detailMsg);
-            const isSenderOrAdmin =
-              Boolean(isAdmin) || (detailMsg.sender_name || "").trim() === operatorName.trim();
+            const isMySentMessage = (detailMsg.sender_name || "").trim() === me;
+            const isSenderOrAdmin = Boolean(isAdmin) || isMySentMessage;
+
+            const readBySet = new Set([
+              ...getStringArrayField(detailMsg.read_by),
+              ...getStringArrayField(detailMsg.dismissed_by),
+            ]);
+            const directOtherTargets = getMessageRecipientsList(detailMsg).filter(
+              (n) => n !== "@all" && n !== me
+            );
+            const showSenderReadStatus =
+              isMySentMessage && (isBroadcast || directOtherTargets.length > 0);
+
+            let readNames: string[] = [];
+            let unreadNames: string[] = [];
+            if (showSenderReadStatus) {
+              if (isBroadcast) {
+                const activePool = staffOptions
+                  .map((s) => s.name.trim())
+                  .filter((n) => n && n !== me && n !== "靖聖金屬");
+                readNames = Array.from(
+                  new Set([
+                    ...activePool.filter((n) => readBySet.has(n)),
+                    ...Array.from(readBySet).filter(
+                      (n) => n && n !== me && n !== "靖聖金屬"
+                    ),
+                  ])
+                );
+                unreadNames = activePool.filter((n) => !readBySet.has(n));
+              } else {
+                readNames = directOtherTargets.filter((n) => readBySet.has(n));
+                unreadNames = directOtherTargets.filter((n) => !readBySet.has(n));
+              }
+            }
+            const MAX_COLLAPSED = 8;
+            const visibleReadNames = expandReadNames
+              ? readNames
+              : readNames.slice(0, MAX_COLLAPSED);
+            const visibleUnreadNames = expandUnreadNames
+              ? unreadNames
+              : unreadNames.slice(0, MAX_COLLAPSED);
 
             return (
               <div className="space-y-3 text-xs">
@@ -1215,6 +1259,81 @@ export function CommsPanel({
                     )}
                   </div>
                 </div>
+
+                {/* 僅發件人檢視「發給其他同事／@all 公告」時顯示已讀與未讀名單 */}
+                {showSenderReadStatus && (
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2.5 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--success)]">
+                          已讀（{readNames.length} 人）
+                        </span>
+                        {readNames.length > MAX_COLLAPSED && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandReadNames((v) => !v)}
+                            className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                          >
+                            {expandReadNames
+                              ? "收合名單"
+                              : `展開全部 (+${readNames.length - MAX_COLLAPSED})`}
+                          </button>
+                        )}
+                      </div>
+                      {readNames.length === 0 ? (
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          尚無同事點擊查看
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {visibleReadNames.map((name) => (
+                            <span
+                              key={name}
+                              className="rounded-full bg-[var(--site-jsh-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success)]"
+                            >
+                              {name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-[var(--border)]/60 pt-2 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--muted-foreground)]">
+                          未讀（{unreadNames.length} 人）
+                        </span>
+                        {unreadNames.length > MAX_COLLAPSED && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandUnreadNames((v) => !v)}
+                            className="text-[11px] font-semibold text-[var(--primary)] hover:underline"
+                          >
+                            {expandUnreadNames
+                              ? "收合名單"
+                              : `展開全部 (+${unreadNames.length - MAX_COLLAPSED})`}
+                          </button>
+                        )}
+                      </div>
+                      {unreadNames.length === 0 ? (
+                        <div className="text-[11px] font-semibold text-[var(--success)]">
+                          全員皆已點擊查看
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1">
+                          {visibleUnreadNames.map((name) => (
+                            <span
+                              key={name}
+                              className="rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                            >
+                              {name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })()}
