@@ -248,7 +248,7 @@ function isElbowScheduleItem(item: ProductionScheduleItem): boolean {
   return item.attribute === "彎頭" || SCHEDULE_ELBOW_RE.test(hay);
 }
 
-const AUTO_SPEC_PREFIX_RE = /^(鋁製|黑鐵製|鍍鋅製|不鏽鋼製|線架|線槽|燈槽|配件)[\s/]/;
+const AUTO_SPEC_PREFIX_RE = /^(鋁製|黑?鐵製|鍍鋅製|不鏽鋼製|線架|線槽|燈槽|配件)[\s/]/;
 
 function parseScheduleSpecMeta(specNote: string, specSummary?: string | null) {
   const parts = (specNote || "")

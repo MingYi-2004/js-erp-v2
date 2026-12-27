@@ -478,7 +478,7 @@ export function CalendarPanel({
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2">
                     <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
-                      預扣 · {SITE_LABELS[r.site_code]}
+                      預扣 · {SITE_LABELS[r.site_code] || r.site_code}
                     </span>
                     <span className="font-bold text-[var(--foreground)] truncate">
                       {r.customer_project}
