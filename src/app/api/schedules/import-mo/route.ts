@@ -583,7 +583,9 @@ export async function POST(req: NextRequest) {
             "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, delivery_method, idempotency_key"
           )
           .eq("is_voided", false)
-          .eq("shanghua_mo_no", "")
+          .neq("delivery_method", "補單製作")
+          .neq("order_purpose", "restock")
+          .or("shanghua_mo_no.is.null,shanghua_mo_no.eq.,shanghua_mo_no.eq.待補單號")
           .order("ship_date", { ascending: true }),
         excelMoNos.length > 0
           ? supabase
@@ -751,10 +753,8 @@ export async function POST(req: NextRequest) {
             delivery_method: group.delivery_method,
             factory_code: recFactory,
             sku: sku === "00" ? "" : sku,
-            spec_summary:
-              ex.spec && sku && cat && ex.spec !== cat.spec_summary
-                ? `${cat.spec_summary}（${ex.spec}）`
-                : cat?.spec_summary || ex.spec || sku,
+            // 優先以產編對應 ERP 產品型錄名稱標示；僅未建檔／特製品（00）時以 Excel 文字為輔
+            spec_summary: cat?.spec_summary || ex.spec || sku,
             attribute: cat?.attribute || "",
             unit: cat?.unit || "支",
             qty: ex.qty,

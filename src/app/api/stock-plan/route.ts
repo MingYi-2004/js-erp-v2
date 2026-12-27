@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { getActiveSiteSets, requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
+import { getTaiwanDateParts } from "@/lib/taiwanTime";
 import {
   DEFAULT_SITES,
   isDefaultJs1Product,
@@ -13,11 +14,8 @@ import {
 } from "@/types/erp";
 
 function getTaiwanYm(): { currentYm: string; todayIso: string } {
-  const tw = new Date(Date.now() + 8 * 60 * 60 * 1000);
-  const y = tw.getUTCFullYear();
-  const m = String(tw.getUTCMonth() + 1).padStart(2, "0");
-  const d = String(tw.getUTCDate()).padStart(2, "0");
-  return { currentYm: `${y}-${m}`, todayIso: `${y}-${m}-${d}` };
+  const { year, month, day } = getTaiwanDateParts();
+  return { currentYm: `${year}-${month}`, todayIso: `${year}-${month}-${day}` };
 }
 
 function inferLineType(nature?: string | null, spec?: string | null): ProductionLineType {

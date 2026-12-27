@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireAdmin } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { invalidateBomParentCache } from "@/lib/bom";
 
 export interface BatchSkuInputRow {
   rowNum?: number;
@@ -63,7 +64,11 @@ export async function GET(req: NextRequest) {
       if (nature === "配件") query = query.eq("attribute", "配件");
       else query = query.eq("nature", nature);
     }
-    if (material) query = query.eq("material", material);
+    if (material === "黑鐵製" || material === "鐵製") {
+      query = query.in("material", ["鐵製", "黑鐵製"]);
+    } else if (material) {
+      query = query.eq("material", material);
+    }
 
     const { data, count, error } = await query;
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -244,8 +249,23 @@ export async function POST(req: NextRequest) {
     }
 
     let applied = 0;
+    let renamedAny = false;
     const errors: Array<{ sku: string; error: string }> = [];
     const renamedSamples: string[] = [];
+
+    const batchCurrentSkus = Array.from(
+      new Set(rows.map((r) => String(r.current_sku || "").trim()).filter(Boolean))
+    );
+    const existingSpecMap = new Map<string, string>();
+    if (batchCurrentSkus.length > 0) {
+      const { data: existingRows } = await supabase
+        .from("product_catalog")
+        .select("sku, spec_summary")
+        .in("sku", batchCurrentSkus);
+      for (const er of existingRows ?? []) {
+        existingSpecMap.set(String(er.sku), String(er.spec_summary || ""));
+      }
+    }
 
     for (const r of rows) {
       const currentSku = String(r.current_sku || "").trim();
@@ -282,6 +302,14 @@ export async function POST(req: NextRequest) {
 
         if (Object.keys(patch).length === 0) continue;
 
+        // 同步重建 search_text，確保改碼或改規格後全站搜尋立刻找得到新編號／新規格
+        if (patch.sku !== undefined || patch.spec_summary !== undefined) {
+          const effectiveSku = (patch.sku as string) || currentSku;
+          const effectiveSpec =
+            (patch.spec_summary as string) || existingSpecMap.get(currentSku) || "";
+          patch.search_text = `${effectiveSku} ${effectiveSpec}`.trim();
+        }
+
         const { error: upErr } = await supabase
           .from("product_catalog")
           .update(patch)
@@ -292,16 +320,14 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
+        // 其餘關聯表（inventory_balances / transactions / reservations / purchase_orders / sku_bom_components 等）
+        // 皆由 PostgreSQL FK ON UPDATE CASCADE 自動級聯；此處補齊未設 FK 的 production_schedules 與 stocktake_entries
         if (newSku !== currentSku) {
           await Promise.all([
-            supabase.from("inventory_balances").update({ sku: newSku }).eq("sku", currentSku),
-            supabase.from("inventory_transactions").update({ sku: newSku }).eq("sku", currentSku),
-            supabase.from("reservations").update({ sku: newSku }).eq("sku", currentSku),
-            supabase.from("purchase_orders").update({ sku: newSku }).eq("sku", currentSku),
             supabase.from("production_schedules").update({ sku: newSku }).eq("sku", currentSku),
-            supabase.from("sku_bom_components").update({ parent_sku: newSku }).eq("parent_sku", currentSku),
-            supabase.from("sku_bom_components").update({ child_sku: newSku }).eq("child_sku", currentSku),
+            supabase.from("stocktake_entries").update({ sku: newSku }).eq("sku", currentSku),
           ]);
+          renamedAny = true;
           if (renamedSamples.length < 5) renamedSamples.push(`${currentSku}→${newSku}`);
         }
 
@@ -309,6 +335,10 @@ export async function POST(req: NextRequest) {
       } catch (e) {
         errors.push({ sku: currentSku, error: e instanceof Error ? e.message : "更新失敗" });
       }
+    }
+
+    if (renamedAny) {
+      invalidateBomParentCache();
     }
 
     if (applied > 0) {

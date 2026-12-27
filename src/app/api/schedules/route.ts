@@ -47,6 +47,9 @@ export async function GET(req: NextRequest) {
       if (pendingMoOnly) {
         query = query
           .eq("is_voided", false)
+          .neq("delivery_method", "補單製作")
+          .neq("order_purpose", "restock")
+          .neq("shipping_status", "closed_restock")
           .or("shanghua_mo_no.is.null,shanghua_mo_no.eq.,shanghua_mo_no.eq.待補單號");
       } else if (weekStart && weekEnd) {
         query = query.gte("ship_date", weekStart).lte("ship_date", weekEnd);

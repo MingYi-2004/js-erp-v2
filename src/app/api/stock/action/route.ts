@@ -64,9 +64,10 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 除平板取貨站可指定實際經手同事外，其餘一律以登入 Session 姓名記錄操作人
+    // 僅「靖聖金屬」公用平板於預扣自取流程可指定實際經手同事；個人帳號一律鎖定登入本人防冒充
+    const isPublicKioskAccount = session.display_name === "靖聖金屬";
     const operator =
-      isKioskFlow && body.operator_name?.trim()
+      isKioskFlow && isPublicKioskAccount && body.operator_name?.trim()
         ? body.operator_name.trim()
         : session.display_name;
     const note = (body.note || "").trim();
@@ -81,6 +82,51 @@ export async function POST(req: NextRequest) {
     if (!Number.isInteger(qty) || (action !== "盤點" && qty <= 0) || (action === "盤點" && qty < 0)) {
       return NextResponse.json({ error: "請輸入有效數量" }, { status: 400 });
     }
+
+    // 若本次異動綁定客戶預扣單或協力廠採購單，先檢查該單據仍有效（未作廢／未出完／廠區一致）再動實體庫存
+    const checkLinkedDocsBeforeMove = async (
+      resId: string | null,
+      poId: string | null
+    ): Promise<NextResponse | null> => {
+      if (resId) {
+        const { data: resRow } = await supabase
+          .from("reservations")
+          .select("id, site_code, remaining_qty, status, is_voided")
+          .eq("id", resId)
+          .maybeSingle();
+        if (!resRow) {
+          return NextResponse.json({ error: "找不到對應的客戶預扣單" }, { status: 404 });
+        }
+        if (resRow.is_voided) {
+          return NextResponse.json({ error: "該客戶預扣單已作廢，不可執行出貨扣庫" }, { status: 400 });
+        }
+        if (Number(resRow.remaining_qty ?? 0) <= 0 || resRow.status === "已出完") {
+          return NextResponse.json({ error: "該客戶預扣單已全數出完，請勿重複扣庫" }, { status: 409 });
+        }
+        if (String(resRow.site_code || "").toUpperCase() !== site) {
+          return NextResponse.json(
+            {
+              error: `該預扣單鎖定於「${resRow.site_code}」，請切換至相同廠區出貨以免跨廠錯帳`,
+            },
+            { status: 400 }
+          );
+        }
+      }
+      if (poId) {
+        const { data: poRow } = await supabase
+          .from("purchase_orders")
+          .select("id, is_voided")
+          .eq("id", poId)
+          .maybeSingle();
+        if (!poRow) {
+          return NextResponse.json({ error: "找不到對應的協力廠訂單" }, { status: 404 });
+        }
+        if (poRow.is_voided) {
+          return NextResponse.json({ error: "該協力廠訂單已作廢，不可關聯入庫" }, { status: 400 });
+        }
+      }
+      return null;
+    };
 
     // 嚴格規則：線槽組合套件（A/A-）絕不直接記帳於套件本身，自動展開落地至單體（槽體 B/B- ＋ 蓋板 C）
     const bomComponents = await getBomComponents(supabase, sku);
@@ -187,6 +233,11 @@ export async function POST(req: NextRequest) {
           .eq("idempotency_key", `${idempotencyKey}_bom_0`)
           .maybeSingle();
         if (dupTx) alreadyExecuted = true;
+      }
+
+      if (!alreadyExecuted) {
+        const preCheckErr = await checkLinkedDocsBeforeMove(reservationId, purchaseOrderId);
+        if (preCheckErr) return preCheckErr;
       }
 
       const results = [];
@@ -383,6 +434,11 @@ export async function POST(req: NextRequest) {
     const delta = action === "入庫" ? qty : -qty;
     const reservationId = action === "出貨" && body.reservation_id ? body.reservation_id : null;
     const purchaseOrderId = action === "入庫" && body.purchase_order_id ? body.purchase_order_id : null;
+
+    if (!alreadyExecuted) {
+      const preCheckErr = await checkLinkedDocsBeforeMove(reservationId, purchaseOrderId);
+      if (preCheckErr) return preCheckErr;
+    }
 
     const rpcRes = await supabase.rpc("exec_stock_movement", {
       p_sku: sku,

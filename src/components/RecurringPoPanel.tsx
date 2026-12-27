@@ -44,6 +44,7 @@ export function RecurringPoPanel({
   const [todayIso, setTodayIso] = useState("");
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
 
   // 本月大小月臨時數量草稿 + 勾選清單
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, number>>({});
@@ -75,7 +76,8 @@ export function RecurringPoPanel({
   const activeSuppliers = useMemo(() => suppliers.filter((s) => s.is_active), [suppliers]);
 
   const loadRules = useCallback(async () => {
-    setLoading(true);
+    const isInitial = !hasLoadedRef.current;
+    if (isInitial) setLoading(true);
     try {
       const res = await fetch("/api/recurring-po", { cache: "no-store" });
       if (!res.ok) return;
@@ -103,8 +105,9 @@ export function RecurringPoPanel({
       }
       setQtyDrafts(drafts);
       setCheckedIds(autoCheck);
+      hasLoadedRef.current = true;
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
   }, [onDueCountChange]);
 

@@ -436,7 +436,15 @@ export function CarrierDeliveryPanel({
     );
   };
 
-  const openShipModal = (ids: string[]) => {
+  const closeOrderModal = () => {
+    setActiveOrderKey(null);
+    setLinkedCarrierAccessories([]);
+  };
+
+  const openShipModal = (ids: string[], keepLinkedAccessories = false) => {
+    if (!keepLinkedAccessories) {
+      setLinkedCarrierAccessories([]);
+    }
     setShipIds(ids);
     const matchedItems = items.filter((x) => ids.includes(x.id));
     const preName = matchedItems.map((x) => (x.carrier_name || "").trim()).find(Boolean) || "";
@@ -501,28 +509,45 @@ export function CarrierDeliveryPanel({
         setBanner({ kind: "err", text: json.error || "外車裝車結單失敗" });
         return;
       }
-      // 若有勾選同 OO 單關聯配件預扣，同步正式扣庫結單
+      // 若有勾選同 OO 單關聯配件預扣，嚴格比對單號歸屬後以單次批次請求正式扣庫結單（防跨單誤扣）
+      const shippedMoSet = new Set(
+        items
+          .filter((x) => shipIds.includes(x.id))
+          .map((x) => (x.shanghua_mo_no || "").trim().toUpperCase())
+          .filter(Boolean)
+      );
+      const validAccessories = linkedCarrierAccessories.filter((acc) => {
+        const accMo = (acc.mo_no || "").trim().toUpperCase();
+        return Boolean(accMo && shippedMoSet.has(accMo));
+      });
       let accShippedCount = 0;
-      for (const acc of linkedCarrierAccessories) {
+      if (validAccessories.length > 0) {
         const accRes = await fetch("/api/shipping/fulfill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            action: "fulfill",
+            action: "fulfill_batch",
             channel: "carrier",
-            source_type: "reservation",
-            source_id: acc.id,
             operator_name: operatorName,
-            note: shipNote.trim() || `隨外車裝車 ${acc.mo_no || ""} 一併扣庫`,
-            actual_qty: acc.remaining_qty,
-            adj_mode: "none",
+            note: shipNote.trim(),
+            items: validAccessories.map((acc) => ({
+              source_type: "reservation" as const,
+              source_id: acc.id,
+              actual_qty: acc.remaining_qty,
+              note: shipNote.trim() || `隨外車裝車 ${acc.mo_no || ""} 一併扣庫`,
+              label: acc.spec_summary || acc.sku,
+            })),
           }),
         });
-        if (accRes.ok) accShippedCount += 1;
+        if (accRes.ok) {
+          const accJson = (await accRes.json().catch(() => ({}))) as {
+            succeeded?: number;
+          };
+          accShippedCount = accJson.succeeded ?? validAccessories.length;
+        }
       }
       setShipModalOpen(false);
-      setActiveOrderKey(null);
-      setLinkedCarrierAccessories([]);
+      closeOrderModal();
       setSelectedOrderKeys([]);
       setBanner({
         kind: "ok",
@@ -948,7 +973,7 @@ export function CarrierDeliveryPanel({
         }
         maxWidthClass="max-w-lg"
         closeOnBackdropClick={true}
-        onClose={() => setActiveOrderKey(null)}
+        onClose={closeOrderModal}
         footer={
           activeOrder && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -991,7 +1016,7 @@ export function CarrierDeliveryPanel({
                   <button
                     type="button"
                     disabled={!isOnline || checkedItemIds.length === 0}
-                    onClick={() => openShipModal(checkedItemIds)}
+                    onClick={() => openShipModal(checkedItemIds, true)}
                     className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--success)] px-3.5 text-xs font-bold text-white disabled:opacity-40"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1000,7 +1025,7 @@ export function CarrierDeliveryPanel({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setActiveOrderKey(null)}
+                    onClick={closeOrderModal}
                     className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
                   >
                     關閉
@@ -1334,7 +1359,7 @@ export function CarrierDeliveryPanel({
         onSuccess={(summary) => {
           setBanner({ kind: "ok", text: summary });
           setFulfillTarget(null);
-          setActiveOrderKey(null);
+          closeOrderModal();
           void loadData(true);
           onChanged();
         }}

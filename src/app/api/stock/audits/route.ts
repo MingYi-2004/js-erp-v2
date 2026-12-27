@@ -154,6 +154,27 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, item: updated });
     }
 
+    // 先原子搶佔此筆待審核申請（防止同一毫秒被另位主管併發退回或重複核准）
+    const reviewedAt = new Date().toISOString();
+    const { data: claimed, error: claimErr } = await supabase
+      .from("pending_audits")
+      .update({
+        status: "已核准",
+        reviewed_by: reviewer,
+        reviewed_at: reviewedAt,
+      })
+      .eq("id", id)
+      .eq("status", "待審核")
+      .select()
+      .maybeSingle();
+
+    if (claimErr) {
+      return NextResponse.json({ error: claimErr.message }, { status: 500 });
+    }
+    if (!claimed) {
+      return NextResponse.json({ error: "此盤點申請已由其他主管處理完成" }, { status: 409 });
+    }
+
     // 核准生效：讀取最新即時帳面數，以原子 RPC 寫入盤點差額
     const cond = audit.stock_condition || "成品";
     const color = audit.color_code || "無";
@@ -191,26 +212,20 @@ export async function PATCH(req: NextRequest) {
     });
 
     if (rpcRes.error) {
+      // 庫存 RPC 寫入失敗時自動還原回「待審核」，避免單據顯示已核准但帳面未動
+      await supabase
+        .from("pending_audits")
+        .update({
+          status: "待審核",
+          reviewed_by: null,
+          reviewed_at: null,
+        })
+        .eq("id", id)
+        .eq("status", "已核准");
       return NextResponse.json({ error: rpcRes.error.message }, { status: 500 });
     }
 
-    const { data: updated, error: updErr } = await supabase
-      .from("pending_audits")
-      .update({
-        status: "已核准",
-        reviewed_by: reviewer,
-        reviewed_at: new Date().toISOString(),
-      })
-      .eq("id", id)
-      .eq("status", "待審核")
-      .select()
-      .single();
-
-    if (updErr) {
-      return NextResponse.json({ error: updErr.message }, { status: 500 });
-    }
-
-    return NextResponse.json({ ok: true, item: updated, result: rpcRes.data?.[0] ?? null });
+    return NextResponse.json({ ok: true, item: claimed, result: rpcRes.data?.[0] ?? null });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "審核盤點申請失敗" },

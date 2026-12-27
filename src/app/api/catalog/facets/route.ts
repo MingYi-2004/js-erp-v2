@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
 
-const MATERIAL_ORDER = ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他", "-"];
+const MATERIAL_ORDER = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他", "-"];
 const ATTR_ORDER = ["直式主體", "彎頭", "另件", "配件", "其他", "-"];
 const FORM_ORDER = [
   "直式",
@@ -57,7 +57,7 @@ const CACHE_TTL_MS = 10 * 60 * 1000;
 function normalizeMaterialGroup(raw: string): string {
   const m = raw.trim();
   if (!m) return "-";
-  if (m === "鐵製" || m === "黑鐵製") return "鐵製";
+  if (m === "鐵製" || m === "黑鐵製") return "黑鐵製";
   if (m === "鋁製" || m === "鍍鋅製" || m === "不鏽鋼製" || m === "銅製") return m;
   return "其他";
 }
@@ -162,7 +162,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       dynamic: false,
       attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
-      materials: ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
+      materials: ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
       w1List: [],
       hList: [],
       thickList: [],
@@ -258,7 +258,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       dynamic: false,
       attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
-      materials: ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
+      materials: ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
       w1List: [],
       hList: [],
       thickList: [],

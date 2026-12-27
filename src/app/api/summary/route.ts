@@ -14,19 +14,11 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
     const canApproveAudit = Boolean(auth.session.is_admin || auth.session.can_approve_audit);
     const owner = auth.session.display_name;
-    let commsQueryRes = await supabase
-      .from("internal_messages")
-      .select("sender_name, recipient_name, recipient_names, is_done, dismissed_by")
-      .eq("is_done", false);
-
-    if (commsQueryRes.error && commsQueryRes.error.message.includes("dismissed_by")) {
-      commsQueryRes = await supabase
+    const [commsQueryRes, memosRes, auditsRes] = await Promise.all([
+      supabase
         .from("internal_messages")
-        .select("sender_name, recipient_name, recipient_names, is_done")
-        .eq("is_done", false) as typeof commsQueryRes;
-    }
-
-    const [memosRes, auditsRes] = await Promise.all([
+        .select("sender_name, recipient_name, recipient_names, is_done, dismissed_by")
+        .eq("is_done", false),
       supabase
         .from("team_memos")
         .select("id", { count: "exact", head: true })

@@ -409,6 +409,24 @@ export async function PATCH(req: NextRequest) {
         batchBuckets.set(bucketKey, list);
       }
 
+      // 先檢驗所有待送出規則對應之協力廠皆存在，避免寫入 supplier_id: null 造成整批失敗
+      const missingSuppliers = Array.from(
+        new Set(
+          Array.from(batchBuckets.values())
+            .flat()
+            .map((e) => e.supName)
+            .filter((name) => !name || !supIdByName.get(name))
+        )
+      );
+      if (missingSuppliers.length > 0) {
+        return NextResponse.json(
+          {
+            error: `協力廠「${missingSuppliers.join("、")}」不存在於協力廠主檔，請先至定期下訂規則更新協力廠名稱後再送出`,
+          },
+          { status: 400 }
+        );
+      }
+
       for (const entries of batchBuckets.values()) {
         let batchInserted = false;
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -416,12 +434,13 @@ export async function PATCH(req: NextRequest) {
           const batchBaseNo = `${prefix}${String(seq).padStart(3, "0")}`;
           const rows = entries.map((e, idx) => ({
             po_no: entries.length > 1 ? `${batchBaseNo}-${idx + 1}` : batchBaseNo,
-            supplier_id: supIdByName.get(e.supName) || null,
+            supplier_id: supIdByName.get(e.supName)!,
             supplier_name: e.supName,
             sku: e.rule.sku,
             ordered_qty: e.finalQty,
             received_qty: 0,
             order_type: "一般庫存下訂",
+            order_date: todayIso,
             due_date: e.dueDate,
             supplier_note: String(e.rule.supplier_note || "").trim() || `${currentYm} 每月例行備料`,
             internal_note: String(e.rule.internal_note || "").trim() || "由每月定期下訂確認送出",

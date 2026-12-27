@@ -60,8 +60,7 @@ export async function GET(req: NextRequest) {
       )
       .eq("is_voided", false)
       .eq("order_purpose", "customer")
-      .neq("shipping_status", "shipped")
-      .neq("shipping_status", "closed_restock")
+      .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)")
       .order("ship_date", { ascending: false })
       .limit(100);
 

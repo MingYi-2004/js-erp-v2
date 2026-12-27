@@ -82,11 +82,12 @@ export async function GET(req: NextRequest) {
       const seen = new Set<string>();
 
       if (isCodeLike) {
+        const escapedPrefix = firstToken.replace(/[%_]/g, "\\$&");
         let prefixQ = supabase
           .from("product_catalog")
           .select(SELECT_COLUMNS)
           .eq("is_disabled", false)
-          .ilike("sku", `${firstToken}%`)
+          .ilike("sku", `${escapedPrefix}%`)
           .order("sku", { ascending: true })
           .limit(fetchPool);
 
@@ -96,7 +97,8 @@ export async function GET(req: NextRequest) {
 
         const extraTokens = q.split(/\s+/).slice(1).filter(Boolean);
         for (const tok of extraTokens) {
-          prefixQ = prefixQ.ilike("search_text", `%${tok}%`);
+          const escapedTok = tok.replace(/[%_]/g, "\\$&");
+          prefixQ = prefixQ.ilike("search_text", `%${escapedTok}%`);
         }
 
         const { data: prefixRows } = await prefixQ;
@@ -124,7 +126,8 @@ export async function GET(req: NextRequest) {
         if (nature && nature !== "ALL") fuzzyQ = fuzzyQ.eq("nature", nature);
         if (attribute && attribute !== "ALL") fuzzyQ = fuzzyQ.eq("attribute", attribute);
         for (const tok of q.split(/\s+/).filter(Boolean)) {
-          fuzzyQ = fuzzyQ.ilike("search_text", `%${tok}%`);
+          const escapedTok = tok.replace(/[%_]/g, "\\$&");
+          fuzzyQ = fuzzyQ.ilike("search_text", `%${escapedTok}%`);
         }
 
         const { data: fuzzyRows } = await fuzzyQ;
@@ -160,8 +163,8 @@ export async function GET(req: NextRequest) {
 
       if (material === "-") {
         query = query.eq("material", "");
-      } else if (material === "鐵製") {
-        // 黑鐵製 = 鐵製
+      } else if (material === "黑鐵製" || material === "鐵製") {
+        // 黑鐵製與鐵製雙向綁定，杜絕漏撈
         query = query.in("material", ["鐵製", "黑鐵製"]);
       } else if (material === "其他") {
         // 其他不包含黑鐵製（僅 PVC / GRP / PP製 等）
@@ -210,14 +213,11 @@ export async function GET(req: NextRequest) {
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
       if (q) {
-        const { data, count, error } = await applyCommonFilters(
-          supabase.from("product_catalog").select(SELECT_COLUMNS, { count: "exact" })
-        )
-          .eq("nature", nature)
-          .order("sku", { ascending: true })
-          .limit(500);
+        const { count: totalCount, error: countErr } = await applyCommonFilters(
+          supabase.from("product_catalog").select("id", { count: "exact", head: true })
+        ).eq("nature", nature);
 
-        if (error) {
+        if (countErr) {
           return NextResponse.json(
             {
               configured: true,
@@ -226,21 +226,47 @@ export async function GET(req: NextRequest) {
               page,
               pageSize,
               elapsedMs: Date.now() - startedAt,
-              error: error.message,
+              error: countErr.message,
             } satisfies CatalogSearchResponse,
             { status: 500 }
           );
         }
 
-        const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
-        return NextResponse.json({
-          configured: true,
-          items: sorted.slice(from, to + 1),
-          total: count ?? sorted.length,
-          page,
-          pageSize,
-          elapsedMs: Date.now() - startedAt,
-        } satisfies CatalogSearchResponse);
+        const total = totalCount ?? 0;
+        // 總筆數適中（<= 800）時全量撈出跨頁統一依表面處理排序；超過 800 筆直接資料庫分頁，避免第 11 頁起空白
+        if (total > 0 && total <= 800) {
+          const { data, error } = await applyCommonFilters(
+            supabase.from("product_catalog").select(SELECT_COLUMNS)
+          )
+            .eq("nature", nature)
+            .order("sku", { ascending: true })
+            .limit(800);
+
+          if (error) {
+            return NextResponse.json(
+              {
+                configured: true,
+                items: [],
+                total: 0,
+                page,
+                pageSize,
+                elapsedMs: Date.now() - startedAt,
+                error: error.message,
+              } satisfies CatalogSearchResponse,
+              { status: 500 }
+            );
+          }
+
+          const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+          return NextResponse.json({
+            configured: true,
+            items: sorted.slice(from, to + 1),
+            total,
+            page,
+            pageSize,
+            elapsedMs: Date.now() - startedAt,
+          } satisfies CatalogSearchResponse);
+        }
       }
 
       const { data, count, error } = await applyCommonFilters(

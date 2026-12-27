@@ -494,7 +494,15 @@ export function ShippingFulfillModal({
                 <button
                   key={opt.id}
                   type="button"
-                  onClick={() => setAdjMode(opt.id)}
+                  onClick={() => {
+                    setAdjMode(opt.id);
+                    if (
+                      opt.id === "new_schedule" &&
+                      !activeFactories.some((f) => f.code === adjSite)
+                    ) {
+                      setAdjSite(activeFactories[0]?.code || "JS1");
+                    }
+                  }}
                   className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-left text-[11px] font-bold transition-colors ${
                     active
                       ? opt.id === "borrow_customer" || opt.id === "notify_planner"

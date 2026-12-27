@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { requireAdmin, requireStaff } from "@/lib/serverAuth";
+import { fetchAllSupabaseRows, requireAdmin, requireStaff } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
 import {
   ALL_PRODUCTION_LINES,
@@ -46,7 +46,14 @@ export async function GET(req: NextRequest) {
         .select("*")
         .order("sort_order", { ascending: true })
         .order("code", { ascending: true }),
-      supabase.from("inventory_balances").select("site_code, on_hand_qty").neq("on_hand_qty", 0),
+      fetchAllSupabaseRows<{ site_code: string | null }>((from, to) =>
+        supabase
+          .from("inventory_balances")
+          .select("site_code")
+          .neq("on_hand_qty", 0)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
     const stockCounts: Record<string, number> = {};
@@ -234,19 +241,63 @@ export async function PATCH(req: NextRequest) {
     }
 
     const supabase = getSupabaseServerClient();
+    const { data: existingSite } = await supabase
+      .from("sites")
+      .select("code, site_type, is_default_accessory_site")
+      .eq("code", code)
+      .maybeSingle();
 
-    // 退租停用防呆：停用前檢查該廠房是否還有非零庫存
+    // 退租停用防呆：停用前檢查該廠房是否還有非零庫存、進行中預扣、未出貨排程，或正為預設配件出貨廠
     if (body.is_active === false) {
-      const { count, error: countErr } = await supabase
-        .from("inventory_balances")
-        .select("sku", { count: "exact", head: true })
-        .eq("site_code", code)
-        .neq("on_hand_qty", 0);
-
-      if (!countErr && (count ?? 0) > 0) {
+      if (existingSite?.is_default_accessory_site) {
         return NextResponse.json(
           {
-            error: `「${code}」尚有 ${count} 筆非零庫存，請先調撥或出貨清空後再停用`,
+            error: `「${code}」目前設為預設配件出貨廠，請先將預設配件出貨廠切換至其他啟用廠區後再停用`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const [invCountRes, resvCountRes, schedCountRes] = await Promise.all([
+        supabase
+          .from("inventory_balances")
+          .select("sku", { count: "exact", head: true })
+          .eq("site_code", code)
+          .neq("on_hand_qty", 0),
+        supabase
+          .from("reservations")
+          .select("id", { count: "exact", head: true })
+          .eq("site_code", code)
+          .eq("is_voided", false)
+          .gt("remaining_qty", 0),
+        supabase
+          .from("production_schedules")
+          .select("id", { count: "exact", head: true })
+          .eq("factory_code", code)
+          .eq("is_voided", false)
+          .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)"),
+      ]);
+
+      if (!invCountRes.error && (invCountRes.count ?? 0) > 0) {
+        return NextResponse.json(
+          {
+            error: `「${code}」尚有 ${invCountRes.count} 筆非零庫存，請先調撥或出貨清空後再停用`,
+          },
+          { status: 400 }
+        );
+      }
+      if (!resvCountRes.error && (resvCountRes.count ?? 0) > 0) {
+        return NextResponse.json(
+          {
+            error: `「${code}」尚有 ${resvCountRes.count} 筆進行中客戶預扣單，請先完成出貨、轉廠或作廢後再停用`,
+          },
+          { status: 400 }
+        );
+      }
+      if (!schedCountRes.error && (schedCountRes.count ?? 0) > 0) {
+        return NextResponse.json(
+          {
+            error: `「${code}」尚有 ${schedCountRes.count} 筆未出貨生管排程，請先完成出貨或轉廠後再停用`,
           },
           { status: 400 }
         );
@@ -267,6 +318,8 @@ export async function PATCH(req: NextRequest) {
           ? body.site_type === "factory"
             ? "factory"
             : "warehouse"
+          : existingSite?.site_type === "warehouse"
+          ? "warehouse"
           : "factory";
       const cleanedLines = sanitizeProductionLines(body.production_lines, effectiveType);
       if (effectiveType === "factory" && cleanedLines.length === 0) {

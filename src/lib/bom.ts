@@ -122,6 +122,11 @@ export async function getBomMap(
 const BOM_PARENT_CACHE_TTL_MS = 5 * 60 * 1000;
 let bomParentCache: { set: Set<string>; expiresAt: number } | null = null;
 
+/** 修改或改碼 SKU 後立即清除伺服器端 BOM 母產編快取 */
+export function invalidateBomParentCache(): void {
+  bomParentCache = null;
+}
+
 /** 取得全部組合套件母產編集合（附 5 分鐘快取，供盤點搜尋／匯出排除套件僅列單體用） */
 export async function getAllBomParentSkuSet(
   supabase: SupabaseClient

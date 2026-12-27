@@ -601,6 +601,12 @@ export function StockActionModal({
                   onClick={() => {
                     setSiteCode(s);
                     if (targetSiteCode === s) setTargetSiteCode(null);
+                    if (reservationId) {
+                      const linked = activeReservations.find((r) => r.id === reservationId);
+                      if (linked && linked.site_code !== s) {
+                        setReservationId("");
+                      }
+                    }
                   }}
                   className={`rounded-lg border-2 px-3 py-2.5 text-center transition-all ${
                     selected
@@ -662,7 +668,11 @@ export function StockActionModal({
                 const id = e.target.value;
                 setReservationId(id);
                 const found = activeReservations.find((r) => r.id === id);
-                if (found) setQty(found.remaining_qty);
+                if (found) {
+                  setQty(found.remaining_qty);
+                  // 自動對齊該預扣單鎖定廠區，避免跨廠誤扣
+                  setSiteCode(found.site_code);
+                }
               }}
               className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs text-[var(--foreground)]"
             >

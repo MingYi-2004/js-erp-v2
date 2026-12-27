@@ -46,7 +46,7 @@ interface FacetsState {
 const INITIAL_FACETS: FacetsState = {
   dynamic: false,
   attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
-  materials: ["鋁製", "鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
+  materials: ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
   w1List: [],
   hList: [],
   thickList: [],
