@@ -531,6 +531,15 @@ export async function PATCH(
         { status: 400 }
       );
     }
+    if (current?.shipping_status === "closed_restock" && !isOnlyFillingEmptyMo) {
+      return NextResponse.json(
+        {
+          error:
+            "此補庫／借調補還單已完工入庫結案並鎖定，請先於組長看板退回未完工狀態後再修改",
+        },
+        { status: 400 }
+      );
+    }
     if (current?.shipping_status === "dispatched" && !isOnlyFillingEmptyMo) {
       return NextResponse.json(
         {

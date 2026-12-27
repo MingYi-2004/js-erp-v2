@@ -7,6 +7,7 @@ import {
   requireStaffPerm,
 } from "@/lib/serverAuth";
 import { getBomMap } from "@/lib/bom";
+import { recordAuditLogsBatch } from "@/lib/auditLog";
 import type { ReservationItem, SiteCode } from "@/types/erp";
 
 export async function GET(req: NextRequest) {
@@ -21,6 +22,8 @@ export async function GET(req: NextRequest) {
   const includeVoided = searchParams.get("includeVoided") !== "false";
   const activeOnly = searchParams.get("activeOnly") === "true";
   const moNoFilter = (searchParams.get("moNo") || "").trim();
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
 
   try {
     const supabase = getSupabaseServerClient();
@@ -48,13 +51,21 @@ export async function GET(req: NextRequest) {
         .select("*")
         .order("due_date", { ascending: false })
         .order("created_at", { ascending: false })
-        .limit(300);
+        .limit(monthMatch ? 500 : 300);
       if (!includeVoided) {
         histQuery = histQuery.eq("is_voided", false).lte("remaining_qty", 0);
       } else {
         histQuery = histQuery.or("remaining_qty.lte.0,is_voided.eq.true");
       }
       if (moNoFilter) histQuery = histQuery.eq("mo_no", moNoFilter);
+      if (monthMatch) {
+        const y = Number(monthMatch[1]);
+        const m = Number(monthMatch[2]);
+        const lastDay = new Date(y, m, 0).getDate();
+        const startD = `${monthMatch[1]}-${monthMatch[2]}-01`;
+        const endD = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}`;
+        histQuery = histQuery.gte("due_date", startD).lte("due_date", endD);
+      }
       const { data: histData, error: histErr } = await histQuery;
       if (histErr) throw histErr;
       historicalRows = (histData ?? []) as ReservationItem[];
@@ -235,7 +246,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ ok: true, items: data ?? [] });
+    const createdRows = data ?? [];
+    if (createdRows.length > 0) {
+      await recordAuditLogsBatch(
+        supabase,
+        createdRows.map((row) => ({
+          ref_type: "reservation" as const,
+          ref_id: String(row.id),
+          action_label: "建立客戶預扣",
+          detail_text: `${customer} · ${row.sku} × ${row.original_qty}（${row.site_code}｜預交 ${dueDate}）${
+            moNo ? `｜單號 ${moNo}` : ""
+          }`,
+          operator_name: createdBy,
+        }))
+      );
+    }
+
+    return NextResponse.json({ ok: true, items: createdRows });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "建立預扣單失敗" },

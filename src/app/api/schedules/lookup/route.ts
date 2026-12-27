@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
-import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -17,6 +16,8 @@ export async function GET(req: NextRequest) {
   const sku = (searchParams.get("sku") || "").trim();
   const pickupOnly = searchParams.get("pickupOnly") === "true";
   const shippedPickupOnly = searchParams.get("shippedPickupOnly") === "true";
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
   const borrowLinksFor = (searchParams.get("borrowLinksFor") || "").trim();
 
   try {
@@ -120,22 +121,31 @@ export async function GET(req: NextRequest) {
       .eq("is_voided", false)
       .order(shippedPickupOnly ? "shipped_at" : "ship_date", {
         ascending: !shippedPickupOnly,
+        ...(shippedPickupOnly ? { nullsFirst: false } : {}),
       })
-      .limit(pickupOnly || shippedPickupOnly ? 200 : 80);
+      .limit(shippedPickupOnly && monthMatch ? 500 : pickupOnly || shippedPickupOnly ? 300 : 80);
 
     if (shippedPickupOnly) {
-      // 近期已出貨結單之客戶自取排程（供取貨紀錄檢視與撤銷出貨）
+      // 已出貨結單之客戶自取排程（支援 ?month=YYYY-MM 查詢任意歷史月份；預設取最新 300 筆）
       query = query
         .eq("delivery_method", "客戶自取")
-        .eq("shipping_status", "shipped")
-        .gte("ship_date", getTaiwanDateOffsetIso(-90));
+        .eq("shipping_status", "shipped");
+      if (monthMatch) {
+        const y = Number(monthMatch[1]);
+        const m = Number(monthMatch[2]);
+        const lastDay = new Date(y, m, 0).getDate();
+        const startD = `${monthMatch[1]}-${monthMatch[2]}-01`;
+        const endD = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}`;
+        query = query.or(
+          `and(shipped_at.gte.${startD}T00:00:00+08:00,shipped_at.lte.${endD}T23:59:59+08:00),and(shipped_at.is.null,ship_date.gte.${startD},ship_date.lte.${endD})`
+        );
+      }
     } else if (pickupOnly) {
-      // 僅顯示「已製作完成」且尚未出貨結單之客戶自取排程（近 60 天與未來；NULL 安全避免漏單）
+      // 全部「已製作完成」且尚未出貨結單之客戶自取排程（不限天數，避免客人延期取貨而遺漏；NULL 安全）
       query = query
         .eq("delivery_method", "客戶自取")
         .eq("status", "已完成")
-        .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)")
-        .gte("ship_date", getTaiwanDateOffsetIso(-60));
+        .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)");
     } else if (sku) {
       query = query.eq("sku", sku).neq("status", "已完成");
     } else {

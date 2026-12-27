@@ -189,14 +189,23 @@ export function ReservationsPanel({
 
   const today = useMemo(() => getTodayIso(), []);
 
+  const historyMonthParam =
+    historyPeriod.mode === "month"
+      ? `${historyPeriod.year}-${String(historyPeriod.monthIndex + 1).padStart(2, "0")}`
+      : "";
+
   const fetchReservations = useCallback(async () => {
     const isInitial = !hasLoadedRef.current;
     if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
-      const res = await fetch(`/api/reservations?includeVoided=${showVoided ? "true" : "false"}`, {
-        cache: "no-store",
-      });
+      const monthPart = historyMonthParam
+        ? `&month=${encodeURIComponent(historyMonthParam)}`
+        : "";
+      const res = await fetch(
+        `/api/reservations?includeVoided=${showVoided ? "true" : "false"}${monthPart}`,
+        { cache: "no-store" }
+      );
       const json = (await res.json()) as { items?: ReservationItem[]; error?: string };
       if (!res.ok) {
         setErrorMsg(json.error || "讀取預扣單失敗");
@@ -211,7 +220,7 @@ export function ReservationsPanel({
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, [showVoided]);
+  }, [showVoided, historyMonthParam]);
 
   useEffect(() => {
     void fetchReservations();

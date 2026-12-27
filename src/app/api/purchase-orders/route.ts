@@ -41,6 +41,8 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const pendingOnly = searchParams.get("pendingOnly") !== "false";
   const includeVoided = searchParams.get("includeVoided") === "true";
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
   const requestedSupplier = (searchParams.get("supplier") || "").trim();
   const supplier = isSupplier
     ? (session.supplier_name || session.display_name || "").trim()
@@ -72,13 +74,21 @@ export async function GET(req: NextRequest) {
         .select("*")
         .order("due_date", { ascending: false })
         .order("created_at", { ascending: false })
-        .limit(300);
+        .limit(monthMatch ? 500 : 300);
       if (!includeVoided) {
         histQuery = histQuery.eq("is_voided", false).eq("is_closed", true);
       } else {
         histQuery = histQuery.or("is_closed.eq.true,is_voided.eq.true");
       }
       if (supplier) histQuery = histQuery.eq("supplier_name", supplier);
+      if (monthMatch) {
+        const y = Number(monthMatch[1]);
+        const m = Number(monthMatch[2]);
+        const lastDay = new Date(y, m, 0).getDate();
+        const startD = `${monthMatch[1]}-${monthMatch[2]}-01`;
+        const endD = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}`;
+        histQuery = histQuery.gte("due_date", startD).lte("due_date", endD);
+      }
       const { data: histData, error: histErr } = await histQuery;
       if (histErr) throw histErr;
       historicalRows = (histData ?? []) as Array<Record<string, unknown>>;

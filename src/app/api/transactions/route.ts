@@ -15,7 +15,10 @@ export async function GET(req: NextRequest) {
   const sku = (searchParams.get("sku") || "").trim();
   const refId = (searchParams.get("refId") || "").trim();
   const actionFilter = (searchParams.get("action") || "").trim();
-  const limit = Math.min(200, Math.max(10, Number(searchParams.get("limit") || "50") || 50));
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
+  const maxLimit = monthMatch ? 400 : 200;
+  const limit = Math.min(maxLimit, Math.max(10, Number(searchParams.get("limit") || "50") || 50));
 
   try {
     const supabase = getSupabaseServerClient();
@@ -28,6 +31,14 @@ export async function GET(req: NextRequest) {
     if (sku) query = query.eq("sku", sku);
     if (refId) query = query.eq("ref_id", refId);
     if (actionFilter) query = query.eq("action", actionFilter);
+    if (monthMatch) {
+      const y = Number(monthMatch[1]);
+      const m = Number(monthMatch[2]);
+      const lastDay = new Date(y, m, 0).getDate();
+      const startIso = `${monthMatch[1]}-${monthMatch[2]}-01T00:00:00+08:00`;
+      const endIso = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}T23:59:59+08:00`;
+      query = query.gte("created_at", startIso).lte("created_at", endIso);
+    }
 
     const { data, error } = await query;
     if (error) throw error;

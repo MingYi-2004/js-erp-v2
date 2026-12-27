@@ -139,9 +139,17 @@ export function KioskShippingPanel({
 
   const today = useMemo(() => getTodayIso(), []);
 
+  const historyMonthParam =
+    historyPeriod.mode === "month"
+      ? `${historyPeriod.year}-${String(historyPeriod.monthIndex + 1).padStart(2, "0")}`
+      : "";
+
   const loadHistoryTransactions = useCallback(async () => {
     try {
-      const histResp = await fetch("/api/transactions?action=出貨&limit=50", { cache: "no-store" });
+      const url = historyMonthParam
+        ? `/api/transactions?action=${encodeURIComponent("出貨")}&limit=300&month=${encodeURIComponent(historyMonthParam)}`
+        : `/api/transactions?action=${encodeURIComponent("出貨")}&limit=150`;
+      const histResp = await fetch(url, { cache: "no-store" });
       if (histResp.ok) {
         const histJson = (await histResp.json()) as { items?: TransactionItem[] };
         setPickupHistory(histJson.items ?? []);
@@ -150,16 +158,19 @@ export function KioskShippingPanel({
     } catch {
       // ignore
     }
-  }, []);
+  }, [historyMonthParam]);
 
   const loadLists = useCallback(async (includeHistory = false) => {
     const isInitial = !hasLoadedListRef.current;
     if (isInitial) setLoadingList(true);
     try {
+      const shippedPickupUrl = historyMonthParam
+        ? `/api/schedules/lookup?shippedPickupOnly=true&month=${encodeURIComponent(historyMonthParam)}`
+        : "/api/schedules/lookup?shippedPickupOnly=true";
       const [resResp, pickupResp, shippedPickupResp] = await Promise.all([
         fetch("/api/reservations?activeOnly=true&includeVoided=false", { cache: "no-store" }),
         fetch("/api/schedules/lookup?pickupOnly=true", { cache: "no-store" }),
-        fetch("/api/schedules/lookup?shippedPickupOnly=true", { cache: "no-store" }),
+        fetch(shippedPickupUrl, { cache: "no-store" }),
       ]);
       const resJson = (await resResp.json()) as { items?: ReservationItem[] };
       const pickupJson = (await pickupResp.json()) as { items?: PickupSchedule[] };
@@ -183,7 +194,7 @@ export function KioskShippingPanel({
     } finally {
       if (isInitial) setLoadingList(false);
     }
-  }, [loadHistoryTransactions]);
+  }, [loadHistoryTransactions, historyMonthParam]);
 
   useEffect(() => {
     void loadLists(mode === "history");

@@ -432,10 +432,10 @@ export function CommsPanel({
     const doneForMe = isMessageDoneForUser(m, me);
     const nextDone = !doneForMe;
     const isBroadcast = isBroadcastMessage(m);
-    const isSenderOrAdmin = Boolean(isAdmin) || (m.sender_name || "").trim() === me;
+    const isSender = (m.sender_name || "").trim() === me;
 
     const applyOptimistic = (x: InternalMessageItem): InternalMessageItem => {
-      if (isBroadcast && !isSenderOrAdmin && me) {
+      if (isBroadcast && !isSender && me) {
         const curDismissed = getStringArrayField(x.dismissed_by);
         const nextDismissed = nextDone
           ? Array.from(new Set([...curDismissed, me]))
@@ -1115,7 +1115,6 @@ export function CommsPanel({
             const detailDoneForMe = isMessageDoneForUser(detailMsg, operatorName);
             const isPersonalBroadcastDismiss =
               isBroadcastMessage(detailMsg) &&
-              !isAdmin &&
               (detailMsg.sender_name || "").trim() !== operatorName.trim();
             return (
               <div className="flex w-full items-center justify-between gap-2">
@@ -1155,7 +1154,6 @@ export function CommsPanel({
             const detailDoneForMe = isMessageDoneForUser(detailMsg, operatorName);
             const isBroadcast = isBroadcastMessage(detailMsg);
             const isMySentMessage = (detailMsg.sender_name || "").trim() === me;
-            const isSenderOrAdmin = Boolean(isAdmin) || isMySentMessage;
 
             const readBySet = new Set([
               ...getStringArrayField(detailMsg.read_by),
@@ -1224,7 +1222,7 @@ export function CommsPanel({
                       }`}
                     >
                       {detailDoneForMe
-                        ? isBroadcast && !isSenderOrAdmin
+                        ? isBroadcast && !isMySentMessage
                           ? "已知悉（收合）"
                           : "已完成"
                         : "待處理"}

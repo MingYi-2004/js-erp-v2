@@ -128,15 +128,21 @@ export function SuppliersPanel({
 
   const hasLoadedRef = useRef(false);
 
+  const historyMonthParam =
+    historyPeriod.mode === "month"
+      ? `${historyPeriod.year}-${String(historyPeriod.monthIndex + 1).padStart(2, "0")}`
+      : "";
+
   const loadData = useCallback(async () => {
     const isInitial = !hasLoadedRef.current;
     if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
+      const poUrl = historyMonthParam
+        ? `/api/purchase-orders?pendingOnly=false&includeVoided=true&month=${encodeURIComponent(historyMonthParam)}`
+        : "/api/purchase-orders?pendingOnly=false&includeVoided=true";
       const [poRes, supRes, recRes] = await Promise.all([
-        fetch("/api/purchase-orders?pendingOnly=false&includeVoided=true", {
-          cache: "no-store",
-        }),
+        fetch(poUrl, { cache: "no-store" }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
         fetch("/api/recurring-po", { cache: "no-store" }).catch(() => null),
       ]);
@@ -155,7 +161,7 @@ export function SuppliersPanel({
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, []);
+  }, [historyMonthParam]);
 
   useEffect(() => {
     void loadData();

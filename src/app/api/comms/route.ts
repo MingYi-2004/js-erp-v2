@@ -421,8 +421,8 @@ export async function PATCH(req: NextRequest) {
 
     if (body.is_done !== undefined) {
       const nextDone = Boolean(body.is_done);
-      // @all 全體公告：非發件人／非管理者點完成僅記錄於個人 dismissed_by（本人收合，不影響其他尚未觀看的同事）
-      if (isBroadcast && !isSender && !auth.session.is_admin) {
+      // @all 全體公告：非發件人（含管理者收看他人公告）點完成僅記錄於個人 dismissed_by（本人收合，不影響其他尚未觀看的同事）
+      if (isBroadcast && !isSender) {
         patch.dismissed_by = nextDone
           ? prevDismissedBy.includes(userName)
             ? prevDismissedBy

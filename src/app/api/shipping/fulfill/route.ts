@@ -446,7 +446,48 @@ export async function POST(req: NextRequest) {
           .single();
 
         if (insErr) {
-          return NextResponse.json({ error: insErr.message }, { status: 500 });
+          // 步驟 3 建立配送單失敗 → 立即補償沖銷剛扣掉的實體庫存並還原預扣剩餘量，杜絕帳物憑空消失
+          if (deductedTxIds.length > 0) {
+            const { data: txRows } = await supabase
+              .from("transactions")
+              .select("*")
+              .in("id", deductedTxIds)
+              .eq("is_reversed", false);
+            for (const tx of txRows ?? []) {
+              const revDelta = -Number(tx.delta_qty || 0);
+              if (revDelta === 0) continue;
+              const revRes = await supabase.rpc("exec_stock_movement", {
+                p_sku: tx.sku,
+                p_site_code: tx.site_code,
+                p_action: "沖銷",
+                p_delta_qty: revDelta,
+                p_operator_name: operator,
+                p_stock_condition: tx.stock_condition || "成品",
+                p_color_code: tx.color_code || "無",
+                p_ref_type: "RESERVATION",
+                p_ref_id: r.id,
+                p_note: `臨單改轉${targetMethod}建單失敗自動回滾`,
+                p_idempotency_key: `rb_res2del_${tx.id}`,
+              });
+              if (!revRes.error) {
+                const newTxId = Array.isArray(revRes.data)
+                  ? revRes.data[0]?.tx_id
+                  : revRes.data?.tx_id;
+                await supabase
+                  .from("transactions")
+                  .update({
+                    is_reversed: true,
+                    ...(newTxId ? { reversed_by_tx_id: newTxId } : {}),
+                  })
+                  .eq("id", tx.id);
+              }
+            }
+          }
+          await restoreReservationRemainingQtyCas(supabase, String(r.id), qty);
+          return NextResponse.json(
+            { error: `轉派建單失敗（已自動回滾庫存與預扣）：${insErr.message}` },
+            { status: 500 }
+          );
         }
 
         await recordAuditLog(supabase, {
@@ -847,7 +888,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 若選擇借調其他客戶單，先於結單原單前驗證來源單存在且借調數量未超過可借餘額（防呆）
+    // 若選擇借調其他客戶單，先於結單原單前驗證來源單有效（未作廢、未出貨、屬客戶單）且未超借（防呆）
     let preloadedBorrowSrc: {
       id: string;
       factory_code: string;
@@ -859,6 +900,8 @@ export async function POST(req: NextRequest) {
       part_qty: number | null;
       spec_note: string | null;
       borrowed_qty: number | null;
+      order_purpose: string | null;
+      shipping_status: string | null;
       is_voided: boolean;
     } | null = null;
     if (adjMode === "borrow_customer") {
@@ -873,13 +916,23 @@ export async function POST(req: NextRequest) {
       const { data: borrowSrc } = await supabase
         .from("production_schedules")
         .select(
-          "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, borrowed_qty, is_voided"
+          "id, factory_code, ship_date, customer_name, shanghua_mo_no, sku, main_qty, part_qty, spec_note, borrowed_qty, order_purpose, shipping_status, is_voided"
         )
         .eq("id", preBorrowId)
         .maybeSingle();
 
       if (!borrowSrc || borrowSrc.is_voided) {
         return NextResponse.json({ error: "找不到被借調的來源客戶製單" }, { status: 404 });
+      }
+      if (
+        borrowSrc.order_purpose !== "customer" ||
+        borrowSrc.shipping_status === "shipped" ||
+        borrowSrc.shipping_status === "closed_restock"
+      ) {
+        return NextResponse.json(
+          { error: `「${borrowSrc.customer_name}」此單已出貨結單或非客戶製單，不可借調，請重新選取其他客戶單` },
+          { status: 409 }
+        );
       }
       const totalQty = Math.max(0, (borrowSrc.main_qty ?? 0) + (borrowSrc.part_qty ?? 0));
       const alreadyBorrowed = Math.max(0, Number(borrowSrc.borrowed_qty ?? 0));
@@ -1241,12 +1294,60 @@ export async function POST(req: NextRequest) {
       const isPart = cat?.attribute === "配件";
       const specText = cat?.spec_summary || borrowSrc.spec_note || repaySku;
 
-      // (A) 來源客戶單掛上「已被借調 X 件」追蹤黃標
-      const nextBorrowedQty = Math.max(0, Number(borrowSrc.borrowed_qty ?? 0)) + adjQty;
-      await supabase
-        .from("production_schedules")
-        .update({ borrowed_qty: nextBorrowedQty })
-        .eq("id", borrowSrc.id);
+      // (A) 以樂觀鎖 CAS 原子累加來源客戶單「已被借調 X 件」追蹤黃標，杜絕兩人同時借同一單互蓋超借
+      let borrowClaimed = false;
+      let latestMaxBorrowable = 0;
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const { data: freshSrc } = await supabase
+          .from("production_schedules")
+          .select("id, main_qty, part_qty, borrowed_qty, shipping_status, is_voided")
+          .eq("id", borrowSrc.id)
+          .maybeSingle();
+        if (
+          !freshSrc ||
+          freshSrc.is_voided ||
+          freshSrc.shipping_status === "shipped" ||
+          freshSrc.shipping_status === "closed_restock"
+        ) {
+          return NextResponse.json(
+            { error: `「${borrowSrc.customer_name}」此單剛剛已出貨或作廢，無法完成借調` },
+            { status: 409 }
+          );
+        }
+        const rawPrevBorrowed = freshSrc.borrowed_qty;
+        const curBorrowed = Math.max(0, Number(rawPrevBorrowed ?? 0));
+        const totalSrcQty = Math.max(0, (freshSrc.main_qty ?? 0) + (freshSrc.part_qty ?? 0));
+        latestMaxBorrowable = Math.max(0, totalSrcQty - curBorrowed);
+        if (adjQty > latestMaxBorrowable) {
+          return NextResponse.json(
+            {
+              error: `「${borrowSrc.customer_name}」剛剛已被其他同仁借調，目前僅剩可借 ${latestMaxBorrowable} 件，請調整借調數量`,
+            },
+            { status: 409 }
+          );
+        }
+        let casQuery = supabase
+          .from("production_schedules")
+          .update({ borrowed_qty: curBorrowed + adjQty })
+          .eq("id", borrowSrc.id)
+          .eq("is_voided", false)
+          .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)");
+        casQuery =
+          rawPrevBorrowed === null || rawPrevBorrowed === undefined
+            ? casQuery.is("borrowed_qty", null)
+            : casQuery.eq("borrowed_qty", Number(rawPrevBorrowed));
+        const { data: casRows, error: casErr } = await casQuery.select("id");
+        if (!casErr && Array.isArray(casRows) && casRows.length > 0) {
+          borrowClaimed = true;
+          break;
+        }
+      }
+      if (!borrowClaimed) {
+        return NextResponse.json(
+          { error: "來源客戶單借調餘額同步衝突，請重新送出" },
+          { status: 409 }
+        );
+      }
 
       // (B) 自動開立「補還客戶」排程製單（預設交期對齊原客戶交期，完工自動消黃標並結單）
       const repayShipDate = (body.adj_ship_date || "").trim() || borrowSrc.ship_date;
@@ -1274,7 +1375,21 @@ export async function POST(req: NextRequest) {
         .select()
         .single();
 
-      if (repayErr) return NextResponse.json({ error: repayErr.message }, { status: 500 });
+      if (repayErr) {
+        // 補單建立失敗時退回剛累加的 borrowed_qty 黃標，避免假欠貨
+        const { data: rbSrc } = await supabase
+          .from("production_schedules")
+          .select("borrowed_qty")
+          .eq("id", borrowSrc.id)
+          .maybeSingle();
+        if (rbSrc) {
+          await supabase
+            .from("production_schedules")
+            .update({ borrowed_qty: Math.max(0, Number(rbSrc.borrowed_qty ?? 0) - adjQty) })
+            .eq("id", borrowSrc.id);
+        }
+        return NextResponse.json({ error: repayErr.message }, { status: 500 });
+      }
 
       await recordAuditLog(supabase, {
         ref_type: "schedule",

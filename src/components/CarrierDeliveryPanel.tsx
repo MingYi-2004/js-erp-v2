@@ -529,6 +529,7 @@ export function CarrierDeliveryPanel({
         return Boolean(accMo && shippedMoSet.has(accMo));
       });
       let accShippedCount = 0;
+      let accErrors: string[] = [];
       if (validAccessories.length > 0) {
         const accRes = await fetch("/api/shipping/fulfill", {
           method: "POST",
@@ -547,22 +548,31 @@ export function CarrierDeliveryPanel({
             })),
           }),
         });
-        if (accRes.ok) {
-          const accJson = (await accRes.json().catch(() => ({}))) as {
-            succeeded?: number;
-          };
-          accShippedCount = accJson.succeeded ?? validAccessories.length;
-        }
+        const accJson = (await accRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          okCount?: number;
+          errors?: string[];
+          error?: string;
+        };
+        accShippedCount = accJson.okCount ?? 0;
+        accErrors = accJson.errors ?? (accRes.ok ? [] : [accJson.error || "配件扣庫失敗"]);
       }
       setShipModalOpen(false);
       closeOrderModal();
       setSelectedOrderKeys([]);
-      setBanner({
-        kind: "ok",
-        text: `已完成外車裝車出貨（共 ${shipIds.length} 項${
-          accShippedCount > 0 ? `＋配件預扣 ${accShippedCount} 項` : ""
-        }${json.batch_id ? ` · ${json.batch_id}` : ""}）`,
-      });
+      if (accErrors.length > 0) {
+        setBanner({
+          kind: "err",
+          text: `主體外車已裝車出貨（${shipIds.length} 項），但關聯配件有 ${accErrors.length} 項扣庫失敗（成功 ${accShippedCount} 項）：${accErrors[0]}`,
+        });
+      } else {
+        setBanner({
+          kind: "ok",
+          text: `已完成外車裝車出貨（共 ${shipIds.length} 項${
+            accShippedCount > 0 ? `＋配件預扣 ${accShippedCount} 項` : ""
+          }${json.batch_id ? ` · ${json.batch_id}` : ""}）`,
+        });
+      }
       void loadData(true);
       onChanged();
     } finally {
