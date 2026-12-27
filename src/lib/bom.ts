@@ -137,7 +137,7 @@ export async function getAllBomParentSkuSet(
   }
   const set = new Set<string>();
   const pageSize = 1000;
-  for (let offset = 0; offset < 10000; offset += pageSize) {
+  for (let offset = 0; offset < 100000; offset += pageSize) {
     const { data, error } = await supabase
       .from("sku_bom_components")
       .select("parent_sku")

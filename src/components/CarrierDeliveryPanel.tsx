@@ -216,11 +216,19 @@ export function CarrierDeliveryPanel({
     onChanged();
   };
 
+  const historyMonthParam =
+    historyPeriod.mode === "month"
+      ? `${historyPeriod.year}-${String(historyPeriod.monthIndex + 1).padStart(2, "0")}`
+      : "";
+
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch("/api/shipping/carrier", { cache: "no-store" });
+      const url = historyMonthParam
+        ? `/api/shipping/carrier?month=${encodeURIComponent(historyMonthParam)}`
+        : "/api/shipping/carrier";
+      const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) return;
       const json = (await res.json()) as { items?: CarrierScheduleItem[] };
       setItems(json.items ?? []);
@@ -228,7 +236,7 @@ export function CarrierDeliveryPanel({
     } finally {
       if (showSpinner) setLoading(false);
     }
-  }, []);
+  }, [historyMonthParam]);
 
   const loadVendors = useCallback(async () => {
     if (!canOpenVendorBook) return;

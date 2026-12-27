@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import { requireStaff } from "@/lib/serverAuth";
 import { getBomMap } from "@/lib/bom";
+import { recordAuditLog } from "@/lib/auditLog";
 import type { InventoryBalanceRow, StocktakeGroupItem } from "@/types/erp";
 
 interface ImportRowInput {
@@ -74,38 +75,57 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 讀取全部有效產編與現有成品庫存
+    // 僅精準查詢本次匯入涉及的產編與展開後 BOM 單體（杜絕全表 20,000 筆截斷並提升 10 倍速度）
     const inputSkus = Array.from(
       new Set(inputRows.map((r) => (r.sku || "").trim()).filter(Boolean))
     );
-    const [catalogRes, balRes, bomMap] = await Promise.all([
-      fetchAllSupabaseRows<{ sku: string; spec_summary: string; unit: string }>((from, to) =>
-        supabase
-          .from("product_catalog")
-          .select("sku, spec_summary, unit")
-          .eq("is_disabled", false)
-          .order("sku", { ascending: true })
-          .range(from, to)
-      ),
-      fetchAllSupabaseRows<InventoryBalanceRow>((from, to) =>
-        supabase
-          .from("inventory_balances")
-          .select("*")
-          .eq("stock_condition", "成品")
-          .eq("color_code", "無")
-          .order("id", { ascending: true })
-          .range(from, to)
-      ),
-      getBomMap(supabase, inputSkus),
-    ]);
-
-    if (catalogRes.error) {
-      return NextResponse.json({ error: catalogRes.error.message }, { status: 500 });
+    const bomMap = await getBomMap(supabase, inputSkus);
+    const neededSkuSet = new Set<string>(inputSkus);
+    for (const children of bomMap.values()) {
+      for (const c of children) {
+        if (c.child_sku) neededSkuSet.add(c.child_sku);
+      }
     }
+    const neededSkus = Array.from(neededSkuSet);
 
-    const catalogMap = new Map(catalogRes.data.map((c) => [c.sku.trim(), c]));
+    const catalogRows: Array<{ sku: string; spec_summary: string; unit: string }> = [];
+    const balanceRows: InventoryBalanceRow[] = [];
+    const CHUNK = 400;
+    const chunkTasks: Array<Promise<void>> = [];
+
+    for (let i = 0; i < neededSkus.length; i += CHUNK) {
+      const chunk = neededSkus.slice(i, i + CHUNK);
+      chunkTasks.push(
+        (async () => {
+          const [catChunk, balChunk] = await Promise.all([
+            supabase
+              .from("product_catalog")
+              .select("sku, spec_summary, unit")
+              .eq("is_disabled", false)
+              .in("sku", chunk),
+            supabase
+              .from("inventory_balances")
+              .select("*")
+              .eq("stock_condition", "成品")
+              .eq("color_code", "無")
+              .in("sku", chunk),
+          ]);
+          if (catChunk.error) throw new Error(catChunk.error.message);
+          if (balChunk.error) throw new Error(balChunk.error.message);
+          for (const c of catChunk.data ?? []) {
+            catalogRows.push(c as { sku: string; spec_summary: string; unit: string });
+          }
+          for (const b of balChunk.data ?? []) {
+            balanceRows.push(b as InventoryBalanceRow);
+          }
+        })()
+      );
+    }
+    await Promise.all(chunkTasks);
+
+    const catalogMap = new Map(catalogRows.map((c) => [c.sku.trim(), c]));
     const currentQtyMap = new Map<string, number>();
-    for (const b of balRes.data) {
+    for (const b of balanceRows) {
       const key = `${b.sku}::${b.site_code}`;
       currentQtyMap.set(key, (currentQtyMap.get(key) ?? 0) + (b.on_hand_qty ?? 0));
     }
@@ -284,7 +304,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (sessionId) {
+    // 僅在全部寫入 0 錯誤時才鎖定結案；若有部分寫入失敗則保持開放以便直接重試（冪等鍵確保已成功項不重複扣加）
+    if (sessionId && errors.length === 0) {
       await supabase
         .from("stocktake_sessions")
         .update({
@@ -296,12 +317,25 @@ export async function POST(req: NextRequest) {
         .eq("id", sessionId);
     }
 
+    if (appliedCount > 0 || errors.length > 0) {
+      await recordAuditLog(supabase, {
+        ref_type: "system",
+        ref_id: sessionId || "stocktake_import",
+        action_label: "半年度盤點併入庫存",
+        detail_text: `套用 ${appliedCount} 筆廠區庫存、無異動 ${unchangedCellCount} 筆、略過空白 ${skippedBlankCount} 格${
+          errors.length > 0 ? `｜失敗 ${errors.length} 筆（批次尚未鎖定，可重試）` : "｜已鎖定結案"
+        }`,
+        operator_name: userName,
+      });
+    }
+
     return NextResponse.json({
       ok: true,
       appliedCount,
       unchangedCellCount,
       skippedBlankCount,
       errorCount: errors.length,
+      sessionLocked: Boolean(sessionId && errors.length === 0),
       errors: errors.slice(0, 20),
     });
   } catch (err) {

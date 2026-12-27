@@ -37,9 +37,31 @@ export async function GET(req: NextRequest) {
 
   const { searchParams } = new URL(req.url);
   const sessionId = (searchParams.get("sessionId") || "").trim();
+  const userName = auth.session.display_name;
+  const isAdmin = Boolean(auth.session.is_admin);
+  const canApprove = Boolean(isAdmin || auth.session.can_approve_audit);
 
   try {
     const supabase = getSupabaseServerClient();
+
+    // 權限把關：僅最高管理者、具盤點核准權限者、或指派組長可匯出全批次盤點報表（避免一般組員跨組下載）
+    if (!canApprove) {
+      let leaderQuery = supabase
+        .from("stocktake_groups")
+        .select("id")
+        .contains("leader_names", [userName])
+        .limit(1);
+      if (sessionId) {
+        leaderQuery = leaderQuery.eq("session_id", sessionId);
+      }
+      const { data: leaderRows } = await leaderQuery;
+      if (!leaderRows || leaderRows.length === 0) {
+        return NextResponse.json(
+          { error: "僅管理者、具盤點審核權限者或指派組長可匯出全批次盤點報表" },
+          { status: 403 }
+        );
+      }
+    }
 
     const [sitesRes, catalogRes, bomParentSet, sessionRes, entriesRes] = await Promise.all([
       supabase
@@ -47,29 +69,35 @@ export async function GET(req: NextRequest) {
         .select("*")
         .eq("is_active", true)
         .order("sort_order", { ascending: true }),
-      fetchAllSupabaseRows<CatalogExportRow>((from, to) =>
-        supabase
-          .from("product_catalog")
-          .select("sku, nature, attribute, material, spec_summary, unit")
-          .eq("is_disabled", false)
-          .eq("is_stockable", true)
-          .order("nature", { ascending: true })
-          .order("sku", { ascending: true })
-          .range(from, to)
+      fetchAllSupabaseRows<CatalogExportRow>(
+        (from, to) =>
+          supabase
+            .from("product_catalog")
+            .select("sku, nature, attribute, material, spec_summary, unit")
+            .eq("is_disabled", false)
+            .eq("is_stockable", true)
+            .order("nature", { ascending: true })
+            .order("sku", { ascending: true })
+            .range(from, to),
+        1000,
+        100000
       ),
       getAllBomParentSkuSet(supabase),
       sessionId
         ? supabase.from("stocktake_sessions").select("*").eq("id", sessionId).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       sessionId
-        ? fetchAllSupabaseRows<StocktakeEntryItem>((from, to) =>
-            supabase
-              .from("stocktake_entries")
-              .select("*")
-              .eq("session_id", sessionId)
-              .eq("is_deleted", false)
-              .order("created_at", { ascending: true })
-              .range(from, to)
+        ? fetchAllSupabaseRows<StocktakeEntryItem>(
+            (from, to) =>
+              supabase
+                .from("stocktake_entries")
+                .select("*")
+                .eq("session_id", sessionId)
+                .eq("is_deleted", false)
+                .order("created_at", { ascending: true })
+                .range(from, to),
+            1000,
+            100000
           )
         : Promise.resolve({ data: [] as StocktakeEntryItem[], error: null }),
     ]);

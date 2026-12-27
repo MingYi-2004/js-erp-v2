@@ -156,11 +156,19 @@ export function DriverDeliveryPanel({
     onChanged();
   };
 
+  const historyMonthParam =
+    historyPeriod.mode === "month"
+      ? `${historyPeriod.year}-${String(historyPeriod.monthIndex + 1).padStart(2, "0")}`
+      : "";
+
   const loadData = useCallback(async (silent = false) => {
     const showSpinner = !silent && !hasLoadedRef.current;
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch("/api/shipping/dispatch", { cache: "no-store" });
+      const url = historyMonthParam
+        ? `/api/shipping/dispatch?month=${encodeURIComponent(historyMonthParam)}`
+        : "/api/shipping/dispatch";
+      const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) return;
       const json = (await res.json()) as {
         items?: ProductionScheduleItem[];
@@ -172,7 +180,7 @@ export function DriverDeliveryPanel({
     } finally {
       if (showSpinner) setLoading(false);
     }
-  }, []);
+  }, [historyMonthParam]);
 
   useEffect(() => {
     void loadData(hasLoadedRef.current);
@@ -302,6 +310,10 @@ export function DriverDeliveryPanel({
       const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
         setBanner({ kind: "err", text: json.error || "認領失敗" });
+        if (res.status === 409) {
+          setActiveOrderKey(null);
+          void loadData(true);
+        }
         return;
       }
       setActiveOrderKey(null);

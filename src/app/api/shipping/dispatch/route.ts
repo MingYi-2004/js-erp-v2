@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog, recordAuditLogsBatch } from "@/lib/auditLog";
-import { getTaiwanDateIso, getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
+import { getTaiwanDateIso } from "@/lib/taiwanTime";
 import type { ProductionScheduleItem } from "@/types/erp";
 
 /**
@@ -19,22 +19,59 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ items: [], drivers: [] });
   }
 
+  const { searchParams } = new URL(req.url);
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
+
   try {
     const supabase = getSupabaseServerClient();
     const canDispatch = Boolean(session.is_admin || session.can_dispatch);
 
-    const [schedRes, staffRes, deptRes] = await Promise.all([
-      supabase
-        .from("production_schedules")
-        .select("*")
-        .eq("is_voided", false)
-        .eq("status", "已完成")
-        .eq("order_purpose", "customer")
-        .in("delivery_method", ["外務配送", "公司送貨"])
-        .gte("ship_date", getTaiwanDateOffsetIso(-90))
-        .order("ship_date", { ascending: true })
-        .order("dispatch_order", { ascending: true })
-        .limit(400),
+    // 分軌查詢：1) 全部待派／配送中單據（不限天數避免舊待出單消失）＋ 2) 已送達歷史（支援指定年月查詢更早紀錄）
+    const activeSchedQuery = supabase
+      .from("production_schedules")
+      .select("*")
+      .eq("is_voided", false)
+      .eq("status", "已完成")
+      .eq("order_purpose", "customer")
+      .in("delivery_method", ["外務配送", "公司送貨"])
+      .or("shipping_status.is.null,shipping_status.neq.shipped")
+      .order("ship_date", { ascending: true })
+      .order("dispatch_order", { ascending: true })
+      .limit(500);
+
+    let shippedSchedQuery = supabase
+      .from("production_schedules")
+      .select("*")
+      .eq("is_voided", false)
+      .eq("status", "已完成")
+      .eq("order_purpose", "customer")
+      .in("delivery_method", ["外務配送", "公司送貨"])
+      .eq("shipping_status", "shipped");
+
+    if (monthMatch) {
+      const y = Number(monthMatch[1]);
+      const m = Number(monthMatch[2]);
+      const lastDay = new Date(y, m, 0).getDate();
+      const startD = `${monthMatch[1]}-${monthMatch[2]}-01`;
+      const endD = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}`;
+      shippedSchedQuery = shippedSchedQuery
+        .or(
+          `and(shipped_at.gte.${startD}T00:00:00+08:00,shipped_at.lte.${endD}T23:59:59+08:00),and(shipped_at.is.null,ship_date.gte.${startD},ship_date.lte.${endD})`
+        )
+        .order("shipped_at", { ascending: false, nullsFirst: false })
+        .order("ship_date", { ascending: false })
+        .limit(500);
+    } else {
+      shippedSchedQuery = shippedSchedQuery
+        .order("shipped_at", { ascending: false, nullsFirst: false })
+        .order("ship_date", { ascending: false })
+        .limit(350);
+    }
+
+    const [activeRes, shippedRes, staffRes, deptRes] = await Promise.all([
+      activeSchedQuery,
+      shippedSchedQuery,
       supabase
         .from("staff_members")
         .select("id, display_name, department_id, is_admin, can_driver, is_active, sort_order")
@@ -43,8 +80,11 @@ export async function GET(req: NextRequest) {
       supabase.from("departments").select("id, name"),
     ]);
 
-    if (schedRes.error) {
-      return NextResponse.json({ error: schedRes.error.message, items: [], drivers: [] }, { status: 500 });
+    if (activeRes.error) {
+      return NextResponse.json({ error: activeRes.error.message, items: [], drivers: [] }, { status: 500 });
+    }
+    if (shippedRes.error) {
+      return NextResponse.json({ error: shippedRes.error.message, items: [], drivers: [] }, { status: 500 });
     }
 
     const deptMap = new Map<string, string>();
@@ -62,7 +102,11 @@ export async function GET(req: NextRequest) {
       })
       .map((m) => m.display_name as string);
 
-    const rawRows = (schedRes.data ?? []) as ProductionScheduleItem[];
+    const rowMap = new Map<string, ProductionScheduleItem>();
+    for (const r of [...(activeRes.data ?? []), ...(shippedRes.data ?? [])]) {
+      rowMap.set(String(r.id), r as ProductionScheduleItem);
+    }
+    const rawRows = Array.from(rowMap.values());
     const skus = Array.from(new Set(rawRows.map((r) => String(r.sku || "").trim()).filter(Boolean)));
     const catMap = new Map<string, { spec_summary: string; unit: string; nature: string; attribute: string }>();
 
@@ -197,10 +241,10 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ ok: true, count: ids.length });
     }
 
-    // 2. 外務從「未派單」自行認領
+    // 2. 外務從「未派單」自行認領（原子檢查實際更新列數，防兩位外務同時搶單時慢一步者誤以為認領成功）
     if (body.action === "claim") {
       const nowIso = new Date().toISOString();
-      const { error } = await supabase
+      const { data: claimedRows, error } = await supabase
         .from("production_schedules")
         .update({
           shipping_status: "dispatched",
@@ -210,13 +254,23 @@ export async function PATCH(req: NextRequest) {
           delivery_issue: "",
         })
         .in("id", ids)
-        .or("shipping_status.is.null,shipping_status.eq.ready_dispatch,shipping_status.eq.");
+        .eq("is_voided", false)
+        .or("shipping_status.is.null,shipping_status.eq.ready_dispatch,shipping_status.eq.")
+        .select("id");
 
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
+      const claimedIds = (claimedRows ?? []).map((r) => String(r.id));
+      if (claimedIds.length === 0) {
+        return NextResponse.json(
+          { error: "此配送單已被其他外務認領或狀態已變更，系統已重新同步" },
+          { status: 409 }
+        );
+      }
+
       await recordAuditLogsBatch(
         supabase,
-        ids.map((refId) => ({
+        claimedIds.map((refId) => ({
           ref_type: "schedule" as const,
           ref_id: refId,
           action_label: "外務自行認領",
@@ -224,7 +278,7 @@ export async function PATCH(req: NextRequest) {
           operator_name: session.display_name,
         }))
       );
-      return NextResponse.json({ ok: true, count: ids.length });
+      return NextResponse.json({ ok: true, count: claimedIds.length });
     }
 
     // 3. 退回未派單
@@ -266,12 +320,25 @@ export async function PATCH(req: NextRequest) {
       if (!reason) {
         return NextResponse.json({ error: "請填寫配送異常原因" }, { status: 400 });
       }
-      const { data: affectedRows, error } = await supabase
+      let issueQuery = supabase
         .from("production_schedules")
         .update({ delivery_issue: reason })
         .in("id", ids)
-        .select("id, customer_name, shanghua_mo_no, ship_date, assigned_by");
+        .eq("is_voided", false)
+        .or("shipping_status.is.null,shipping_status.neq.shipped");
+      if (!canDispatch) {
+        issueQuery = issueQuery.eq("assigned_driver", session.display_name);
+      }
+      const { data: affectedRows, error } = await issueQuery.select(
+        "id, customer_name, shanghua_mo_no, ship_date, assigned_by"
+      );
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+      if (!affectedRows || affectedRows.length === 0) {
+        return NextResponse.json(
+          { error: "找不到可回報異常的配送中單據（可能已送達或非您負責的單據）" },
+          { status: 400 }
+        );
+      }
 
       await recordAuditLog(supabase, {
         ref_type: "schedule",

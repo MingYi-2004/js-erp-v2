@@ -106,10 +106,82 @@ export async function PATCH(
       if (!reason) {
         return NextResponse.json({ error: "請填寫作廢原因" }, { status: 400 });
       }
-      patch.is_voided = true;
-      patch.voided_at = new Date().toISOString();
-      patch.voided_by = session.display_name;
-      patch.void_reason = reason;
+      const { data: targetPos, error: fetchPoErr } = await supabase
+        .from("purchase_orders")
+        .select("id, po_no, ordered_qty, received_qty, is_closed, is_voided")
+        .in("id", targetIds);
+      if (fetchPoErr) {
+        return NextResponse.json({ error: fetchPoErr.message }, { status: 500 });
+      }
+      const activePos = (targetPos ?? []).filter((p) => !p.is_voided);
+      if (activePos.length === 0) {
+        return NextResponse.json({ error: "找不到可作廢的協力廠訂單（可能已作廢）" }, { status: 400 });
+      }
+      const closedOrDone = activePos.find(
+        (p) => Boolean(p.is_closed) || Number(p.received_qty ?? 0) >= Number(p.ordered_qty ?? 0)
+      );
+      if (closedOrDone) {
+        return NextResponse.json(
+          {
+            error: `採購單「${closedOrDone.po_no}」已交貨結案，不可直接作廢（如需更正入庫帳務，請先至廠房庫存沖銷對應進貨流水帳）`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const partialPos = activePos.filter((p) => Number(p.received_qty ?? 0) > 0);
+      const nowIso = new Date().toISOString();
+      const updatedList: Record<string, unknown>[] = [];
+      const auditEntries: Array<{
+        ref_type: "po";
+        ref_id: string;
+        action_label: string;
+        detail_text: string;
+        operator_name: string;
+      }> = [];
+
+      for (const po of activePos) {
+        const received = Math.max(0, Number(po.received_qty ?? 0));
+        const ordered = Math.max(0, Number(po.ordered_qty ?? 0));
+        const remaining = Math.max(0, ordered - received);
+        const isPartial = received > 0;
+        const finalReason = isPartial
+          ? `${reason}（已進貨 ${received}，結清取消未交 ${remaining}）`
+          : reason;
+        const { data: updOne, error: updOneErr } = await supabase
+          .from("purchase_orders")
+          .update({
+            is_voided: true,
+            voided_at: nowIso,
+            voided_by: session.display_name,
+            void_reason: finalReason,
+          })
+          .eq("id", po.id)
+          .select()
+          .single();
+        if (updOneErr) {
+          return NextResponse.json({ error: updOneErr.message }, { status: 500 });
+        }
+        if (updOne) updatedList.push(updOne as Record<string, unknown>);
+        auditEntries.push({
+          ref_type: "po",
+          ref_id: String(po.id),
+          action_label: isPartial ? "部分交貨作廢結清" : "作廢訂單",
+          detail_text: finalReason,
+          operator_name: session.display_name,
+        });
+      }
+
+      if (auditEntries.length > 0) {
+        await recordAuditLogsBatch(supabase, auditEntries);
+      }
+      const primary = updatedList.find((r) => String(r.id) === id) ?? updatedList[0] ?? null;
+      return NextResponse.json({
+        ok: true,
+        item: primary,
+        items: updatedList,
+        partialSettledCount: partialPos.length,
+      });
     } else {
       const { data: currentPo, error: curErr } = await supabase
         .from("purchase_orders")
@@ -150,7 +222,7 @@ export async function PATCH(
     }
 
     const applyIds =
-      body.action === "confirm" || body.action === "close" || body.action === "void"
+      body.action === "confirm" || body.action === "close"
         ? targetIds
         : [id];
 
@@ -168,13 +240,9 @@ export async function PATCH(
         ? "標記已接單"
         : body.action === "close"
         ? "手動結案"
-        : body.action === "void"
-        ? "作廢訂單"
         : "修改訂單";
     const poDetail =
-      body.action === "void"
-        ? (body.void_reason || "").trim()
-        : body.action === "confirm"
+      body.action === "confirm"
         ? "標記協力廠已確認接單"
         : body.action === "close"
         ? "手動結案"

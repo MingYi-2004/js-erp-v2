@@ -1054,9 +1054,19 @@ export function StocktakePanel({
         appliedCount?: number;
         skippedBlankCount?: number;
         errorCount?: number;
+        errors?: string[];
       };
       if (!res.ok || !json.ok) {
         setImportError(json.error || "併入庫存失敗");
+        return;
+      }
+      if ((json.errorCount ?? 0) > 0) {
+        setImportError(
+          `已寫入 ${json.appliedCount ?? 0} 筆，另有 ${json.errorCount} 筆失敗（例：${
+            json.errors?.[0] || "寫入錯誤"
+          }）。本批次尚未鎖定，可直接再次點擊確認併入重試失敗項目（已成功項目不會重複入帳）。`
+        );
+        onInventoryApplied();
         return;
       }
       setImportOpen(false);

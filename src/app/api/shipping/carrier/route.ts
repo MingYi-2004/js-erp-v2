@@ -3,7 +3,6 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLogsBatch } from "@/lib/auditLog";
 import { cleanupPhotosForSchedules } from "@/lib/shipmentPhotos";
-import { getTaiwanDateOffsetIso } from "@/lib/taiwanTime";
 import type { ProductionScheduleItem } from "@/types/erp";
 
 /**
@@ -17,25 +16,68 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ items: [] });
   }
 
+  const { searchParams } = new URL(req.url);
+  const monthParam = (searchParams.get("month") || "").trim();
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(monthParam);
+
   try {
     const supabase = getSupabaseServerClient();
-    const { data, error } = await supabase
+
+    // 分軌查詢：1) 全部待裝車單（不限天數避免舊待出單消失）＋ 2) 已出廠歷史（支援指定年月調閱更早月份）
+    const pendingQuery = supabase
       .from("production_schedules")
       .select("*")
       .eq("is_voided", false)
       .eq("status", "已完成")
       .eq("order_purpose", "customer")
       .eq("delivery_method", "外車配送")
-      .gte("ship_date", getTaiwanDateOffsetIso(-90))
+      .or("shipping_status.is.null,shipping_status.neq.shipped")
       .order("ship_date", { ascending: true })
       .order("created_at", { ascending: true })
-      .limit(400);
+      .limit(500);
 
-    if (error) {
-      return NextResponse.json({ error: error.message, items: [] }, { status: 500 });
+    let shippedQuery = supabase
+      .from("production_schedules")
+      .select("*")
+      .eq("is_voided", false)
+      .eq("status", "已完成")
+      .eq("order_purpose", "customer")
+      .eq("delivery_method", "外車配送")
+      .eq("shipping_status", "shipped");
+
+    if (monthMatch) {
+      const y = Number(monthMatch[1]);
+      const m = Number(monthMatch[2]);
+      const lastDay = new Date(y, m, 0).getDate();
+      const startD = `${monthMatch[1]}-${monthMatch[2]}-01`;
+      const endD = `${monthMatch[1]}-${monthMatch[2]}-${String(lastDay).padStart(2, "0")}`;
+      shippedQuery = shippedQuery
+        .or(
+          `and(shipped_at.gte.${startD}T00:00:00+08:00,shipped_at.lte.${endD}T23:59:59+08:00),and(shipped_at.is.null,ship_date.gte.${startD},ship_date.lte.${endD})`
+        )
+        .order("shipped_at", { ascending: false, nullsFirst: false })
+        .order("ship_date", { ascending: false })
+        .limit(500);
+    } else {
+      shippedQuery = shippedQuery
+        .order("shipped_at", { ascending: false, nullsFirst: false })
+        .order("ship_date", { ascending: false })
+        .limit(350);
     }
 
-    const rawRows = (data ?? []) as ProductionScheduleItem[];
+    const [pendingRes, shippedRes] = await Promise.all([pendingQuery, shippedQuery]);
+    if (pendingRes.error) {
+      return NextResponse.json({ error: pendingRes.error.message, items: [] }, { status: 500 });
+    }
+    if (shippedRes.error) {
+      return NextResponse.json({ error: shippedRes.error.message, items: [] }, { status: 500 });
+    }
+
+    const rowMap = new Map<string, ProductionScheduleItem>();
+    for (const r of [...(pendingRes.data ?? []), ...(shippedRes.data ?? [])]) {
+      rowMap.set(String(r.id), r as ProductionScheduleItem);
+    }
+    const rawRows = Array.from(rowMap.values());
     const skus = Array.from(new Set(rawRows.map((r) => String(r.sku || "").trim()).filter(Boolean)));
     const ids = rawRows.map((r) => r.id);
 
@@ -210,6 +252,18 @@ export async function PATCH(req: NextRequest) {
 
     // 2. 緊急改轉外務配送或客戶自取（臨時叫不到回頭車；同步清除已上傳之外車照片與指定外車）
     if (body.action === "switch_method") {
+      if (
+        !session.is_admin &&
+        !session.can_external_carrier &&
+        !session.can_ship_kiosk &&
+        !session.can_schedule &&
+        !session.can_dispatch
+      ) {
+        return NextResponse.json(
+          { error: "您的帳號無外車轉單操作權限（純觀看外車檔案權限不可改轉配送方式）" },
+          { status: 403 }
+        );
+      }
       const target = body.target_method === "客戶自取" ? "客戶自取" : "外務配送";
       const nextShipping = target === "客戶自取" ? "ready_pickup" : "ready_dispatch";
 
