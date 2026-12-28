@@ -69,6 +69,7 @@ import {
   type ActiveInventoryItem,
   type BomComponentInfo,
   type CatalogItem,
+  type CustomInventoryItem,
   type DeliveryMethod,
   type DispatchAssignmentItem,
   type DispatchLineType,
@@ -180,6 +181,7 @@ interface LiveSkuStock {
   balances: InventoryBalanceRow[];
   reservations?: ReservationItem[];
   pending_pos?: PendingPoInfo[];
+  custom_variants?: CustomInventoryItem[];
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -3005,6 +3007,34 @@ export function ErpAppShell() {
                   </span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {/* 同產編特殊規格備註品提醒（獨立存放，不計入標準庫存） */}
+          {liveStock?.custom_variants && liveStock.custom_variants.length > 0 && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2 space-y-1">
+              <div className="text-[11px] font-bold text-amber-950">
+                倉庫另有同編特殊規格品（不計入標準庫存）
+              </div>
+              {liveStock.custom_variants.map((cv) => {
+                const siteSummary = activeSites
+                  .filter((s) => (cv.site_quantities?.[s.code] ?? 0) > 0)
+                  .map((s) => `${s.name} ${cv.site_quantities[s.code]}`)
+                  .join(" · ");
+                return (
+                  <div
+                    key={cv.id}
+                    className="flex items-center justify-between gap-2 text-[11px] text-amber-900"
+                  >
+                    <span className="truncate font-semibold">
+                      備註：{cv.remark_label || cv.spec_summary}
+                    </span>
+                    <span className="shrink-0 font-mono font-bold">
+                      {siteSummary || cv.total_qty} {cv.unit}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           )}
 

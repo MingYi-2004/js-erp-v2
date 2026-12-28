@@ -7,7 +7,13 @@ import {
   requireStaffPerm,
 } from "@/lib/serverAuth";
 import { getBomComponents } from "@/lib/bom";
-import type { ActiveInventoryItem, BomComponentInfo, InventoryBalanceRow, SiteCode } from "@/types/erp";
+import type {
+  ActiveInventoryItem,
+  BomComponentInfo,
+  CustomInventoryItem,
+  InventoryBalanceRow,
+  SiteCode,
+} from "@/types/erp";
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
 
@@ -40,7 +46,7 @@ export async function GET(req: NextRequest) {
 
       if (isBomKit) {
         const childSkus = bomList.map((b) => b.child_sku);
-        const [childBalRes, childResRes, poRes] = await Promise.all([
+        const [childBalRes, childResRes, poRes, customVarRes] = await Promise.all([
           supabase.from("inventory_balances").select("*").in("sku", childSkus),
           supabase
             .from("reservations")
@@ -56,6 +62,12 @@ export async function GET(req: NextRequest) {
             .eq("is_voided", false)
             .eq("is_closed", false)
             .order("due_date", { ascending: true }),
+          supabase
+            .from("custom_inventory_items")
+            .select("*")
+            .in("base_sku", [singleSku, ...childSkus])
+            .gt("total_qty", 0)
+            .order("remark_label", { ascending: true }),
         ]);
 
         const allChildBals = (childBalRes.data ?? []) as InventoryBalanceRow[];
@@ -142,10 +154,13 @@ export async function GET(req: NextRequest) {
           balances: allChildBals,
           reservations: allChildRes,
           pending_pos: pendingPos,
+          custom_variants: customVarRes.error
+            ? []
+            : ((customVarRes.data ?? []) as CustomInventoryItem[]),
         });
       }
 
-      const [balRes, resRes, poRes] = await Promise.all([
+      const [balRes, resRes, poRes, customVarRes] = await Promise.all([
         supabase.from("inventory_balances").select("*").eq("sku", singleSku),
         supabase
           .from("reservations")
@@ -161,6 +176,12 @@ export async function GET(req: NextRequest) {
           .eq("is_voided", false)
           .eq("is_closed", false)
           .order("due_date", { ascending: true }),
+        supabase
+          .from("custom_inventory_items")
+          .select("*")
+          .eq("base_sku", singleSku)
+          .gt("total_qty", 0)
+          .order("remark_label", { ascending: true }),
       ]);
 
       const balances = (balRes.data ?? []) as InventoryBalanceRow[];
@@ -219,6 +240,9 @@ export async function GET(req: NextRequest) {
         balances,
         reservations: activeReservations,
         pending_pos: pendingPos,
+        custom_variants: customVarRes.error
+          ? []
+          : ((customVarRes.data ?? []) as CustomInventoryItem[]),
       });
     }
 

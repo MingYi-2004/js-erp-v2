@@ -2,12 +2,40 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
 import { getBomMap } from "@/lib/bom";
+import { buildCustomInventoryDedupKey } from "@/lib/stocktakeNote";
 import { recordAuditLog } from "@/lib/auditLog";
-import type { InventoryBalanceRow, StocktakeGroupItem } from "@/types/erp";
+import type {
+  CustomInventoryItem,
+  InventoryBalanceRow,
+  StocktakeGroupItem,
+} from "@/types/erp";
 
 interface ImportRowInput {
   sku: string;
   site_quantities: Record<string, number | null>;
+}
+
+interface CustomImportRowInput {
+  item_kind: "remark_variant" | "unlisted";
+  base_sku?: string;
+  spec_summary: string;
+  remark_label?: string;
+  nature?: string;
+  attribute?: string;
+  unit?: string;
+  site_quantities: Record<string, number | null>;
+  note?: string;
+}
+
+function isMissingCustomTableErr(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || "").toLowerCase();
+  return (
+    err.code === "42P01" ||
+    err.code === "PGRST205" ||
+    msg.includes("does not exist") ||
+    msg.includes("schema cache")
+  );
 }
 
 export async function POST(req: NextRequest) {
@@ -30,15 +58,17 @@ export async function POST(req: NextRequest) {
       blank_policy?: "skip" | "zero";
       force_override_unconfirmed?: boolean;
       rows?: ImportRowInput[];
+      custom_items?: CustomImportRowInput[];
     };
 
     const mode = body.mode === "apply" ? "apply" : "preview";
     const blankPolicy = body.blank_policy === "zero" ? "zero" : "skip";
     const inputRows = Array.isArray(body.rows) ? body.rows : [];
+    const customInputRows = Array.isArray(body.custom_items) ? body.custom_items : [];
     const sessionId = (body.session_id || "").trim() || null;
     const importToken = (body.import_token || "").trim() || null;
 
-    if (inputRows.length === 0) {
+    if (inputRows.length === 0 && customInputRows.length === 0) {
       return NextResponse.json({ error: "檔案中沒有可匯入的盤點列" }, { status: 400 });
     }
 
@@ -75,12 +105,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 僅精準查詢本次匯入涉及的產編與展開後 BOM 單體（杜絕全表 20,000 筆截斷並提升 10 倍速度）
+    // 1. 正式標準產編：僅精準查詢本次匯入涉及的產編與展開後 BOM 單體
     const inputSkus = Array.from(
       new Set(inputRows.map((r) => (r.sku || "").trim()).filter(Boolean))
     );
-    const bomMap = await getBomMap(supabase, inputSkus);
-    const neededSkuSet = new Set<string>(inputSkus);
+    const customBaseSkus = Array.from(
+      new Set(
+        customInputRows
+          .filter((c) => c.item_kind === "remark_variant" && c.base_sku)
+          .map((c) => (c.base_sku || "").trim())
+          .filter(Boolean)
+      )
+    );
+    const bomMap = inputSkus.length > 0 ? await getBomMap(supabase, inputSkus) : new Map();
+    const neededSkuSet = new Set<string>([...inputSkus, ...customBaseSkus]);
     for (const children of bomMap.values()) {
       for (const c of children) {
         if (c.child_sku) neededSkuSet.add(c.child_sku);
@@ -88,7 +126,13 @@ export async function POST(req: NextRequest) {
     }
     const neededSkus = Array.from(neededSkuSet);
 
-    const catalogRows: Array<{ sku: string; spec_summary: string; unit: string }> = [];
+    const catalogRows: Array<{
+      sku: string;
+      spec_summary: string;
+      nature: string;
+      attribute: string;
+      unit: string;
+    }> = [];
     const balanceRows: InventoryBalanceRow[] = [];
     const CHUNK = 400;
     const chunkTasks: Array<Promise<void>> = [];
@@ -100,7 +144,7 @@ export async function POST(req: NextRequest) {
           const [catChunk, balChunk] = await Promise.all([
             supabase
               .from("product_catalog")
-              .select("sku, spec_summary, unit")
+              .select("sku, spec_summary, nature, attribute, unit")
               .eq("is_disabled", false)
               .in("sku", chunk),
             supabase
@@ -113,7 +157,15 @@ export async function POST(req: NextRequest) {
           if (catChunk.error) throw new Error(catChunk.error.message);
           if (balChunk.error) throw new Error(balChunk.error.message);
           for (const c of catChunk.data ?? []) {
-            catalogRows.push(c as { sku: string; spec_summary: string; unit: string });
+            catalogRows.push(
+              c as {
+                sku: string;
+                spec_summary: string;
+                nature: string;
+                attribute: string;
+                unit: string;
+              }
+            );
           }
           for (const b of balChunk.data ?? []) {
             balanceRows.push(b as InventoryBalanceRow);
@@ -226,6 +278,102 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // 2. 客製／特殊備註品與未建檔臨時新品：依 dedup_key 聚合並比對現有 custom_inventory_items
+    interface AggregatedCustomItem {
+      dedup_key: string;
+      item_kind: "remark_variant" | "unlisted";
+      base_sku: string;
+      spec_summary: string;
+      remark_label: string;
+      remark_key: string;
+      nature: string;
+      attribute: string;
+      unit: string;
+      site_quantities: Record<string, number>;
+      note: string;
+    }
+
+    const customAggMap = new Map<string, AggregatedCustomItem>();
+    for (const raw of customInputRows) {
+      const itemKind: "remark_variant" | "unlisted" =
+        raw.item_kind === "remark_variant" ? "remark_variant" : "unlisted";
+      const baseSku = itemKind === "remark_variant" ? (raw.base_sku || "").trim() : "";
+      const cat = baseSku ? catalogMap.get(baseSku) : undefined;
+      const specSummary = (cat?.spec_summary || raw.spec_summary || baseSku).trim();
+      if (!specSummary) continue;
+      if (itemKind === "remark_variant" && (!baseSku || !(raw.remark_label || "").trim())) {
+        continue;
+      }
+      const { dedupKey, remarkLabel, remarkKey } = buildCustomInventoryDedupKey({
+        itemKind,
+        baseSku,
+        specSummary,
+        remarkLabel: raw.remark_label,
+      });
+      let agg = customAggMap.get(dedupKey);
+      if (!agg) {
+        agg = {
+          dedup_key: dedupKey,
+          item_kind: itemKind,
+          base_sku: baseSku,
+          spec_summary: specSummary,
+          remark_label: remarkLabel,
+          remark_key: remarkKey,
+          nature: (cat?.nature || raw.nature || "").trim(),
+          attribute: (cat?.attribute || raw.attribute || "").trim(),
+          unit: (cat?.unit || raw.unit || "只").trim() || "只",
+          site_quantities: {},
+          note: (raw.note || "").trim(),
+        };
+        customAggMap.set(dedupKey, agg);
+      }
+      for (const [siteRaw, val] of Object.entries(raw.site_quantities ?? {})) {
+        const sc = siteRaw.trim().toUpperCase();
+        if (!sc) continue;
+        if (val === null || val === undefined || Number.isNaN(Number(val))) {
+          if (blankPolicy === "zero" && !(sc in agg.site_quantities)) {
+            agg.site_quantities[sc] = 0;
+          }
+          continue;
+        }
+        const n = Math.max(0, Math.round(Number(val)));
+        agg.site_quantities[sc] = (agg.site_quantities[sc] ?? 0) + n;
+      }
+    }
+
+    const customItemsToProcess = Array.from(customAggMap.values());
+    let customTableReady = true;
+    const existingCustomByKey = new Map<string, CustomInventoryItem>();
+
+    if (customItemsToProcess.length > 0) {
+      const keys = customItemsToProcess.map((c) => c.dedup_key);
+      for (let i = 0; i < keys.length; i += 200) {
+        const chunk = keys.slice(i, i + 200);
+        const { data: existRows, error: existErr } = await supabase
+          .from("custom_inventory_items")
+          .select("*")
+          .in("dedup_key", chunk);
+        if (existErr) {
+          if (isMissingCustomTableErr(existErr)) {
+            customTableReady = false;
+            break;
+          }
+          return NextResponse.json({ error: existErr.message }, { status: 500 });
+        }
+        for (const r of existRows ?? []) {
+          const item = r as CustomInventoryItem;
+          existingCustomByKey.set(item.dedup_key, item);
+        }
+      }
+    }
+
+    let customNewCount = 0;
+    let customUpdateCount = 0;
+    for (const c of customItemsToProcess) {
+      if (existingCustomByKey.has(c.dedup_key)) customUpdateCount += 1;
+      else customNewCount += 1;
+    }
+
     if (mode === "preview") {
       return NextResponse.json({
         ok: true,
@@ -236,6 +384,10 @@ export async function POST(req: NextRequest) {
         changeCount: changes.length,
         unchangedCellCount,
         skippedBlankCount,
+        customTotalCount: customItemsToProcess.length,
+        customNewCount,
+        customUpdateCount,
+        customTableReady,
         unconfirmedGroups,
         sampleChanges: changes.slice(0, 60),
       });
@@ -257,8 +409,18 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
+    if (customItemsToProcess.length > 0 && !customTableReady) {
+      return NextResponse.json(
+        {
+          error:
+            "資料庫尚未建立客製／特殊品庫存表，請先在 Supabase SQL Editor 執行 021_custom_inventory_items.sql 後再併入",
+        },
+        { status: 503 }
+      );
+    }
 
     let appliedCount = 0;
+    let customAppliedCount = 0;
     const errors: string[] = [];
     const noteText = sessionId
       ? `半年度盤點併入庫存（批次 ${sessionId.slice(0, 8)}）`
@@ -269,7 +431,7 @@ export async function POST(req: NextRequest) {
       ? `stk_sess_${sessionId}`
       : null;
 
-    // 每批 25 筆併發呼叫 ACID RPC（附確定性冪等鍵防網路閃斷重送重複扣加帳，千筆數秒內完成不撞 Serverless 逾時）
+    // A. 套用正式標準產編庫存異動（每批 25 筆併發 ACID RPC＋冪等鍵）
     const BATCH_SIZE = 25;
     for (let i = 0; i < changes.length; i += BATCH_SIZE) {
       const batch = changes.slice(i, i + BATCH_SIZE);
@@ -304,6 +466,52 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // B. 套用客製／特殊備註品與未建檔臨時新品（依 dedup_key 覆蓋更新對應廠區數量，不混入標準產編）
+    if (customItemsToProcess.length > 0) {
+      const nowIso = new Date().toISOString();
+      const upsertPayloads = customItemsToProcess.map((c) => {
+        const existing = existingCustomByKey.get(c.dedup_key);
+        const mergedSites: Record<string, number> =
+          existing && blankPolicy !== "zero"
+            ? { ...(existing.site_quantities ?? {}) }
+            : {};
+        for (const [sc, qv] of Object.entries(c.site_quantities)) {
+          mergedSites[sc] = Math.max(0, Math.round(qv));
+        }
+        const totalQty = Object.values(mergedSites).reduce((sum, v) => sum + (v || 0), 0);
+        return {
+          item_kind: c.item_kind,
+          dedup_key: c.dedup_key,
+          base_sku: c.base_sku,
+          spec_summary: c.spec_summary,
+          remark_label: c.remark_label,
+          remark_key: c.remark_key,
+          nature: c.nature,
+          attribute: c.attribute,
+          unit: c.unit,
+          site_quantities: mergedSites,
+          total_qty: totalQty,
+          source_session_id: sessionId,
+          note: c.note || existing?.note || "",
+          updated_by: userName,
+          updated_at: nowIso,
+        };
+      });
+
+      const UPSERT_CHUNK = 100;
+      for (let i = 0; i < upsertPayloads.length; i += UPSERT_CHUNK) {
+        const chunk = upsertPayloads.slice(i, i + UPSERT_CHUNK);
+        const { error: upErr } = await supabase
+          .from("custom_inventory_items")
+          .upsert(chunk, { onConflict: "dedup_key" });
+        if (upErr) {
+          errors.push(`客製／特殊品庫存寫入失敗：${upErr.message}`);
+        } else {
+          customAppliedCount += chunk.length;
+        }
+      }
+    }
+
     // 僅在全部寫入 0 錯誤時才鎖定結案；若有部分寫入失敗則保持開放以便直接重試（冪等鍵確保已成功項不重複扣加）
     if (sessionId && errors.length === 0) {
       await supabase
@@ -317,12 +525,12 @@ export async function POST(req: NextRequest) {
         .eq("id", sessionId);
     }
 
-    if (appliedCount > 0 || errors.length > 0) {
+    if (appliedCount > 0 || customAppliedCount > 0 || errors.length > 0) {
       await recordAuditLog(supabase, {
         ref_type: "system",
         ref_id: sessionId || "stocktake_import",
         action_label: "半年度盤點併入庫存",
-        detail_text: `套用 ${appliedCount} 筆廠區庫存、無異動 ${unchangedCellCount} 筆、略過空白 ${skippedBlankCount} 格${
+        detail_text: `正式廠區庫存套用 ${appliedCount} 筆、客製／特殊品庫存套用 ${customAppliedCount} 項、無異動 ${unchangedCellCount} 筆、略過空白 ${skippedBlankCount} 格${
           errors.length > 0 ? `｜失敗 ${errors.length} 筆（批次尚未鎖定，可重試）` : "｜已鎖定結案"
         }`,
         operator_name: userName,
@@ -332,6 +540,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       appliedCount,
+      customAppliedCount,
       unchangedCellCount,
       skippedBlankCount,
       errorCount: errors.length,

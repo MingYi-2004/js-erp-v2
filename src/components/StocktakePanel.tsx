@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { formatShortTime } from "@/lib/taiwanTime";
-import { buildStocktakeSummaryKey } from "@/lib/stocktakeNote";
+import { buildStocktakeSummaryKey, parseStocktakeNote } from "@/lib/stocktakeNote";
 import {
   Plus,
   Search,
@@ -55,6 +55,23 @@ interface StocktakePanelProps {
 }
 
 type ViewTab = "groups" | "entries" | "summary";
+
+type SpecialImportDecision = "custom" | "merge_standard" | "skip";
+
+interface SpecialImportCandidate {
+  id: string;
+  item_kind: "remark_variant" | "unlisted";
+  base_sku: string;
+  spec_summary: string;
+  remark_label: string;
+  nature: string;
+  attribute: string;
+  unit: string;
+  site_quantities: Record<string, number | null>;
+  total_qty: number;
+  note: string;
+  decision: SpecialImportDecision;
+}
 
 function getDefaultSessionTitle(): string {
   const now = new Date();
@@ -172,6 +189,7 @@ export function StocktakePanel({
   const [importRows, setImportRows] = useState<
     Array<{ sku: string; site_quantities: Record<string, number | null> }>
   >([]);
+  const [specialCandidates, setSpecialCandidates] = useState<SpecialImportCandidate[]>([]);
   const [importSourceName, setImportSourceName] = useState("");
   const [importPreviewLoading, setImportPreviewLoading] = useState(false);
   const [importApplying, setImportApplying] = useState(false);
@@ -182,6 +200,10 @@ export function StocktakePanel({
     changeCount: number;
     unchangedCellCount: number;
     skippedBlankCount: number;
+    customTotalCount: number;
+    customNewCount: number;
+    customUpdateCount: number;
+    customTableReady: boolean;
     unconfirmedGroups: string[];
     sampleChanges: Array<{
       sku: string;
@@ -193,7 +215,6 @@ export function StocktakePanel({
     }>;
   } | null>(null);
   const [importError, setImportError] = useState("");
-  const [importExcludedUnlistedCount, setImportExcludedUnlistedCount] = useState(0);
   const [importToken, setImportToken] = useState("");
   const [forceOverrideUnconfirmed, setForceOverrideUnconfirmed] = useState(false);
 
@@ -980,13 +1001,71 @@ export function StocktakePanel({
     });
   }, [filteredEntries]);
 
+  const buildEffectiveImportPayload = (
+    baseRows: Array<{ sku: string; site_quantities: Record<string, number | null> }>,
+    candidates: SpecialImportCandidate[]
+  ) => {
+    const mergedStandardRows = [...baseRows];
+    const customItems: Array<{
+      item_kind: "remark_variant" | "unlisted";
+      base_sku: string;
+      spec_summary: string;
+      remark_label: string;
+      nature: string;
+      attribute: string;
+      unit: string;
+      site_quantities: Record<string, number | null>;
+      note: string;
+    }> = [];
+    for (const c of candidates) {
+      if (c.decision === "skip") continue;
+      if (c.decision === "merge_standard" && c.item_kind === "remark_variant" && c.base_sku) {
+        mergedStandardRows.push({
+          sku: c.base_sku,
+          site_quantities: c.site_quantities,
+        });
+      } else {
+        customItems.push({
+          item_kind: c.item_kind,
+          base_sku: c.base_sku,
+          spec_summary: c.spec_summary,
+          remark_label: c.remark_label,
+          nature: c.nature,
+          attribute: c.attribute,
+          unit: c.unit,
+          site_quantities: c.site_quantities,
+          note: c.note,
+        });
+      }
+    }
+    return { mergedStandardRows, customItems };
+  };
+
   const runImportPreview = async (
-    rowsToTest: Array<{ sku: string; site_quantities: Record<string, number | null> }>,
+    baseRows: Array<{ sku: string; site_quantities: Record<string, number | null> }>,
+    candidates: SpecialImportCandidate[],
     blankPolicy: "skip" | "zero"
   ) => {
+    const { mergedStandardRows, customItems } = buildEffectiveImportPayload(baseRows, candidates);
+    if (mergedStandardRows.length === 0 && customItems.length === 0) {
+      setImportPreview({
+        matchedSkuCount: 0,
+        unknownSkus: [],
+        unknownSkuCount: 0,
+        changeCount: 0,
+        unchangedCellCount: 0,
+        skippedBlankCount: 0,
+        customTotalCount: 0,
+        customNewCount: 0,
+        customUpdateCount: 0,
+        customTableReady: true,
+        unconfirmedGroups: [],
+        sampleChanges: [],
+      });
+      return;
+    }
     setImportPreviewLoading(true);
     setImportError("");
-    setImportPreview(null);
     try {
       const res = await fetch("/api/stocktake/import", {
         method: "POST",
@@ -995,7 +1074,8 @@ export function StocktakePanel({
           mode: "preview",
           session_id: activeSession?.id || null,
           blank_policy: blankPolicy,
-          rows: rowsToTest,
+          rows: mergedStandardRows,
+          custom_items: customItems,
         }),
       });
       const json = (await res.json()) as {
@@ -1007,6 +1087,10 @@ export function StocktakePanel({
         changeCount?: number;
         unchangedCellCount?: number;
         skippedBlankCount?: number;
+        customTotalCount?: number;
+        customNewCount?: number;
+        customUpdateCount?: number;
+        customTableReady?: boolean;
         unconfirmedGroups?: string[];
         sampleChanges?: Array<{
           sku: string;
@@ -1028,6 +1112,10 @@ export function StocktakePanel({
         changeCount: json.changeCount ?? 0,
         unchangedCellCount: json.unchangedCellCount ?? 0,
         skippedBlankCount: json.skippedBlankCount ?? 0,
+        customTotalCount: json.customTotalCount ?? 0,
+        customNewCount: json.customNewCount ?? 0,
+        customUpdateCount: json.customUpdateCount ?? 0,
+        customTableReady: json.customTableReady ?? true,
         unconfirmedGroups: json.unconfirmedGroups ?? [],
         sampleChanges: json.sampleChanges ?? [],
       });
@@ -1087,74 +1175,220 @@ export function StocktakePanel({
         return;
       }
 
-      const parsed: Array<{ sku: string; site_quantities: Record<string, number | null> }> = [];
-      let excludedUnlisted = 0;
-      for (const r of rawRows) {
+      const parsedStandard: Array<{ sku: string; site_quantities: Record<string, number | null> }> =
+        [];
+      const parsedSpecial: SpecialImportCandidate[] = [];
+
+      for (let idx = 0; idx < rawRows.length; idx++) {
+        const r = rawRows[idx];
         const sku = String(r["產品編號"] ?? r["SKU"] ?? r["sku"] ?? "").trim();
-        if (sku === "(臨時新品)") {
-          excludedUnlisted += 1;
-          continue;
-        }
-        if (!sku) continue;
+        const specText = String(r["產品規格"] ?? r["臨時新品品名規格"] ?? "").trim();
+        const unitText = String(r["單位"] ?? "只").trim() || "只";
+        const natureText = String(r["類別"] ?? "").trim();
+        const attrText = String(r["屬性"] ?? "").trim();
+        const rawRemarkCol = String(r["品項備註"] ?? "").trim();
+        const rawNoteDetail = String(r["算式與備註明細"] ?? r["備註彙整"] ?? r["盤點備註"] ?? "").trim();
+        const { manualNote } = parseStocktakeNote(rawRemarkCol);
+
         const sq: Record<string, number | null> = {};
+        let rowTotal = 0;
+        let hasAnyQty = false;
         for (const { col, siteCode } of siteColPairs) {
           const rawVal = r[col];
           if (rawVal === "" || rawVal === null || rawVal === undefined) {
             sq[siteCode] = null;
           } else {
             const num = Number(String(rawVal).replace(/,/g, "").trim());
-            sq[siteCode] = Number.isFinite(num) ? Math.max(0, Math.round(num)) : null;
+            if (Number.isFinite(num)) {
+              const clamped = Math.max(0, Math.round(num));
+              sq[siteCode] = clamped;
+              rowTotal += clamped;
+              hasAnyQty = true;
+            } else {
+              sq[siteCode] = null;
+            }
           }
         }
-        parsed.push({ sku, site_quantities: sq });
+
+        const isUnlistedRow = sku === "(臨時新品)" || (!sku && Boolean(specText));
+        if (isUnlistedRow) {
+          if (!specText || !hasAnyQty) continue;
+          parsedSpecial.push({
+            id: `xls_unl_${idx}_${specText}`,
+            item_kind: "unlisted",
+            base_sku: "",
+            spec_summary: specText,
+            remark_label: manualNote,
+            nature: natureText,
+            attribute: attrText,
+            unit: unitText,
+            site_quantities: sq,
+            total_qty: rowTotal,
+            note: rawNoteDetail,
+            decision: "custom",
+          });
+          continue;
+        }
+        if (!sku) continue;
+
+        if (manualNote && hasAnyQty) {
+          // 有填寫「品項備註」的正式產編列：自動歸為特殊備註品候選，供預覽選擇分流（預設併入客製／特殊庫存）
+          parsedSpecial.push({
+            id: `xls_var_${idx}_${sku}_${manualNote}`,
+            item_kind: "remark_variant",
+            base_sku: sku,
+            spec_summary: specText || sku,
+            remark_label: manualNote,
+            nature: natureText,
+            attribute: attrText,
+            unit: unitText,
+            site_quantities: sq,
+            total_qty: rowTotal,
+            note: rawNoteDetail,
+            decision: "custom",
+          });
+          continue;
+        }
+
+        parsedStandard.push({ sku, site_quantities: sq });
       }
 
-      setImportExcludedUnlistedCount(excludedUnlisted);
-      setImportRows(parsed);
+      setImportRows(parsedStandard);
+      setSpecialCandidates(parsedSpecial);
       setImportToken(`xls_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
-      await runImportPreview(parsed, importBlankPolicy);
+      await runImportPreview(parsedStandard, parsedSpecial, importBlankPolicy);
     } catch {
       setImportError("讀取 Excel 失敗，請確認檔案為 .xlsx 格式");
     }
   };
 
   const handleUseCurrentSessionForImport = async () => {
-    // 使用本批次完整盤點紀錄（不受畫面上方搜尋字影響），並自動排除未建檔臨時新品
-    const skuSiteMap = new Map<string, Record<string, number>>();
-    const unlistedKeys = new Set<string>();
+    // 使用本批次完整盤點紀錄（不受搜尋欄過濾影響），自動分流：標準正式品項 vs 特殊備註品／臨時新品
+    const standardSkuSiteMap = new Map<string, Record<string, number>>();
+    const specialAggMap = new Map<
+      string,
+      {
+        item_kind: "remark_variant" | "unlisted";
+        base_sku: string;
+        spec_summary: string;
+        remark_label: string;
+        nature: string;
+        attribute: string;
+        unit: string;
+        siteQtys: Record<string, number>;
+        totalQty: number;
+        rawNotes: string[];
+      }
+    >();
+
     for (const e of entries) {
-      if (e.is_unlisted || !e.sku) {
-        unlistedKeys.add(e.spec_summary || e.id);
+      const isUnlisted = Boolean(e.is_unlisted || !e.sku);
+      const { key, manualNote, manualNoteKey } = buildStocktakeSummaryKey({
+        isUnlisted,
+        sku: e.sku || "",
+        specSummary: e.spec_summary || "",
+        rawNote: e.note,
+      });
+
+      if (!isUnlisted && !manualNoteKey) {
+        const cur = standardSkuSiteMap.get(e.sku) ?? {};
+        cur[e.site_code] = (cur[e.site_code] ?? 0) + (e.qty ?? 0);
+        standardSkuSiteMap.set(e.sku, cur);
         continue;
       }
-      const cur = skuSiteMap.get(e.sku) ?? {};
-      cur[e.site_code] = (cur[e.site_code] ?? 0) + (e.qty ?? 0);
-      skuSiteMap.set(e.sku, cur);
+
+      let sp = specialAggMap.get(key);
+      if (!sp) {
+        sp = {
+          item_kind: isUnlisted ? "unlisted" : "remark_variant",
+          base_sku: isUnlisted ? "" : e.sku,
+          spec_summary: e.spec_summary || e.sku,
+          remark_label: manualNote,
+          nature: e.nature || "",
+          attribute: e.attribute || "",
+          unit: e.unit || "只",
+          siteQtys: {},
+          totalQty: 0,
+          rawNotes: [],
+        };
+        specialAggMap.set(key, sp);
+      }
+      const qVal = Number(e.qty ?? 0);
+      sp.siteQtys[e.site_code] = (sp.siteQtys[e.site_code] ?? 0) + qVal;
+      sp.totalQty += qVal;
+      const rn = (e.note || "").trim();
+      if (rn && !sp.rawNotes.includes(rn)) sp.rawNotes.push(rn);
     }
-    const rows = Array.from(skuSiteMap.entries()).map(([sku, siteQtys]) => {
+
+    const rows = Array.from(standardSkuSiteMap.entries()).map(([sku, siteQtys]) => {
       const sq: Record<string, number | null> = {};
       for (const s of activeSites) {
         sq[s.code] = s.code in siteQtys ? siteQtys[s.code] : null;
       }
       return { sku, site_quantities: sq };
     });
-    setImportExcludedUnlistedCount(unlistedKeys.size);
-    if (rows.length === 0) {
-      setImportError(
-        unlistedKeys.size > 0
-          ? `本批次僅有 ${unlistedKeys.size} 項未建檔臨時新品（已自動排除），尚無已綁定正式產編的盤點紀錄`
-          : "目前盤點批次尚無已綁定產編的盤點紀錄"
-      );
+
+    const candidates: SpecialImportCandidate[] = Array.from(specialAggMap.entries())
+      .sort(([, a], [, b]) => {
+        if (a.item_kind !== b.item_kind) return a.item_kind === "remark_variant" ? -1 : 1;
+        return (a.base_sku || a.spec_summary).localeCompare(b.base_sku || b.spec_summary, "zh-Hant");
+      })
+      .map(([k, sp]) => {
+        const sq: Record<string, number | null> = {};
+        for (const s of activeSites) {
+          sq[s.code] = s.code in sp.siteQtys ? sp.siteQtys[s.code] : null;
+        }
+        return {
+          id: `sess_${k}`,
+          item_kind: sp.item_kind,
+          base_sku: sp.base_sku,
+          spec_summary: sp.spec_summary,
+          remark_label: sp.remark_label,
+          nature: sp.nature,
+          attribute: sp.attribute,
+          unit: sp.unit,
+          site_quantities: sq,
+          total_qty: sp.totalQty,
+          note: sp.rawNotes.join("；"),
+          decision: "custom",
+        };
+      });
+
+    if (rows.length === 0 && candidates.length === 0) {
+      setImportError("目前盤點批次尚無任何盤點紀錄");
       return;
     }
-    setImportSourceName(`本批次盤點統整（${rows.length} 品項）`);
+    setImportSourceName(
+      `本批次盤點統整（標準 ${rows.length} 品項${
+        candidates.length > 0 ? ` ＋ 特殊／臨時 ${candidates.length} 項` : ""
+      }）`
+    );
     setImportRows(rows);
+    setSpecialCandidates(candidates);
     setImportToken(`sess_${activeSession?.id || "cur"}_${Date.now()}`);
-    await runImportPreview(rows, importBlankPolicy);
+    await runImportPreview(rows, candidates, importBlankPolicy);
+  };
+
+  const handleChangeSpecialDecision = (candidateId: string, nextDecision: SpecialImportDecision) => {
+    const nextCandidates = specialCandidates.map((c) =>
+      c.id === candidateId ? { ...c, decision: nextDecision } : c
+    );
+    setSpecialCandidates(nextCandidates);
+    void runImportPreview(importRows, nextCandidates, importBlankPolicy);
+  };
+
+  const handleBulkSpecialDecision = (nextDecision: "custom" | "skip") => {
+    const nextCandidates = specialCandidates.map((c) => ({ ...c, decision: nextDecision }));
+    setSpecialCandidates(nextCandidates);
+    void runImportPreview(importRows, nextCandidates, importBlankPolicy);
   };
 
   const handleApplyImport = async () => {
-    if (importRows.length === 0) return;
+    const { mergedStandardRows, customItems } = buildEffectiveImportPayload(
+      importRows,
+      specialCandidates
+    );
+    if (mergedStandardRows.length === 0 && customItems.length === 0) return;
     setImportApplying(true);
     setImportError("");
     try {
@@ -1167,13 +1401,15 @@ export function StocktakePanel({
           import_token: importToken || undefined,
           blank_policy: importBlankPolicy,
           force_override_unconfirmed: forceOverrideUnconfirmed,
-          rows: importRows,
+          rows: mergedStandardRows,
+          custom_items: customItems,
         }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
         error?: string;
         appliedCount?: number;
+        customAppliedCount?: number;
         skippedBlankCount?: number;
         errorCount?: number;
         errors?: string[];
@@ -1184,9 +1420,9 @@ export function StocktakePanel({
       }
       if ((json.errorCount ?? 0) > 0) {
         setImportError(
-          `已寫入 ${json.appliedCount ?? 0} 筆，另有 ${json.errorCount} 筆失敗（例：${
-            json.errors?.[0] || "寫入錯誤"
-          }）。本批次尚未鎖定，可直接再次點擊確認併入重試失敗項目（已成功項目不會重複入帳）。`
+          `已寫入正式 ${json.appliedCount ?? 0} 筆、客製／特殊 ${json.customAppliedCount ?? 0} 項，另有 ${
+            json.errorCount
+          } 筆失敗（例：${json.errors?.[0] || "寫入錯誤"}）。本批次尚未鎖定，可直接再次點擊確認併入重試失敗項目。`
         );
         onInventoryApplied();
         return;
@@ -1194,7 +1430,11 @@ export function StocktakePanel({
       setImportOpen(false);
       setBanner({
         kind: "ok",
-        text: `已成功併入正式庫存（更新 ${json.appliedCount ?? 0} 筆廠區庫存，略過空白 ${json.skippedBlankCount ?? 0} 格）`,
+        text: `已成功併入庫存（正式 ${json.appliedCount ?? 0} 筆廠區異動${
+          (json.customAppliedCount ?? 0) > 0
+            ? `、客製／特殊品 ${json.customAppliedCount} 項`
+            : ""
+        }）`,
       });
       onInventoryApplied();
       void loadData();
@@ -1379,10 +1619,10 @@ export function StocktakePanel({
                     type="button"
                     onClick={() => {
                       setImportRows([]);
+                      setSpecialCandidates([]);
                       setImportSourceName("");
                       setImportPreview(null);
                       setImportError("");
-                      setImportExcludedUnlistedCount(0);
                       setImportToken(`imp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`);
                       setImportBlankPolicy("skip");
                       setForceOverrideUnconfirmed(false);
@@ -2867,7 +3107,8 @@ export function StocktakePanel({
               disabled={
                 importApplying ||
                 !importPreview ||
-                importPreview.changeCount === 0 ||
+                (importPreview.changeCount === 0 && importPreview.customTotalCount === 0) ||
+                (importPreview.customTotalCount > 0 && !importPreview.customTableReady) ||
                 (importPreview.unconfirmedGroups.length > 0 &&
                   !(isAdmin && forceOverrideUnconfirmed))
               }
@@ -2875,7 +3116,11 @@ export function StocktakePanel({
               className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
             >
               {importApplying && <Loader2 className="h-3 w-3 animate-spin" />}
-              確認併入正式庫存 ({importPreview?.changeCount ?? 0} 筆異動)
+              確認併入庫存（正式 {importPreview?.changeCount ?? 0} 筆
+              {(importPreview?.customTotalCount ?? 0) > 0
+                ? ` ＋ 客製/特殊 ${importPreview?.customTotalCount} 項`
+                : ""}
+              ）
             </button>
           </>
         }
@@ -2936,7 +3181,9 @@ export function StocktakePanel({
                   checked={importBlankPolicy === "skip"}
                   onChange={() => {
                     setImportBlankPolicy("skip");
-                    if (importRows.length > 0) void runImportPreview(importRows, "skip");
+                    if (importRows.length > 0 || specialCandidates.length > 0) {
+                      void runImportPreview(importRows, specialCandidates, "skip");
+                    }
                   }}
                 />
                 <span className="font-bold text-[var(--primary)]">略過不動（推薦）</span>
@@ -2948,7 +3195,9 @@ export function StocktakePanel({
                   checked={importBlankPolicy === "zero"}
                   onChange={() => {
                     setImportBlankPolicy("zero");
-                    if (importRows.length > 0) void runImportPreview(importRows, "zero");
+                    if (importRows.length > 0 || specialCandidates.length > 0) {
+                      void runImportPreview(importRows, specialCandidates, "zero");
+                    }
                   }}
                 />
                 <span>視為 0（歸零）</span>
@@ -2999,9 +3248,114 @@ export function StocktakePanel({
                 </div>
               )}
 
-              {importExcludedUnlistedCount > 0 && (
-                <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/60 px-3 py-2 text-[11px] font-medium text-[var(--site-js1-text)]">
-                  已自動排除 <strong>{importExcludedUnlistedCount}</strong> 項「現場未建檔臨時新品」（僅留存於盤點紀錄與 Excel 備查，不會寫入正式產編與庫存）。
+              {importPreview.customTotalCount > 0 && !importPreview.customTableReady && (
+                <div className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+                  偵測到尚未建立「客製／特殊品庫存」資料表，請先在 Supabase SQL Editor 執行{" "}
+                  <code className="font-mono">021_custom_inventory_items.sql</code>{" "}
+                  後方可併入客製／特殊品項目（或先將下方項目設為略過）。
+                </div>
+              )}
+
+              {specialCandidates.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50/55 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-amber-950">
+                        特殊備註品與臨時新品去向確認（共 {specialCandidates.length} 項）
+                      </div>
+                      <div className="text-[10px] text-amber-900/80">
+                        預設併入獨立的「客製／特殊品庫存」（會於廠房庫存同屏搜尋顯示、不混入標準產編數量）；若為純架位備註可選「併回標準產編」，誤盤可選「略過」。
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleBulkSpecialDecision("custom")}
+                        className="rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        全部併入客製
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleBulkSpecialDecision("skip")}
+                        className="rounded-md border border-[var(--border)] bg-white px-2 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
+                      >
+                        全部略過
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="max-h-52 overflow-y-auto rounded-lg border border-amber-200 bg-[var(--card)] divide-y divide-[var(--border)] scrollbar-thin">
+                    {specialCandidates.map((c) => {
+                      const siteText = activeSites
+                        .filter((s) => c.site_quantities[s.code] !== null && c.site_quantities[s.code] !== undefined)
+                        .map((s) => `${s.name}:${c.site_quantities[s.code]}`)
+                        .join(" · ");
+                      return (
+                        <div
+                          key={c.id}
+                          className={`px-2.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] ${
+                            c.decision === "skip" ? "opacity-55 bg-[var(--secondary)]/40" : ""
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  c.item_kind === "remark_variant"
+                                    ? "bg-amber-100 text-amber-900"
+                                    : "bg-indigo-100 text-indigo-900"
+                                }`}
+                              >
+                                {c.item_kind === "remark_variant" ? "特殊規格" : "臨時新品"}
+                              </span>
+                              {c.base_sku && (
+                                <span className="font-mono font-bold text-[var(--foreground)]">
+                                  {c.base_sku}
+                                </span>
+                              )}
+                              <span className="font-semibold text-[var(--foreground)] truncate max-w-[260px]">
+                                {c.spec_summary}
+                              </span>
+                              {c.remark_label && (
+                                <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                                  備註：{c.remark_label}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                              {siteText || `合計 ${c.total_qty}`} {c.unit}
+                            </div>
+                          </div>
+
+                          <select
+                            value={c.decision}
+                            onChange={(e) =>
+                              handleChangeSpecialDecision(
+                                c.id,
+                                e.target.value as SpecialImportDecision
+                              )
+                            }
+                            className="h-7 shrink-0 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-[11px] font-bold text-[var(--foreground)]"
+                          >
+                            <option value="custom">併入客製／特殊庫存</option>
+                            {c.item_kind === "remark_variant" && c.base_sku && (
+                              <option value="merge_standard">併回標準產編庫存</option>
+                            )}
+                            <option value="skip">略過不入庫</option>
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {importPreview.customTotalCount > 0 && importPreview.customTableReady && (
+                <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/55 px-3 py-2 text-[11px] font-medium text-[var(--site-js1-text)]">
+                  本次將寫入 <strong>{importPreview.customTotalCount}</strong> 項客製／特殊品庫存（新增{" "}
+                  <strong>{importPreview.customNewCount}</strong> 項、覆蓋更新既有{" "}
+                  <strong>{importPreview.customUpdateCount}</strong> 項），並同步於「廠房庫存」搜尋顯示。
                 </div>
               )}
 

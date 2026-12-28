@@ -73,3 +73,36 @@ export function buildStocktakeSummaryKey(params: {
     ...parsed,
   };
 }
+
+/**
+ * 產生客製／特殊品庫存（custom_inventory_items）的唯一去重鍵：
+ * - 同產編特殊規格品：`VAR::${baseSku}::${remarkKey}`
+ * - 未建檔臨時新品：`UNL::${specSummary.toUpperCase()}::${remarkKey}`
+ */
+export function buildCustomInventoryDedupKey(params: {
+  itemKind: "remark_variant" | "unlisted";
+  baseSku?: string;
+  specSummary: string;
+  remarkLabel?: string;
+}): {
+  dedupKey: string;
+  remarkLabel: string;
+  remarkKey: string;
+} {
+  const remarkLabel = (params.remarkLabel ?? "").trim();
+  const remarkKey = remarkLabel.replace(/\s+/g, " ").trim().toUpperCase();
+  if (params.itemKind === "remark_variant") {
+    const sku = (params.baseSku ?? "").trim();
+    return {
+      dedupKey: `VAR::${sku}::${remarkKey}`,
+      remarkLabel,
+      remarkKey,
+    };
+  }
+  const normSpec = (params.specSummary ?? "").replace(/\s+/g, " ").trim().toUpperCase();
+  return {
+    dedupKey: `UNL::${normSpec}::${remarkKey}`,
+    remarkLabel,
+    remarkKey,
+  };
+}

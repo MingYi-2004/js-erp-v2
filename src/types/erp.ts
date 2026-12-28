@@ -732,6 +732,26 @@ export interface StocktakeEntryLogItem {
   created_at: string;
 }
 
+export interface CustomInventoryItem {
+  id: string;
+  item_kind: "remark_variant" | "unlisted";
+  dedup_key: string;
+  base_sku: string;
+  spec_summary: string;
+  remark_label: string;
+  remark_key: string;
+  nature: string;
+  attribute: string;
+  unit: string;
+  site_quantities: Record<string, number>;
+  total_qty: number;
+  source_session_id: string | null;
+  note: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export type NavTabId =
   | "catalog"
   | "inventory"

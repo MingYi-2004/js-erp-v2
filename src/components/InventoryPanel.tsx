@@ -18,14 +18,18 @@ import {
   ArrowUp,
   ArrowDown,
   RotateCcw,
+  Trash2,
+  Sparkles,
 } from "lucide-react";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { SafeFormModal } from "@/components/SafeFormModal";
+import { QuantityInput } from "@/components/QuantityInput";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
   type ActiveInventoryItem,
+  type CustomInventoryItem,
   type PendingAuditItem,
   type SiteCode,
   type SiteItem,
@@ -196,6 +200,36 @@ export function InventoryPanel({
   const [q, setQ] = useState("");
   const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
   const [alertOnly, setAlertOnly] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<"all" | "custom">("all");
+
+  // 客製／特殊備註庫存（非標準品）
+  const [customItems, setCustomItems] = useState<CustomInventoryItem[]>([]);
+  const [editingCustomItem, setEditingCustomItem] = useState<CustomInventoryItem | null>(null);
+  const [customActionMode, setCustomActionMode] = useState<"out" | "in" | "edit">("out");
+  const [customActionSite, setCustomActionSite] = useState<SiteCode>("JS1");
+  const [customActionQty, setCustomActionQty] = useState(1);
+  const [customActionReason, setCustomActionReason] = useState("");
+  const [customEditSpec, setCustomEditSpec] = useState("");
+  const [customEditRemark, setCustomEditRemark] = useState("");
+  const [customEditUnit, setCustomEditUnit] = useState("只");
+  const [customEditNote, setCustomEditNote] = useState("");
+  const [customEditSiteQtys, setCustomEditSiteQtys] = useState<Record<string, string>>({});
+  const [customSaving, setCustomSaving] = useState(false);
+  const [customError, setCustomError] = useState("");
+  const [deleteCustomConfirm, setDeleteCustomConfirm] = useState<CustomInventoryItem | null>(null);
+
+  // 手動新增客製／特殊品彈窗
+  const [addCustomOpen, setAddCustomOpen] = useState(false);
+  const [addCustomKind, setAddCustomKind] = useState<"unlisted" | "remark_variant">("unlisted");
+  const [addCustomBaseSku, setAddCustomBaseSku] = useState("");
+  const [addCustomSpec, setAddCustomSpec] = useState("");
+  const [addCustomRemark, setAddCustomRemark] = useState("");
+  const [addCustomUnit, setAddCustomUnit] = useState("只");
+  const [addCustomSite, setAddCustomSite] = useState<SiteCode>("JS1");
+  const [addCustomQty, setAddCustomQty] = useState(1);
+  const [addCustomNote, setAddCustomNote] = useState("");
+  const [addCustomSaving, setAddCustomSaving] = useState(false);
+  const [addCustomError, setAddCustomError] = useState("");
 
   // 盤點待審核清單狀態
   const [auditFilter, setAuditFilter] = useState<"待審核" | "ALL">("待審核");
@@ -313,7 +347,16 @@ export function InventoryPanel({
       if (siteFilter) params.set("site", siteFilter);
       if (alertOnly) params.set("alertOnly", "true");
 
-      const res = await fetch(`/api/inventory?${params.toString()}`, { cache: "no-store" });
+      const customParams = new URLSearchParams();
+      if (q.trim()) customParams.set("q", q.trim());
+      if (siteFilter) customParams.set("site", siteFilter);
+
+      const [res, customRes] = await Promise.all([
+        fetch(`/api/inventory?${params.toString()}`, { cache: "no-store" }),
+        fetch(`/api/custom-inventory?${customParams.toString()}`, { cache: "no-store" }).catch(
+          () => null
+        ),
+      ]);
       const json = (await res.json()) as { items?: ActiveInventoryItem[]; error?: string };
       if (!res.ok) {
         setErrorMsg(json.error || "讀取庫存失敗");
@@ -321,6 +364,10 @@ export function InventoryPanel({
         return;
       }
       setItems(json.items ?? []);
+      if (customRes && customRes.ok) {
+        const customJson = (await customRes.json()) as { items?: CustomInventoryItem[] };
+        setCustomItems(customJson.items ?? []);
+      }
       hasLoadedInvRef.current = true;
     } catch {
       setErrorMsg("連線失敗");
@@ -329,6 +376,140 @@ export function InventoryPanel({
       if (isInitial) setLoading(false);
     }
   }, [q, siteFilter, alertOnly]);
+
+  const openCustomItemModal = (it: CustomInventoryItem) => {
+    const firstNonZeroSite =
+      activeSites.find((s) => (it.site_quantities?.[s.code] ?? 0) > 0)?.code ||
+      activeSites[0]?.code ||
+      "JS1";
+    setEditingCustomItem(it);
+    setCustomActionMode("out");
+    setCustomActionSite(firstNonZeroSite);
+    setCustomActionQty(1);
+    setCustomActionReason("");
+    setCustomEditSpec(it.spec_summary);
+    setCustomEditRemark(it.remark_label || "");
+    setCustomEditUnit(it.unit || "只");
+    setCustomEditNote(it.note || "");
+    const siteMap: Record<string, string> = {};
+    for (const s of activeSites) {
+      siteMap[s.code] = String(it.site_quantities?.[s.code] ?? 0);
+    }
+    setCustomEditSiteQtys(siteMap);
+    setCustomError("");
+  };
+
+  const handleSaveCustomAction = async () => {
+    if (!editingCustomItem) return;
+    setCustomError("");
+    setCustomSaving(true);
+    try {
+      const payload =
+        customActionMode === "edit"
+          ? {
+              id: editingCustomItem.id,
+              mode: "set",
+              spec_summary: customEditSpec.trim(),
+              remark_label: customEditRemark.trim(),
+              unit: customEditUnit.trim() || "只",
+              note: customEditNote.trim(),
+              site_quantities: Object.fromEntries(
+                activeSites.map((s) => [
+                  s.code,
+                  Math.max(0, parseInt(customEditSiteQtys[s.code] || "0", 10) || 0),
+                ])
+              ),
+              reason: customActionReason.trim(),
+            }
+          : {
+              id: editingCustomItem.id,
+              mode: "delta",
+              site_code: customActionSite,
+              delta_qty: customActionMode === "out" ? -Math.abs(customActionQty) : Math.abs(customActionQty),
+              reason: customActionReason.trim(),
+            };
+
+      const res = await fetch("/api/custom-inventory", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setCustomError(json.error || "更新失敗");
+        return;
+      }
+      setEditingCustomItem(null);
+      await fetchInventory();
+      onAuditReviewed?.();
+    } catch {
+      setCustomError("連線失敗");
+    } finally {
+      setCustomSaving(false);
+    }
+  };
+
+  const handleDeleteCustomItem = async () => {
+    if (!deleteCustomConfirm) return;
+    const target = deleteCustomConfirm;
+    setDeleteCustomConfirm(null);
+    try {
+      const res = await fetch(`/api/custom-inventory?id=${encodeURIComponent(target.id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setEditingCustomItem(null);
+        await fetchInventory();
+        onAuditReviewed?.();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCreateCustomItem = async () => {
+    setAddCustomError("");
+    if (addCustomKind === "remark_variant" && !addCustomBaseSku.trim()) {
+      setAddCustomError("請填寫關聯的標準產品編號（如 AA101010）");
+      return;
+    }
+    if (addCustomKind === "remark_variant" && !addCustomRemark.trim()) {
+      setAddCustomError("請填寫特殊規格備註（如 3.0t、3孔）");
+      return;
+    }
+    if (addCustomKind === "unlisted" && !addCustomSpec.trim()) {
+      setAddCustomError("請填寫客製／臨時新品品名規格");
+      return;
+    }
+    setAddCustomSaving(true);
+    try {
+      const res = await fetch("/api/custom-inventory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          item_kind: addCustomKind,
+          base_sku: addCustomKind === "remark_variant" ? addCustomBaseSku.trim() : "",
+          spec_summary: addCustomSpec.trim(),
+          remark_label: addCustomRemark.trim(),
+          unit: addCustomUnit.trim() || "只",
+          site_quantities: { [addCustomSite]: Math.max(0, addCustomQty) },
+          note: addCustomNote.trim(),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setAddCustomError(json.error || "新增失敗");
+        return;
+      }
+      setAddCustomOpen(false);
+      await fetchInventory();
+      onAuditReviewed?.();
+    } catch {
+      setAddCustomError("連線失敗");
+    } finally {
+      setAddCustomSaving(false);
+    }
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -800,7 +981,256 @@ export function InventoryPanel({
     );
   };
 
-  const mobileListFilterValue = alertOnly ? "LOW" : siteFilter;
+  const renderCustomSectionCard = (sectionKey: string) => {
+    const isCollapsed = Boolean(collapsedSections[sectionKey]);
+    return (
+      <div
+        key={sectionKey}
+        className="rounded-xl border border-amber-300/90 bg-[var(--card)] overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/75 px-3.5 py-2 text-xs">
+          <button
+            type="button"
+            onClick={() => toggleSection(sectionKey)}
+            className="flex items-center gap-1.5 text-left font-bold text-amber-950 min-w-0 flex-1"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span className="truncate">
+              客製／特殊備註庫存（非標準品 · {customItems.length} 項）
+            </span>
+          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canStockTx && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAddCustomKind("unlisted");
+                  setAddCustomBaseSku("");
+                  setAddCustomSpec("");
+                  setAddCustomRemark("");
+                  setAddCustomUnit("只");
+                  setAddCustomSite(activeSites[0]?.code || "JS1");
+                  setAddCustomQty(1);
+                  setAddCustomNote("");
+                  setAddCustomError("");
+                  setAddCustomOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+              >
+                <Plus className="h-3 w-3" />
+                新增
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => toggleSection(sectionKey)}
+              className="p-0.5 text-amber-800"
+              aria-label="展開或收合客製與特殊品庫存"
+            >
+              {isCollapsed ? (
+                <ChevronRight className="h-4 w-4" />
+              ) : (
+                <ChevronDown className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {!isCollapsed &&
+          (customItems.length === 0 ? (
+            <div className="py-5 text-center text-xs text-[var(--muted-foreground)]">
+              尚無客製或特殊規格備註庫存（可由半年度盤點匯入，或點右上「+ 新增」建檔）
+            </div>
+          ) : (
+            <>
+              {/* 電腦版表格 */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full table-fixed text-left text-xs">
+                  <colgroup>
+                    <col className="w-[155px]" />
+                    <col />
+                    {activeSites.map((s) => (
+                      <col key={s.code} className="w-[62px]" />
+                    ))}
+                    <col className="w-[70px]" />
+                    <col className="w-[66px]" />
+                  </colgroup>
+                  <thead>
+                    <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                      <th className="px-3 py-2 font-semibold">類別／關聯產編</th>
+                      <th className="px-3 py-2 font-semibold">品名規格與特殊備註</th>
+                      {activeSites.map((s) => (
+                        <th key={s.code} className="px-2 py-2 text-right font-semibold truncate">
+                          {s.name}
+                        </th>
+                      ))}
+                      <th className="px-2 py-2 text-right font-semibold">合計</th>
+                      <th className="px-2 py-2 text-center font-semibold">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {customItems.map((it) => (
+                      <tr
+                        key={it.id}
+                        onClick={() => {
+                          if (canStockTx) openCustomItemModal(it);
+                        }}
+                        className={
+                          canStockTx
+                            ? "cursor-pointer hover:bg-amber-50/45 transition-colors"
+                            : ""
+                        }
+                      >
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                it.item_kind === "remark_variant"
+                                  ? "bg-amber-100 text-amber-900"
+                                  : "bg-indigo-100 text-indigo-900"
+                              }`}
+                            >
+                              {it.item_kind === "remark_variant" ? "特殊規格" : "客製未建檔"}
+                            </span>
+                            <span className="font-mono font-bold text-[var(--foreground)] truncate">
+                              {it.base_sku || "-"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-[var(--foreground)]">
+                              {it.spec_summary}
+                            </span>
+                            {it.remark_label && (
+                              <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                                備註：{it.remark_label}
+                              </span>
+                            )}
+                          </div>
+                          {it.note && it.note !== it.remark_label && (
+                            <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)] truncate">
+                              {it.note}
+                            </div>
+                          )}
+                        </td>
+                        {activeSites.map((s) => (
+                          <td
+                            key={s.code}
+                            className="px-2 py-2.5 text-right font-mono font-semibold text-[var(--foreground)]"
+                          >
+                            {it.site_quantities?.[s.code] ?? 0}
+                          </td>
+                        ))}
+                        <td className="px-2 py-2.5 text-right font-mono font-bold text-amber-900">
+                          {it.total_qty} {it.unit}
+                        </td>
+                        <td className="px-2 py-2.5 text-center">
+                          {canStockTx ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openCustomItemModal(it);
+                              }}
+                              className="whitespace-nowrap rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+                            >
+                              領用／改
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-[var(--muted-foreground)]">-</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 手機版簡潔卡片 */}
+              <div className="md:hidden p-2.5 space-y-2">
+                {customItems.map((it) => (
+                  <div
+                    key={it.id}
+                    onClick={() => {
+                      if (canStockTx) openCustomItemModal(it);
+                    }}
+                    className="rounded-xl border border-amber-200 bg-[var(--background)] p-2.5 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              it.item_kind === "remark_variant"
+                                ? "bg-amber-100 text-amber-900"
+                                : "bg-indigo-100 text-indigo-900"
+                            }`}
+                          >
+                            {it.item_kind === "remark_variant" ? "特殊規格" : "客製未建檔"}
+                          </span>
+                          {it.base_sku && (
+                            <span className="font-mono text-xs font-bold text-[var(--foreground)]">
+                              {it.base_sku}
+                            </span>
+                          )}
+                          {it.remark_label && (
+                            <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                              備註：{it.remark_label}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] font-semibold text-[var(--foreground)]">
+                          {it.spec_summary}
+                        </p>
+                      </div>
+                      {canStockTx && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openCustomItemModal(it);
+                          }}
+                          className="shrink-0 whitespace-nowrap rounded-md border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900"
+                        >
+                          異動
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className={`grid gap-1.5 text-center text-[11px] ${
+                        activeSites.length <= 3 ? "grid-cols-4" : "grid-cols-3"
+                      }`}
+                    >
+                      {activeSites.map((s) => (
+                        <div
+                          key={s.code}
+                          className={`rounded border py-1 ${getSiteBadgeClass(s.code, activeSites)}`}
+                        >
+                          <div className="text-[10px] truncate px-1">{s.name}</div>
+                          <div className="font-mono font-bold">
+                            {it.site_quantities?.[s.code] ?? 0}
+                          </div>
+                        </div>
+                      ))}
+                      <div className="rounded border border-amber-300 bg-amber-50 py-1">
+                        <div className="text-[10px] text-amber-800">合計</div>
+                        <div className="font-mono font-bold text-amber-950">
+                          {it.total_qty}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ))}
+      </div>
+    );
+  };
+
+  const mobileListFilterValue =
+    sourceFilter === "custom" ? "CUSTOM" : alertOnly ? "LOW" : siteFilter;
 
   return (
     <div className="space-y-2.5 md:space-y-3">
@@ -916,9 +1346,15 @@ export function InventoryPanel({
                 onChange={(e) => {
                   const v = e.target.value;
                   if (v === "LOW") {
+                    setSourceFilter("all");
                     setAlertOnly(true);
                     setSiteFilter("");
+                  } else if (v === "CUSTOM") {
+                    setAlertOnly(false);
+                    setSiteFilter("");
+                    setSourceFilter("custom");
                   } else {
+                    setSourceFilter("all");
                     setAlertOnly(false);
                     setSiteFilter(v as SiteCode | "");
                   }
@@ -933,6 +1369,7 @@ export function InventoryPanel({
                   </option>
                 ))}
                 <option value="LOW">低庫存 ({alertCount})</option>
+                <option value="CUSTOM">客製／特殊 ({customItems.length})</option>
               </select>
             ) : (
               <div className="md:hidden flex items-center gap-1 min-w-0 flex-1 justify-end">
@@ -1029,7 +1466,10 @@ export function InventoryPanel({
 
             <button
               type="button"
-              onClick={() => setAlertOnly((v) => !v)}
+              onClick={() => {
+                setAlertOnly((v) => !v);
+                setSourceFilter("all");
+              }}
               className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                 alertOnly
                   ? "border-[var(--error)] bg-[var(--error)] text-white"
@@ -1038,6 +1478,22 @@ export function InventoryPanel({
             >
               <AlertTriangle className="h-3 w-3" />
               低庫存 ({alertCount})
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAlertOnly(false);
+                setSourceFilter((prev) => (prev === "custom" ? "all" : "custom"));
+              }}
+              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                sourceFilter === "custom"
+                  ? "border-amber-600 bg-amber-600 text-white"
+                  : "border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100"
+              }`}
+            >
+              <Sparkles className="h-3 w-3" />
+              客製／特殊品 ({customItems.length})
             </button>
           </div>
         ) : (
@@ -1252,7 +1708,7 @@ export function InventoryPanel({
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入中...
         </div>
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && customItems.length === 0 && sourceFilter !== "custom" ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Package className="h-7 w-7 opacity-40" />
           <span>尚無在庫品項</span>
@@ -1269,11 +1725,41 @@ export function InventoryPanel({
         </div>
       ) : viewMode === "list" ? (
         <div className="space-y-3">
-          {mainSections.map((sec) => renderSectionCard(`list_${sec.title}`, sec.title, sec.rows))}
+          {sourceFilter === "custom" ? (
+            renderCustomSectionCard("list_custom")
+          ) : (
+            <>
+              {!alertOnly &&
+                customItems.length > 0 &&
+                mainSections.every((s) => s.rows.length === 0) &&
+                renderCustomSectionCard("list_custom_top")}
+              {mainSections.map((sec) => renderSectionCard(`list_${sec.title}`, sec.title, sec.rows))}
+              {!alertOnly &&
+                customItems.length > 0 &&
+                mainSections.some((s) => s.rows.length > 0) &&
+                renderCustomSectionCard("list_custom")}
+            </>
+          )}
         </div>
       ) : viewMode === "accessories" ? (
         <div className="space-y-3">
-          {accessorySections.map((sec) => renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows))}
+          {sourceFilter === "custom" ? (
+            renderCustomSectionCard("acc_custom")
+          ) : (
+            <>
+              {!alertOnly &&
+                customItems.length > 0 &&
+                accessorySections.every((s) => s.rows.length === 0) &&
+                renderCustomSectionCard("acc_custom_top")}
+              {accessorySections.map((sec) =>
+                renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows)
+              )}
+              {!alertOnly &&
+                customItems.length > 0 &&
+                accessorySections.some((s) => s.rows.length > 0) &&
+                renderCustomSectionCard("acc_custom")}
+            </>
+          )}
         </div>
       ) : (
         /* 方案 A 矩陣視角：預設線架/線槽/燈槽 3 張，每張內建子分類切換膠囊，且支援個人自訂「+ 新增視窗」 */
@@ -1592,6 +2078,393 @@ export function InventoryPanel({
           </div>
         </div>
       </SafeFormModal>
+
+      {/* 客製／特殊備註庫存：領出／補入／編輯彈窗 */}
+      <SafeFormModal
+        open={Boolean(editingCustomItem)}
+        title="客製／特殊品庫存管理"
+        subtitle={
+          editingCustomItem
+            ? editingCustomItem.item_kind === "remark_variant"
+              ? `同編特殊規格 · 關聯產編 ${editingCustomItem.base_sku}`
+              : "現場客製未建檔品項"
+            : undefined
+        }
+        closeOnBackdropClick
+        onClose={() => setEditingCustomItem(null)}
+        maxWidthClass="max-w-md"
+        footer={
+          editingCustomItem && (
+            <div className="flex w-full items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteCustomConfirm(editingCustomItem)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                歸零移除
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingCustomItem(null)}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={customSaving}
+                  onClick={() => void handleSaveCustomAction()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+                >
+                  {customSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {customActionMode === "out"
+                    ? "確認領出"
+                    : customActionMode === "in"
+                    ? "確認補入"
+                    : "儲存修改"}
+                </button>
+              </div>
+            </div>
+          )
+        }
+      >
+        {editingCustomItem && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-1.5">
+              <div className="font-bold text-sm text-[var(--foreground)]">
+                {editingCustomItem.spec_summary}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                {editingCustomItem.base_sku && (
+                  <span className="font-mono font-bold text-[var(--muted-foreground)]">
+                    {editingCustomItem.base_sku}
+                  </span>
+                )}
+                {editingCustomItem.remark_label && (
+                  <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                    備註：{editingCustomItem.remark_label}
+                  </span>
+                )}
+                <span className="font-mono font-bold text-amber-900">
+                  現有總數：{editingCustomItem.total_qty} {editingCustomItem.unit}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: "out", label: "領出扣除" },
+                  { id: "in", label: "補入增加" },
+                  { id: "edit", label: "修正數量／備註" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setCustomActionMode(tab.id);
+                    setCustomError("");
+                  }}
+                  className={`rounded-lg border py-1.5 text-xs font-bold transition-colors ${
+                    customActionMode === tab.id
+                      ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {customActionMode !== "edit" ? (
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block font-semibold">操作廠區</label>
+                  <select
+                    value={customActionSite}
+                    onChange={(e) => setCustomActionSite(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-bold"
+                  >
+                    {activeSites.map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.name}（目前 {editingCustomItem.site_quantities?.[s.code] ?? 0}{" "}
+                        {editingCustomItem.unit}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">
+                    {customActionMode === "out" ? "領出數量" : "補入數量"}
+                  </label>
+                  <QuantityInput
+                    size="md"
+                    min={1}
+                    value={customActionQty}
+                    rightLabel={editingCustomItem.unit}
+                    onChange={setCustomActionQty}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">事由／客戶備註（選填）</label>
+                  <input
+                    type="text"
+                    value={customActionReason}
+                    onChange={(e) => setCustomActionReason(e.target.value)}
+                    placeholder="例如：客戶現場領用、補切餘料"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block font-semibold">品名規格</label>
+                  <input
+                    type="text"
+                    value={customEditSpec}
+                    onChange={(e) => setCustomEditSpec(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                  />
+                </div>
+                <div className="grid grid-cols-[1fr_84px] gap-2">
+                  <div>
+                    <label className="mb-1 block font-semibold">特殊規格備註</label>
+                    <input
+                      type="text"
+                      value={customEditRemark}
+                      onChange={(e) => setCustomEditRemark(e.target.value)}
+                      placeholder="如 3.0、3孔"
+                      className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-semibold">單位</label>
+                    <input
+                      type="text"
+                      value={customEditUnit}
+                      onChange={(e) => setCustomEditUnit(e.target.value)}
+                      className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {activeSites.map((s) => (
+                    <div key={s.code}>
+                      <label className="mb-1 block text-[11px] font-semibold truncate">
+                        {s.name}
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={customEditSiteQtys[s.code] ?? "0"}
+                        onChange={(e) =>
+                          setCustomEditSiteQtys((prev) => ({
+                            ...prev,
+                            [s.code]: e.target.value.replace(/[^0-9]/g, ""),
+                          }))
+                        }
+                        className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-right font-mono text-xs font-bold"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">補充說明／儲位</label>
+                  <input
+                    type="text"
+                    value={customEditNote}
+                    onChange={(e) => setCustomEditNote(e.target.value)}
+                    placeholder="選填"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+
+            {customError && (
+              <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-[11px] font-semibold text-[var(--error)]">
+                {customError}
+              </div>
+            )}
+          </div>
+        )}
+      </SafeFormModal>
+
+      {/* 手動新增客製／特殊品彈窗 */}
+      <SafeFormModal
+        open={addCustomOpen}
+        title="新增客製／特殊備註庫存"
+        subtitle="不影響正式產編與標準品數量，倉管搜尋時一併顯示"
+        closeOnBackdropClick
+        onClose={() => setAddCustomOpen(false)}
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setAddCustomOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={addCustomSaving}
+              onClick={() => void handleCreateCustomItem()}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {addCustomSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+              建立庫存
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setAddCustomKind("unlisted")}
+              className={`rounded-lg border py-2 font-bold ${
+                addCustomKind === "unlisted"
+                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "border-[var(--border)] bg-[var(--background)]"
+              }`}
+            >
+              客製未建檔新品
+            </button>
+            <button
+              type="button"
+              onClick={() => setAddCustomKind("remark_variant")}
+              className={`rounded-lg border py-2 font-bold ${
+                addCustomKind === "remark_variant"
+                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                  : "border-[var(--border)] bg-[var(--background)]"
+              }`}
+            >
+              同產編特殊規格品
+            </button>
+          </div>
+
+          {addCustomKind === "remark_variant" && (
+            <div>
+              <label className="mb-1 block font-semibold">關聯標準產編（必填）</label>
+              <input
+                type="text"
+                value={addCustomBaseSku}
+                onChange={(e) => setAddCustomBaseSku(e.target.value)}
+                placeholder="例如：AA101010"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 font-mono text-xs"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="mb-1 block font-semibold">
+              {addCustomKind === "remark_variant"
+                ? "品名規格（留空自動帶入標準產編品名）"
+                : "品名規格（必填）"}
+            </label>
+            <input
+              type="text"
+              value={addCustomSpec}
+              onChange={(e) => setAddCustomSpec(e.target.value)}
+              placeholder="例如：紅銅 接地銅片"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+            />
+          </div>
+
+          <div className="grid grid-cols-[1fr_84px] gap-2">
+            <div>
+              <label className="mb-1 block font-semibold">
+                特殊規格備註{addCustomKind === "remark_variant" ? "（必填）" : "（選填）"}
+              </label>
+              <input
+                type="text"
+                value={addCustomRemark}
+                onChange={(e) => setAddCustomRemark(e.target.value)}
+                placeholder="例如：3.0t、3孔、14勾"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">單位</label>
+              <select
+                value={addCustomUnit}
+                onChange={(e) => setAddCustomUnit(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold"
+              >
+                {["只", "支", "片", "組", "個", "包", "盒", "米"].map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block font-semibold">所在廠區</label>
+              <select
+                value={addCustomSite}
+                onChange={(e) => setAddCustomSite(e.target.value)}
+                className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-bold"
+              >
+                {activeSites.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">數量</label>
+              <QuantityInput
+                size="md"
+                min={0}
+                value={addCustomQty}
+                rightLabel={addCustomUnit}
+                onChange={setAddCustomQty}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block font-semibold">儲位／補充說明（選填）</label>
+            <input
+              type="text"
+              value={addCustomNote}
+              onChange={(e) => setAddCustomNote(e.target.value)}
+              placeholder="例如：A區第2層、客製餘料"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
+            />
+          </div>
+
+          {addCustomError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-[11px] font-semibold text-[var(--error)]">
+              {addCustomError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+
+      <NoticeDialog
+        open={Boolean(deleteCustomConfirm)}
+        mode="confirm"
+        title="貼心提醒"
+        message={`確定要歸零並移除客製／特殊品「${deleteCustomConfirm?.spec_summary}${
+          deleteCustomConfirm?.remark_label ? `（${deleteCustomConfirm.remark_label}）` : ""
+        }」嗎？（會留存於稽核紀錄）`}
+        confirmText="確認移除"
+        cancelText="取消"
+        danger
+        onConfirm={() => void handleDeleteCustomItem()}
+        onCancel={() => setDeleteCustomConfirm(null)}
+      />
 
       <NoticeDialog
         open={Boolean(rejectTarget)}
