@@ -724,7 +724,7 @@ export interface StocktakeEntryLogItem {
   id: string;
   session_id: string;
   entry_id: string;
-  action: "新增" | "修正數量" | "抽查確認" | "取消抽查" | "刪除";
+  action: "新增" | "修正數量" | "更換品項" | "更換品項並修正" | "抽查確認" | "取消抽查" | "刪除";
   actor_name: string;
   prev_qty: number | null;
   next_qty: number | null;

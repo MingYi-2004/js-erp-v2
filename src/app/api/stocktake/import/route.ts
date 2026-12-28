@@ -132,7 +132,7 @@ export async function POST(req: NextRequest) {
 
     const unknownSkus: string[] = [];
     const targetBySkuSite = new Map<string, { sku: string; site_code: string; qty: number }>();
-    let matchedSkuCount = 0;
+    const matchedSkuSet = new Set<string>();
     let expandedBomKitCount = 0;
     let skippedBlankCount = 0;
 
@@ -144,7 +144,7 @@ export async function POST(req: NextRequest) {
         if (!unknownSkus.includes(sku)) unknownSkus.push(sku);
         continue;
       }
-      matchedSkuCount += 1;
+      matchedSkuSet.add(sku);
 
       const bomChildren = bomMap.get(sku);
       const isBomKit = Boolean(bomChildren && bomChildren.length > 0);
@@ -229,7 +229,7 @@ export async function POST(req: NextRequest) {
     if (mode === "preview") {
       return NextResponse.json({
         ok: true,
-        matchedSkuCount,
+        matchedSkuCount: matchedSkuSet.size,
         expandedBomKitCount,
         unknownSkus: unknownSkus.slice(0, 50),
         unknownSkuCount: unknownSkus.length,

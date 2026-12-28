@@ -526,6 +526,12 @@ export async function PATCH(req: NextRequest) {
       reason?: string;
       title?: string;
       scope_mode?: "accessories_light" | "all";
+      is_unlisted?: boolean;
+      sku?: string;
+      spec_summary?: string;
+      nature?: string;
+      attribute?: string;
+      unit?: string;
     };
 
     const supabase = getSupabaseServerClient();
@@ -701,12 +707,113 @@ export async function PATCH(req: NextRequest) {
         .toUpperCase();
       const nextNote = body.note !== undefined ? body.note.trim() : entry.note;
 
+      // 允許在組長確認鎖定前（或管理者隨時）修正品名／更換產編／切換臨時新品
+      const hasProductPatch =
+        body.is_unlisted !== undefined ||
+        body.sku !== undefined ||
+        body.spec_summary !== undefined ||
+        body.unit !== undefined;
+
+      let nextIsUnlisted = Boolean(entry.is_unlisted);
+      let nextSku = (entry.sku || "").trim();
+      let nextSpec = (entry.spec_summary || "").trim();
+      let nextNature = (entry.nature || "").trim();
+      let nextAttr = (entry.attribute || "").trim();
+      let nextUnit = (entry.unit || "只").trim() || "只";
+
+      if (hasProductPatch) {
+        nextIsUnlisted =
+          body.is_unlisted !== undefined ? Boolean(body.is_unlisted) : Boolean(entry.is_unlisted);
+        if (!nextIsUnlisted) {
+          const requestedSku = (body.sku !== undefined ? body.sku : entry.sku || "").trim();
+          if (!requestedSku) {
+            return NextResponse.json({ error: "請選擇有效的產品編號" }, { status: 400 });
+          }
+          if (requestedSku !== (entry.sku || "").trim() || Boolean(entry.is_unlisted)) {
+            const [{ data: catRow, error: catErr }, { data: bomHit }] = await Promise.all([
+              supabase
+                .from("product_catalog")
+                .select("sku, spec_summary, nature, attribute, unit")
+                .eq("sku", requestedSku)
+                .eq("is_disabled", false)
+                .maybeSingle(),
+              supabase
+                .from("product_bom")
+                .select("parent_sku")
+                .eq("parent_sku", requestedSku)
+                .limit(1),
+            ]);
+            if (catErr) {
+              return NextResponse.json({ error: catErr.message }, { status: 500 });
+            }
+            if (Array.isArray(bomHit) && bomHit.length > 0) {
+              return NextResponse.json(
+                { error: "線槽組合套件（A / A-）請分別盤點槽體與蓋板單體，不可直接選擇組合套件" },
+                { status: 400 }
+              );
+            }
+            if (!catRow) {
+              return NextResponse.json(
+                { error: `找不到產品編號「${requestedSku}」，請重新搜尋並點選品項` },
+                { status: 400 }
+              );
+            }
+            const c = catRow as {
+              sku: string;
+              spec_summary?: string | null;
+              nature?: string | null;
+              attribute?: string | null;
+              unit?: string | null;
+            };
+            nextSku = c.sku.trim();
+            nextSpec = (c.spec_summary || c.sku).trim();
+            nextNature = (c.nature || "").trim();
+            nextAttr = (c.attribute || "").trim();
+            nextUnit = (c.unit || "只").trim() || "只";
+          }
+        } else {
+          const requestedSpec = (
+            body.spec_summary !== undefined ? body.spec_summary : entry.spec_summary || ""
+          ).trim();
+          if (!requestedSpec) {
+            return NextResponse.json({ error: "請填寫臨時新品品名／規格" }, { status: 400 });
+          }
+          nextSku = "";
+          nextSpec = requestedSpec;
+          nextNature =
+            body.nature !== undefined
+              ? body.nature.trim()
+              : entry.is_unlisted
+                ? (entry.nature || "").trim()
+                : "";
+          nextAttr =
+            body.attribute !== undefined
+              ? body.attribute.trim()
+              : entry.is_unlisted
+                ? (entry.attribute || "").trim()
+                : "";
+          nextUnit = (body.unit !== undefined ? body.unit : entry.unit || "只").trim() || "只";
+        }
+      }
+
+      const itemChanged =
+        nextIsUnlisted !== Boolean(entry.is_unlisted) ||
+        nextSku !== (entry.sku || "").trim() ||
+        nextSpec !== (entry.spec_summary || "").trim() ||
+        nextUnit !== ((entry.unit || "只").trim() || "只");
+
       const { data: updated, error: upErr } = await supabase
         .from("stocktake_entries")
         .update({
           qty: nextQty,
           site_code: nextSite,
           note: nextNote,
+          is_unlisted: nextIsUnlisted,
+          sku: nextSku,
+          spec_summary: nextSpec,
+          nature: nextNature,
+          attribute: nextAttr,
+          unit: nextUnit,
           updated_by: userName,
           updated_at: new Date().toISOString(),
         })
@@ -716,16 +823,33 @@ export async function PATCH(req: NextRequest) {
       if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
 
       const changeNotes: string[] = [];
+      if (itemChanged) {
+        const prevLabel = entry.is_unlisted
+          ? `臨時新品：${entry.spec_summary}`
+          : `${entry.spec_summary} (${entry.sku})`;
+        const nextLabel = nextIsUnlisted
+          ? `臨時新品：${nextSpec}`
+          : `${nextSpec} (${nextSku})`;
+        const unitSuffix = nextUnit !== entry.unit ? `（單位 ${entry.unit}→${nextUnit}）` : "";
+        changeNotes.push(`更換品項：${prevLabel} → ${nextLabel}${unitSuffix}`);
+      }
       if (nextSite !== entry.site_code) changeNotes.push(`廠區 ${entry.site_code}→${nextSite}`);
       if (nextNote !== entry.note) changeNotes.push(`備註：${nextNote || "(清空)"}`);
       if (body.reason?.trim()) changeNotes.push(body.reason.trim());
+
+      const logAction =
+        itemChanged && nextQty === entry.qty
+          ? "更換品項"
+          : itemChanged
+            ? "更換品項並修正"
+            : "修正數量";
 
       await runStocktakeLogBackground(async () => {
         try {
           await supabase.from("stocktake_entry_logs").insert({
             session_id: entry.session_id,
             entry_id: entry.id,
-            action: "修正數量",
+            action: logAction,
             actor_name: userName,
             prev_qty: entry.qty,
             next_qty: nextQty,
@@ -736,7 +860,12 @@ export async function PATCH(req: NextRequest) {
         }
       });
 
-      return NextResponse.json({ ok: true, entry: updated });
+      return NextResponse.json({
+        ok: true,
+        entry: updated,
+        log_action: logAction,
+        log_note: changeNotes.join("｜"),
+      });
     }
 
     if (body.action === "delete_entry") {

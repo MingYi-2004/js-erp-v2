@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { formatShortTime } from "@/lib/taiwanTime";
+import { buildStocktakeSummaryKey } from "@/lib/stocktakeNote";
 import {
   Plus,
   Search,
@@ -140,11 +141,26 @@ export function StocktakePanel({
   const [addError, setAddError] = useState("");
   const skuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 單筆盤點詳情＆修正浮窗（附完整歷史紀錄）
+  // 單筆盤點詳情＆修正浮窗（附完整歷史紀錄與更換品項）
   const [detailEntry, setDetailEntry] = useState<StocktakeEntryItem | null>(null);
   const [detailQty, setDetailQty] = useState(0);
   const [detailSite, setDetailSite] = useState<SiteCode>("JS1");
   const [detailNote, setDetailNote] = useState("");
+  const [detailEditingItem, setDetailEditingItem] = useState(false);
+  const [detailIsUnlisted, setDetailIsUnlisted] = useState(false);
+  const [detailSku, setDetailSku] = useState("");
+  const [detailSpec, setDetailSpec] = useState("");
+  const [detailNature, setDetailNature] = useState("");
+  const [detailAttr, setDetailAttr] = useState("");
+  const [detailUnit, setDetailUnit] = useState("只");
+  const [detailCatFilter, setDetailCatFilter] = useState<
+    "配件" | "燈槽" | "線架" | "線槽" | "全部"
+  >("配件");
+  const [detailSkuQuery, setDetailSkuQuery] = useState("");
+  const [detailSkuResults, setDetailSkuResults] = useState<CatalogItem[]>([]);
+  const [detailSkuSearching, setDetailSkuSearching] = useState(false);
+  const [detailError, setDetailError] = useState("");
+  const detailSkuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [detailSaving, setDetailSaving] = useState(false);
   const [detailLogs, setDetailLogs] = useState<StocktakeEntryLogItem[]>([]);
   const [detailLogsLoading, setDetailLogsLoading] = useState(false);
@@ -268,6 +284,18 @@ export function StocktakePanel({
     setDetailQty(entry.qty);
     setDetailSite(entry.site_code);
     setDetailNote(entry.note || "");
+    setDetailEditingItem(false);
+    setDetailIsUnlisted(Boolean(entry.is_unlisted || !entry.sku));
+    setDetailSku(entry.sku || "");
+    setDetailSpec(entry.spec_summary || "");
+    setDetailNature(entry.nature || "");
+    setDetailAttr(entry.attribute || "");
+    setDetailUnit(entry.unit || "只");
+    setDetailCatFilter(activeSession?.scope_mode === "all" ? "全部" : "配件");
+    setDetailSkuQuery("");
+    setDetailSkuResults([]);
+    setDetailSkuSearching(false);
+    setDetailError("");
     setDetailLogs([]);
     setDetailLogsLoading(true);
     try {
@@ -281,6 +309,45 @@ export function StocktakePanel({
     } finally {
       setDetailLogsLoading(false);
     }
+  };
+
+  const searchDetailCatalog = (
+    text: string,
+    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "全部"
+  ) => {
+    const cat = overrideCat ?? detailCatFilter;
+    setDetailSkuQuery(text);
+    if (overrideCat) setDetailCatFilter(overrideCat);
+    if (detailSkuTimerRef.current) clearTimeout(detailSkuTimerRef.current);
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setDetailSkuResults([]);
+      setDetailSkuSearching(false);
+      return;
+    }
+    detailSkuTimerRef.current = setTimeout(async () => {
+      setDetailSkuSearching(true);
+      try {
+        const params = new URLSearchParams({
+          q: trimmed,
+          pageSize: "25",
+          stockableOnly: "true",
+          smartPrefix: "true",
+          excludeBomKits: "true",
+        });
+        if (cat === "配件") params.set("attribute", "配件");
+        else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {
+          params.set("nature", cat);
+        }
+        const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
+        if (res.ok) {
+          const json = (await res.json()) as { items?: CatalogItem[] };
+          setDetailSkuResults(json.items ?? []);
+        }
+      } finally {
+        setDetailSkuSearching(false);
+      }
+    }, 110);
   };
 
   const openAddModal = () => {
@@ -458,6 +525,15 @@ export function StocktakePanel({
 
   const handleUpdateDetailEntry = async () => {
     if (!detailEntry) return;
+    setDetailError("");
+    if (!detailIsUnlisted && !detailSku.trim()) {
+      setDetailError("請先搜尋並點選要更換的正式產品編號，或勾選「現場未建檔臨時新品」");
+      return;
+    }
+    if (detailIsUnlisted && !detailSpec.trim()) {
+      setDetailError("請輸入臨時新品品名／規格");
+      return;
+    }
     const prevQty = detailEntry.qty;
     setDetailSaving(true);
     try {
@@ -470,35 +546,59 @@ export function StocktakePanel({
           qty: detailQty,
           site_code: detailSite,
           note: detailNote,
+          is_unlisted: detailIsUnlisted,
+          sku: detailIsUnlisted ? "" : detailSku.trim(),
+          spec_summary: detailSpec.trim(),
+          nature: detailNature,
+          attribute: detailAttr,
+          unit: detailUnit.trim() || "只",
         }),
       });
       const json = (await res.json()) as {
         ok?: boolean;
         entry?: StocktakeEntryItem;
+        log_action?: StocktakeEntryLogItem["action"];
+        log_note?: string;
         error?: string;
       };
       if (!res.ok || !json.ok || !json.entry) {
+        setDetailError(json.error || "修正失敗");
         setBanner({ kind: "err", text: json.error || "修正失敗" });
         return;
       }
       const freshEntry = json.entry;
       setEntries((prev) => prev.map((e) => (e.id === freshEntry.id ? freshEntry : e)));
       setDetailEntry(freshEntry);
+      setDetailQty(freshEntry.qty);
+      setDetailSite(freshEntry.site_code);
+      setDetailNote(freshEntry.note || "");
+      setDetailIsUnlisted(Boolean(freshEntry.is_unlisted || !freshEntry.sku));
+      setDetailSku(freshEntry.sku || "");
+      setDetailSpec(freshEntry.spec_summary || "");
+      setDetailNature(freshEntry.nature || "");
+      setDetailAttr(freshEntry.attribute || "");
+      setDetailUnit(freshEntry.unit || "只");
+      setDetailEditingItem(false);
+      setDetailSkuQuery("");
+      setDetailSkuResults([]);
       setDetailLogs((prev) => [
         {
           id: `local_${Date.now()}`,
           session_id: freshEntry.session_id,
           entry_id: freshEntry.id,
-          action: "修正數量",
+          action: json.log_action || "修正數量",
           actor_name: operatorName,
           prev_qty: prevQty,
           next_qty: freshEntry.qty,
-          note: detailNote.trim(),
+          note: json.log_note ?? detailNote.trim(),
           created_at: new Date().toISOString(),
         },
         ...prev,
       ]);
-      setBanner({ kind: "ok", text: `已更新盤點數量為 ${freshEntry.qty} ${freshEntry.unit}` });
+      setBanner({
+        kind: "ok",
+        text: `已更新「${freshEntry.spec_summary}」為 ${freshEntry.qty} ${freshEntry.unit}`,
+      });
     } finally {
       setDetailSaving(false);
     }
@@ -830,6 +930,8 @@ export function StocktakePanel({
         key: string;
         sku: string;
         spec_summary: string;
+        manualNote: string;
+        manualNoteKey: string;
         unit: string;
         is_unlisted: boolean;
         siteQtys: Record<string, number>;
@@ -838,7 +940,13 @@ export function StocktakePanel({
       }
     >();
     for (const e of filteredEntries) {
-      const key = e.is_unlisted ? `UNLISTED::${e.spec_summary}` : e.sku;
+      const isUnlisted = Boolean(e.is_unlisted || !e.sku);
+      const { key, manualNote, manualNoteKey } = buildStocktakeSummaryKey({
+        isUnlisted,
+        sku: e.sku || "",
+        specSummary: e.spec_summary || "",
+        rawNote: e.note,
+      });
       const existing = map.get(key);
       if (existing) {
         existing.siteQtys[e.site_code] = (existing.siteQtys[e.site_code] ?? 0) + e.qty;
@@ -849,15 +957,27 @@ export function StocktakePanel({
           key,
           sku: e.sku,
           spec_summary: e.spec_summary,
+          manualNote,
+          manualNoteKey,
           unit: e.unit || "只",
-          is_unlisted: e.is_unlisted,
+          is_unlisted: isUnlisted,
           siteQtys: { [e.site_code]: e.qty },
           totalQty: e.qty,
           entryCount: 1,
         });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.sku.localeCompare(b.sku));
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.is_unlisted !== b.is_unlisted) return a.is_unlisted ? 1 : -1;
+      const baseCmp = a.is_unlisted
+        ? a.spec_summary.localeCompare(b.spec_summary, "zh-Hant")
+        : a.sku.localeCompare(b.sku);
+      if (baseCmp !== 0) return baseCmp;
+      const aHas = a.manualNoteKey ? 1 : 0;
+      const bHas = b.manualNoteKey ? 1 : 0;
+      if (aHas !== bHas) return aHas - bHas;
+      return a.manualNote.localeCompare(b.manualNote, "zh-Hant");
+    });
   }, [filteredEntries]);
 
   const runImportPreview = async (
@@ -928,7 +1048,9 @@ export function StocktakePanel({
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: "array" });
       const sheetName =
-        wb.SheetNames.find((n) => n.includes("數量統整")) ?? wb.SheetNames[0];
+        wb.SheetNames.find((n) => n.includes("數量統整")) ??
+        wb.SheetNames.find((n) => n.includes("已盤點數量彙總")) ??
+        wb.SheetNames[0];
       const ws = wb.Sheets[sheetName];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
       if (rawRows.length === 0) {
@@ -1104,6 +1226,21 @@ export function StocktakePanel({
       detailEntry &&
       (isAdmin ||
         (!detailGroup?.is_confirmed && myLeaderGroupIds.includes(detailEntry.group_id || "")))
+  );
+
+  const detailItemChanged = Boolean(
+    detailEntry &&
+      (detailIsUnlisted !== Boolean(detailEntry.is_unlisted || !detailEntry.sku) ||
+        (detailIsUnlisted ? "" : detailSku.trim()) !== (detailEntry.sku || "").trim() ||
+        detailSpec.trim() !== (detailEntry.spec_summary || "").trim() ||
+        (detailUnit.trim() || "只") !== ((detailEntry.unit || "只").trim() || "只"))
+  );
+  const detailDirty = Boolean(
+    detailEntry &&
+      (detailQty !== detailEntry.qty ||
+        detailSite !== detailEntry.site_code ||
+        detailNote.trim() !== (detailEntry.note || "").trim() ||
+        detailItemChanged)
   );
 
   // 未分組紀錄（供小組概況最下方顯示）
@@ -1722,10 +1859,15 @@ export function StocktakePanel({
                   {summaryRows.map((r) => (
                     <tr key={r.key} className="hover:bg-[var(--secondary)]/40">
                       <td className="px-3 py-2">
-                        <div className="font-semibold text-[var(--foreground)]">
-                          {r.spec_summary}
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-[var(--foreground)]">
+                          <span>{r.spec_summary}</span>
+                          {r.manualNote && (
+                            <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                              備註：{r.manualNote}
+                            </span>
+                          )}
                           {r.is_unlisted && (
-                            <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                               臨時新品
                             </span>
                           )}
@@ -2112,8 +2254,12 @@ export function StocktakePanel({
             : undefined
         }
         maxWidthClass="max-w-lg"
+        isDirty={canEditDetail && detailDirty}
         closeOnBackdropClick={true}
-        onClose={() => setDetailEntry(null)}
+        onClose={() => {
+          if (detailSkuTimerRef.current) clearTimeout(detailSkuTimerRef.current);
+          setDetailEntry(null);
+        }}
         footer={
           detailEntry && (
             <div className="flex w-full items-center justify-between gap-2">
@@ -2162,15 +2308,191 @@ export function StocktakePanel({
       >
         {detailEntry && (
           <div className="space-y-3.5 text-xs">
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1">
-              <div className="font-bold text-sm text-[var(--foreground)]">
-                {detailEntry.spec_summary}
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="font-bold text-sm text-[var(--foreground)] break-words">
+                    {detailSpec || detailEntry.spec_summary}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--muted-foreground)]">
+                    <span>
+                      {detailIsUnlisted
+                        ? "臨時新品（未建檔）"
+                        : detailSku || "尚未選擇產編"}
+                    </span>
+                    <span>
+                      初盤：{detailEntry.original_qty} {detailUnit || detailEntry.unit}
+                    </span>
+                    {detailItemChanged && (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-800">
+                        品項已變更（尚未儲存）
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {canEditDetail && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailEditingItem((prev) => !prev);
+                      setDetailError("");
+                    }}
+                    className={`shrink-0 inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      detailEditingItem
+                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                        : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
+                  >
+                    <Pencil className="h-3 w-3" />
+                    {detailEditingItem ? "收合" : "更換品項"}
+                  </button>
+                )}
               </div>
-              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--muted-foreground)]">
-                <span>{detailEntry.is_unlisted ? "臨時新品（未建檔）" : detailEntry.sku}</span>
-                <span>初盤：{detailEntry.original_qty} {detailEntry.unit}</span>
-              </div>
+
+              {canEditDetail && detailEditingItem && (
+                <div className="border-t border-[var(--border)] pt-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer text-[var(--primary)]">
+                      <input
+                        type="checkbox"
+                        checked={detailIsUnlisted}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setDetailIsUnlisted(checked);
+                          setDetailError("");
+                          setDetailSkuResults([]);
+                          setDetailSkuQuery("");
+                          if (checked) {
+                            setDetailSku("");
+                          } else {
+                            // 切回正式產編時若原紀錄本來就是正式產編則帶回，否則清空等待重新搜尋點選
+                            if (!detailEntry.is_unlisted && detailEntry.sku) {
+                              setDetailSku(detailEntry.sku);
+                              setDetailSpec(detailEntry.spec_summary);
+                              setDetailNature(detailEntry.nature || "");
+                              setDetailAttr(detailEntry.attribute || "");
+                              setDetailUnit(detailEntry.unit || "只");
+                            } else {
+                              setDetailSku("");
+                            }
+                          }
+                        }}
+                      />
+                      現場未建檔臨時新品
+                    </label>
+                    {detailItemChanged && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDetailIsUnlisted(Boolean(detailEntry.is_unlisted || !detailEntry.sku));
+                          setDetailSku(detailEntry.sku || "");
+                          setDetailSpec(detailEntry.spec_summary || "");
+                          setDetailNature(detailEntry.nature || "");
+                          setDetailAttr(detailEntry.attribute || "");
+                          setDetailUnit(detailEntry.unit || "只");
+                          setDetailSkuQuery("");
+                          setDetailSkuResults([]);
+                          setDetailError("");
+                        }}
+                        className="text-[11px] font-semibold text-[var(--muted-foreground)] underline hover:text-[var(--foreground)]"
+                      >
+                        還原原品項
+                      </button>
+                    )}
+                  </div>
+
+                  {detailIsUnlisted ? (
+                    <div className="grid grid-cols-[1fr_84px] gap-2">
+                      <input
+                        type="text"
+                        value={detailSpec}
+                        onChange={(e) => setDetailSpec(e.target.value)}
+                        placeholder="輸入臨時新品品名／規格"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                      />
+                      <select
+                        value={detailUnit}
+                        onChange={(e) => setDetailUnit(e.target.value)}
+                        className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 py-2 text-xs font-semibold"
+                      >
+                        {["只", "支", "片", "組", "個", "包", "盒", "米"].map((u) => (
+                          <option key={u} value={u}>
+                            {u}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1">
+                        {(["配件", "燈槽", "線架", "線槽", "全部"] as const).map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => searchDetailCatalog(detailSkuQuery, cat)}
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                              detailCatFilter === cat
+                                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                        <input
+                          type="text"
+                          value={detailSkuQuery}
+                          onChange={(e) => searchDetailCatalog(e.target.value)}
+                          placeholder="搜尋正確產編或關鍵字（如 吊束、連接片、100）"
+                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] py-2 pl-8 pr-8 text-xs focus:border-[var(--primary)] focus:outline-none"
+                        />
+                        {detailSkuSearching && (
+                          <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-[var(--muted-foreground)]" />
+                        )}
+                        {detailSkuResults.length > 0 && (
+                          <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-lg scrollbar-thin">
+                            {detailSkuResults.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => {
+                                  setDetailIsUnlisted(false);
+                                  setDetailSku(c.sku);
+                                  setDetailSpec(c.spec_summary || c.sku);
+                                  setDetailNature(c.nature || "");
+                                  setDetailAttr(c.attribute || "");
+                                  setDetailUnit(c.unit || "只");
+                                  setDetailSkuResults([]);
+                                  setDetailSkuQuery("");
+                                  setDetailError("");
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-[var(--secondary)]"
+                              >
+                                <div className="font-semibold text-[var(--foreground)]">
+                                  {c.spec_summary}
+                                </div>
+                                <div className="font-mono text-[10px] text-[var(--muted-foreground)]">
+                                  {c.sku} · {c.nature} {c.attribute}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
+
+            {detailError && (
+              <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-[11px] font-semibold text-[var(--error)]">
+                {detailError}
+              </div>
+            )}
 
             {detailGroup?.is_confirmed && !isAdmin && (
               <div className="flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">
@@ -2189,7 +2511,7 @@ export function StocktakePanel({
                     size="md"
                     min={0}
                     value={detailQty}
-                    rightLabel={detailEntry.unit}
+                    rightLabel={detailUnit || detailEntry.unit}
                     onChange={setDetailQty}
                   />
                 </div>
@@ -2251,7 +2573,7 @@ export function StocktakePanel({
                     >
                       <div className="min-w-0">
                         <span className="font-bold text-[var(--foreground)]">{lg.action}</span>
-                        {lg.action === "修正數量" &&
+                        {(lg.action === "修正數量" || lg.action === "更換品項並修正") &&
                           lg.prev_qty !== null &&
                           lg.next_qty !== null && (
                             <span className="ml-1.5 font-mono font-bold text-[var(--primary)]">
@@ -2565,7 +2887,7 @@ export function StocktakePanel({
               <Upload className="mx-auto h-5 w-5 text-[var(--primary)]" />
               <div className="mt-1 font-bold text-[var(--foreground)]">上傳修正後的盤點 Excel</div>
               <div className="text-[10px] text-[var(--muted-foreground)]">
-                支援本系統匯出的 .xlsx 備份檔
+                支援精簡盤點報表或全品項範本（.xlsx）
               </div>
               <input
                 type="file"
@@ -2587,6 +2909,21 @@ export function StocktakePanel({
               </div>
             </button>
           </div>
+
+          {activeSession && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/45 px-3 py-2 text-[11px]">
+              <span className="text-[var(--muted-foreground)]">
+                如需離線填寫未盤品項，可下載全品項空白範本（含 5.8 萬筆單體產編、已壓縮）：
+              </span>
+              <a
+                href={`/api/stocktake/export?sessionId=${encodeURIComponent(activeSession.id)}&mode=full`}
+                className="inline-flex items-center gap-1 font-bold text-[var(--primary)] hover:underline whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                下載全品項範本
+              </a>
+            </div>
+          )}
 
           {/* 空白格處理規則（預設安全模式：略過不動） */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2">
