@@ -527,7 +527,7 @@ export async function POST(req: NextRequest) {
 
     if (appliedCount > 0 || customAppliedCount > 0 || errors.length > 0) {
       await recordAuditLog(supabase, {
-        ref_type: "system",
+        ref_type: "inventory",
         ref_id: sessionId || "stocktake_import",
         action_label: "半年度盤點併入庫存",
         detail_text: `正式廠區庫存套用 ${appliedCount} 筆、客製／特殊品庫存套用 ${customAppliedCount} 項、無異動 ${unchangedCellCount} 筆、略過空白 ${skippedBlankCount} 格${

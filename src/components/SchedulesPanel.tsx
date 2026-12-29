@@ -31,8 +31,7 @@ import { DatePickerInput } from "@/components/DatePickerInput";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import {
   getNextScheduleStep,
-  getScheduleStatusLabel,
-  getScheduleStatusTextClass,
+  getScheduleDisplayStatusBadge,
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
 import {
@@ -2201,18 +2200,24 @@ export function SchedulesPanel({
                                         )}
                                       </div>
                                       <div className="shrink-0 flex items-center gap-2 whitespace-nowrap">
-                                        <span className="font-mono font-bold text-[var(--foreground)]">
+                                        <span className="font-mono tabular-nums font-bold text-[var(--foreground)] text-right">
                                           {r.main_qty + r.part_qty} {r.unit || "支"}
                                         </span>
-                                        <span
-                                          className={`text-[10px] font-bold ${
-                                            r.is_voided
-                                              ? "text-[var(--muted-foreground)]"
-                                              : getScheduleStatusTextClass(r.status, r.confirmed_by)
-                                          }`}
-                                        >
-                                          {r.is_voided ? "已作廢" : getScheduleStatusLabel(r.status, r.confirmed_by)}
-                                        </span>
+                                        {(() => {
+                                          const st = getScheduleDisplayStatusBadge({
+                                            status: r.status,
+                                            confirmedBy: r.confirmed_by,
+                                            shippingStatus: r.shipping_status,
+                                            isVoided: r.is_voided,
+                                          });
+                                          return (
+                                            <span
+                                              className={`inline-flex w-[56px] shrink-0 items-center justify-center rounded-md border px-1 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap ${st.badgeClass}`}
+                                            >
+                                              {st.label}
+                                            </span>
+                                          );
+                                        })()}
                                       </div>
                                     </div>
                                   );
@@ -2450,28 +2455,24 @@ export function SchedulesPanel({
                                             )}
                                           </div>
                                           <div className="shrink-0 flex items-center gap-2 whitespace-nowrap">
-                                            <span className="font-mono font-bold text-[var(--foreground)]">
+                                            <span className="font-mono tabular-nums font-bold text-[var(--foreground)] text-right">
                                               {r.main_qty + r.part_qty} {r.unit || "支"}
                                             </span>
-                                            <span
-                                              className={`text-[10px] font-bold ${
-                                                r.is_voided
-                                                  ? "text-[var(--muted-foreground)]"
-                                                  : r.shipping_status === "shipped"
-                                                  ? "text-[var(--success)]"
-                                                  : r.shipping_status === "dispatched"
-                                                  ? "text-[var(--primary)]"
-                                                  : getScheduleStatusTextClass(r.status, r.confirmed_by)
-                                              }`}
-                                            >
-                                              {r.is_voided
-                                                ? "已作廢"
-                                                : r.shipping_status === "shipped"
-                                                ? "已出貨"
-                                                : r.shipping_status === "dispatched"
-                                                ? "已派單"
-                                                : getScheduleStatusLabel(r.status, r.confirmed_by)}
-                                            </span>
+                                            {(() => {
+                                              const st = getScheduleDisplayStatusBadge({
+                                                status: r.status,
+                                                confirmedBy: r.confirmed_by,
+                                                shippingStatus: r.shipping_status,
+                                                isVoided: r.is_voided,
+                                              });
+                                              return (
+                                                <span
+                                                  className={`inline-flex w-[56px] shrink-0 items-center justify-center rounded-md border px-1 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap ${st.badgeClass}`}
+                                                >
+                                                  {st.label}
+                                                </span>
+                                              );
+                                            })()}
                                           </div>
                                         </div>
                                       );
@@ -3236,29 +3237,22 @@ export function SchedulesPanel({
                                             >
                                               {isBusy ? "..." : nextStep.label}
                                             </button>
-                                          ) : (
-                                            <span
-                                              className={`inline-flex h-7 w-[68px] items-center justify-end text-[11px] font-bold leading-none ${
-                                                item.shipping_status === "shipped"
-                                                  ? "text-[var(--success)]"
-                                                  : item.shipping_status === "dispatched"
-                                                  ? "text-[var(--primary)]"
-                                                  : getScheduleStatusTextClass(
-                                                      item.status,
-                                                      item.confirmed_by
-                                                    )
-                                              }`}
-                                            >
-                                              {item.shipping_status === "shipped"
-                                                ? "已出貨結單"
-                                                : item.shipping_status === "dispatched"
-                                                ? "已派單"
-                                                : getScheduleStatusLabel(
-                                                    item.status,
-                                                    item.confirmed_by
-                                                  )}
-                                            </span>
-                                          )}
+                                          ) : (() => {
+                                            const st = getScheduleDisplayStatusBadge({
+                                              status: item.status,
+                                              confirmedBy: item.confirmed_by,
+                                              shippingStatus: item.shipping_status,
+                                              isVoided: item.is_voided,
+                                              shippedLabel: "已出貨",
+                                            });
+                                            return (
+                                              <span
+                                                className={`inline-flex h-7 w-[68px] shrink-0 items-center justify-center rounded-md border text-[11px] font-bold leading-none whitespace-nowrap ${st.badgeClass}`}
+                                              >
+                                                {st.label}
+                                              </span>
+                                            );
+                                          })()}
                                         </div>
                                       </div>
                                     );

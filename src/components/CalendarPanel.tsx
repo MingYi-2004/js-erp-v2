@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import { getTodayIso } from "@/lib/taiwanTime";
-import { getScheduleStatusLabel, getScheduleStatusTextClass } from "@/lib/scheduleStatus";
+import { getScheduleDisplayStatusBadge } from "@/lib/scheduleStatus";
 import { groupPurchaseOrders } from "@/lib/orderGrouping";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
 import {
@@ -490,18 +490,25 @@ export function CalendarPanel({
                     {s.spec_summary || s.spec_note || s.sku || "-"}
                   </div>
                 </div>
-                <div className="shrink-0 flex items-center gap-3">
-                  <span className="font-mono font-bold">
+                <div className="shrink-0 flex items-center gap-2.5 whitespace-nowrap">
+                  <span className="font-mono tabular-nums font-bold text-right">
                     {s.main_qty + s.part_qty} {s.unit || "支"}
                   </span>
-                  <span
-                    className={`text-[11px] font-bold ${getScheduleStatusTextClass(
-                      s.status,
-                      s.confirmed_by
-                    )}`}
-                  >
-                    {getScheduleStatusLabel(s.status, s.confirmed_by)}
-                  </span>
+                  {(() => {
+                    const st = getScheduleDisplayStatusBadge({
+                      status: s.status,
+                      confirmedBy: s.confirmed_by,
+                      shippingStatus: s.shipping_status,
+                      isVoided: s.is_voided,
+                    });
+                    return (
+                      <span
+                        className={`inline-flex w-[56px] shrink-0 items-center justify-center rounded-md border px-1 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap ${st.badgeClass}`}
+                      >
+                        {st.label}
+                      </span>
+                    );
+                  })()}
                 </div>
               </button>
               );

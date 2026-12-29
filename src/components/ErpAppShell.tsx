@@ -51,6 +51,7 @@ import { detectIsPcBrowser } from "@/lib/deviceCheck";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
+  getScheduleDisplayStatusBadge,
   getScheduleStatusLabel,
   getScheduleStatusTextClass,
   isScheduleCompleted,
@@ -3504,28 +3505,25 @@ export function ErpAppShell() {
                     {/* 第 2 排：左（數量 · 狀態）｜ 右（推進 / 退回 / 異常回報） */}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 whitespace-nowrap">
-                        <span className="font-mono text-xs font-bold text-[var(--foreground)]">
+                        <span className="font-mono tabular-nums text-xs font-bold text-[var(--foreground)]">
                           {it.main_qty + it.part_qty} {it.unit || "支"}
                         </span>
-                        <span
-                          className={`text-[11px] font-bold ${
-                            it.is_voided
-                              ? "text-[var(--muted-foreground)]"
-                              : itemShipped
-                              ? "text-[var(--success)]"
-                              : itemDispatched
-                              ? "text-[var(--primary)]"
-                              : getScheduleStatusTextClass(it.status, it.confirmed_by)
-                          }`}
-                        >
-                          {it.is_voided
-                            ? "已作廢"
-                            : itemShipped
-                            ? "已出貨結單"
-                            : itemDispatched
-                            ? "已派單配送中"
-                            : getScheduleStatusLabel(it.status, it.confirmed_by)}
-                        </span>
+                        {(() => {
+                          const st = getScheduleDisplayStatusBadge({
+                            status: it.status,
+                            confirmedBy: it.confirmed_by,
+                            shippingStatus: it.shipping_status,
+                            isVoided: it.is_voided,
+                            shippedLabel: "已出貨結單",
+                          });
+                          return (
+                            <span
+                              className={`inline-flex items-center justify-center rounded-md border px-2 py-0.5 text-[10.5px] font-bold leading-tight whitespace-nowrap ${st.badgeClass}`}
+                            >
+                              {st.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                       {itemLocked && !it.is_voided ? (
                         <span className="shrink-0 whitespace-nowrap rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)]">

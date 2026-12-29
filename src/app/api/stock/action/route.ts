@@ -6,6 +6,7 @@ import {
   incrementPoReceivedQtyCas,
 } from "@/lib/casUpdates";
 import { getBomComponents } from "@/lib/bom";
+import { recordAuditLog } from "@/lib/auditLog";
 import type { SiteCode, StockCondition } from "@/types/erp";
 
 export async function POST(req: NextRequest) {
@@ -82,6 +83,28 @@ export async function POST(req: NextRequest) {
     if (!Number.isInteger(qty) || (action !== "盤點" && qty <= 0) || (action === "盤點" && qty < 0)) {
       return NextResponse.json({ error: "請輸入有效數量" }, { status: 400 });
     }
+
+    // 查詢品名規格與單位（供稽核紀錄完整顯示，一次輕量查詢）
+    const { data: catMetaRow } = await supabase
+      .from("product_catalog")
+      .select("spec_summary, unit")
+      .eq("sku", sku)
+      .maybeSingle();
+    const skuSpecLabel = catMetaRow?.spec_summary
+      ? `${sku} ${catMetaRow.spec_summary}`
+      : sku;
+    const skuUnitLabel = (catMetaRow?.unit || "支").trim() || "支";
+    const condColorTag = [
+      cond !== "成品" ? cond : "",
+      color !== "無" ? color : "",
+    ]
+      .filter(Boolean)
+      .join("/");
+    const extraMetaSuffix = [
+      condColorTag ? `（${condColorTag}）` : "",
+      body.storage_location?.trim() ? `｜儲位：${body.storage_location.trim()}` : "",
+      note ? `｜備註：${note}` : "",
+    ].join("");
 
     // 若本次異動綁定客戶預扣單或協力廠採購單，先檢查該單據仍有效（未作廢／未出完／廠區一致）再動實體庫存
     const checkLinkedDocsBeforeMove = async (
@@ -212,6 +235,13 @@ export async function POST(req: NextRequest) {
           }
           results.push({ sku: child.child_sku, qty: childQty });
         }
+        await recordAuditLog(supabase, {
+          ref_type: "inventory",
+          ref_id: sku,
+          action_label: "廠間調撥",
+          detail_text: `${site} → ${targetSite}｜套件 ${skuSpecLabel}（展開 ${targetChildren.length} 單體）：調撥 ${qty} ${skuUnitLabel}${extraMetaSuffix}`,
+          operator_name: operator,
+        });
         return NextResponse.json({
           ok: true,
           action: "調撥",
@@ -293,6 +323,18 @@ export async function POST(req: NextRequest) {
         updatedReservation = resCas.updated;
       }
 
+      if (!alreadyExecuted) {
+        await recordAuditLog(supabase, {
+          ref_type: "inventory",
+          ref_id: sku,
+          action_label: action === "入庫" ? "庫存入庫" : "庫存出貨",
+          detail_text: `${site}｜套件 ${skuSpecLabel}（展開 ${targetChildren.length} 單體）：${action} ${
+            action === "入庫" ? "+" : "-"
+          }${qty} ${skuUnitLabel}${extraMetaSuffix}`,
+          operator_name: operator,
+        });
+      }
+
       return NextResponse.json({
         ok: true,
         action,
@@ -359,6 +401,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: `調撥目標廠入帳失敗（已自動回滾）：${inRes.error.message}` }, { status: 500 });
       }
 
+      await recordAuditLog(supabase, {
+        ref_type: "inventory",
+        ref_id: sku,
+        action_label: "廠間調撥",
+        detail_text: `${site} → ${targetSite}｜${skuSpecLabel}：調撥 ${qty} ${skuUnitLabel}${extraMetaSuffix}`,
+        operator_name: operator,
+      });
+
       return NextResponse.json({
         ok: true,
         action: "調撥",
@@ -399,6 +449,13 @@ export async function POST(req: NextRequest) {
           .single();
 
         if (auditErr) return NextResponse.json({ error: auditErr.message }, { status: 500 });
+        await recordAuditLog(supabase, {
+          ref_type: "inventory",
+          ref_id: String(auditRow?.id || sku),
+          action_label: "提交盤點申請",
+          detail_text: `${site}｜${skuSpecLabel}：申請盤點 ${currentQty} → ${qty} ${skuUnitLabel}（待主管審核）${extraMetaSuffix}`,
+          operator_name: operator,
+        });
         return NextResponse.json({ ok: true, pendingApproval: true, pendingAudit: auditRow });
       }
 
@@ -417,6 +474,15 @@ export async function POST(req: NextRequest) {
         p_idempotency_key: idempotencyKey,
       });
       if (rpcRes.error) return NextResponse.json({ error: rpcRes.error.message }, { status: 500 });
+      await recordAuditLog(supabase, {
+        ref_type: "inventory",
+        ref_id: sku,
+        action_label: "庫存盤點",
+        detail_text: `${site}｜${skuSpecLabel}：盤點 ${currentQty} → ${qty} ${skuUnitLabel}（差額 ${
+          delta >= 0 ? "+" : ""
+        }${delta}）${extraMetaSuffix}`,
+        operator_name: operator,
+      });
       return NextResponse.json({ ok: true, result: rpcRes.data?.[0] ?? null });
     }
 
@@ -497,6 +563,14 @@ export async function POST(req: NextRequest) {
       });
       updatedReservation = resCas.updated;
     }
+
+    await recordAuditLog(supabase, {
+      ref_type: "inventory",
+      ref_id: sku,
+      action_label: action === "入庫" ? "庫存入庫" : "庫存出貨",
+      detail_text: `${site}｜${skuSpecLabel}：${action} ${delta > 0 ? "+" : ""}${delta} ${skuUnitLabel}${extraMetaSuffix}`,
+      operator_name: operator,
+    });
 
     return NextResponse.json({
       ok: true,

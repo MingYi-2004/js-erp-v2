@@ -246,7 +246,7 @@ export async function POST(req: NextRequest) {
           ? "po"
           : orig.ref_type === "SCHEDULE"
           ? "schedule"
-          : "system",
+          : "inventory",
       ref_id: orig.ref_id || txId,
       action_label: orig.action === "出貨" ? "撤銷出貨退回" : "帳務沖銷",
       detail_text: `${orig.sku}（${orig.site_code}）沖銷 ${orig.action} ${orig.delta_qty}｜原因：${reason}`,

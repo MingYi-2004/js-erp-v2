@@ -63,9 +63,61 @@ export function getScheduleStatusTextClass(
   confirmedBy?: string | null
 ): string {
   const stage = getScheduleStageIndex(status, confirmedBy);
-  if (stage === 2) return "text-[var(--success)]";
-  if (stage === 1) return "text-[var(--warning)]";
-  return "text-[var(--muted-foreground)]";
+  if (stage === 2) return "text-[#15803D]";
+  if (stage === 1) return "text-[#B45309]";
+  return "text-[#575C59]";
+}
+
+/**
+ * 方案 A：高辨識彩色膠囊徽章（四種核心狀態橘／綠／藍／紫完全分色，並以統一寬度對齊數量欄）
+ * - 待接單：中性灰
+ * - 製作中：亮橘 (#FEF3C7 / #B45309 / #F59E0B)
+ * - 製作完成：翠綠 (#DCFCE7 / #15803D / #4ADE80)
+ * - 已派單：寶藍 (#DBEAFE / #1D4ED8 / #60A5FA)
+ * - 已出貨：紫色 (#F3E8FF / #7E22CE / #C084FC)
+ */
+export function getScheduleDisplayStatusBadge(params: {
+  status?: string | null;
+  confirmedBy?: string | null;
+  shippingStatus?: string | null;
+  isVoided?: boolean | null;
+  shippedLabel?: string;
+}): { label: string; badgeClass: string } {
+  if (params.isVoided) {
+    return {
+      label: "已作廢",
+      badgeClass: "bg-[#EFECE3] text-[#7A7E7B] border-[#CFC9BA]",
+    };
+  }
+  if (params.shippingStatus === "shipped") {
+    return {
+      label: params.shippedLabel || "已出貨",
+      badgeClass: "bg-[#F3E8FF] text-[#7E22CE] border-[#C084FC]",
+    };
+  }
+  if (params.shippingStatus === "dispatched") {
+    return {
+      label: "已派單",
+      badgeClass: "bg-[#DBEAFE] text-[#1D4ED8] border-[#60A5FA]",
+    };
+  }
+  const stage = getScheduleStageIndex(params.status, params.confirmedBy);
+  if (stage === 2) {
+    return {
+      label: "製作完成",
+      badgeClass: "bg-[#DCFCE7] text-[#15803D] border-[#4ADE80]",
+    };
+  }
+  if (stage === 1) {
+    return {
+      label: "製作中",
+      badgeClass: "bg-[#FEF3C7] text-[#B45309] border-[#F59E0B]",
+    };
+  }
+  return {
+    label: "待接單",
+    badgeClass: "bg-[#EFECE3] text-[#575C59] border-[#C8C2B4]",
+  };
 }
 
 export interface NextScheduleStep {

@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
   }
 
   const limit = Math.min(80, Math.max(5, parseInt(searchParams.get("limit") || "30", 10) || 30));
-  if (!refType || !["schedule", "reservation", "po", "system"].includes(refType)) {
+  if (!refType || !["schedule", "reservation", "po", "inventory", "system"].includes(refType)) {
     return NextResponse.json({ items: [] });
   }
   if (refType === "system" && !auth.session.is_admin) {

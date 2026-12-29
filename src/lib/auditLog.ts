@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { after } from "next/server";
 
-export type AuditRefType = "schedule" | "reservation" | "po" | "system";
+export type AuditRefType = "schedule" | "reservation" | "po" | "inventory" | "system";
 
 export interface DocumentAuditLogItem {
   id: string;

@@ -208,7 +208,7 @@ export async function POST(req: NextRequest) {
       if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
 
       await recordAuditLog(supabase, {
-        ref_type: "system",
+        ref_type: "inventory",
         ref_id: prev.id,
         action_label: "客製／特殊品補入庫存",
         detail_text: `${specSummary}${remarkLabel ? ` [${remarkLabel}]` : ""}：${prev.total_qty} → ${next.totalQty} ${unit}`,
@@ -241,7 +241,7 @@ export async function POST(req: NextRequest) {
     if (insErr) return NextResponse.json({ error: insErr.message }, { status: 500 });
 
     await recordAuditLog(supabase, {
-      ref_type: "system",
+      ref_type: "inventory",
       ref_id: (inserted as CustomInventoryItem).id,
       action_label: "新增客製／特殊品庫存",
       detail_text: `${baseSku ? `${baseSku} ` : ""}${specSummary}${
@@ -385,7 +385,7 @@ export async function PATCH(req: NextRequest) {
         ? `（${body.site_code.toUpperCase()} ${Number(body.delta_qty) > 0 ? "+" : ""}${body.delta_qty}）`
         : "";
     await recordAuditLog(supabase, {
-      ref_type: "system",
+      ref_type: "inventory",
       ref_id: id,
       action_label: actionLabel,
       detail_text: `${prev.base_sku ? `${prev.base_sku} ` : ""}${nextSpec}${
@@ -441,7 +441,7 @@ export async function DELETE(req: NextRequest) {
     if (existing) {
       const prev = existing as CustomInventoryItem;
       await recordAuditLog(supabase, {
-        ref_type: "system",
+        ref_type: "inventory",
         ref_id: id,
         action_label: "移除客製／特殊品庫存",
         detail_text: `移除 ${prev.base_sku ? `${prev.base_sku} ` : ""}${prev.spec_summary}${

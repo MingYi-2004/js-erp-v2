@@ -14,6 +14,7 @@ interface AuditLogsPanelProps {
 
 const REF_TYPE_OPTIONS = [
   { id: "all", label: "全部類型" },
+  { id: "inventory", label: "廠房庫存" },
   { id: "schedule", label: "生產排程" },
   { id: "reservation", label: "客戶預扣" },
   { id: "po", label: "協力廠單" },
@@ -21,11 +22,22 @@ const REF_TYPE_OPTIONS = [
 ] as const;
 
 function refTypeLabel(t: string): string {
+  if (t === "inventory") return "廠房庫存";
   if (t === "schedule") return "生產排程";
   if (t === "reservation") return "客戶預扣";
   if (t === "po") return "協力廠單";
   if (t === "system") return "系統設定";
   return t;
+}
+
+function refTypeBadgeClass(t: string): string {
+  if (t === "inventory") {
+    return "bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)] border border-[var(--site-jsh-border)]";
+  }
+  if (t === "schedule") {
+    return "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)] border border-[var(--site-js1-border)]";
+  }
+  return "bg-[var(--secondary)] text-[var(--muted-foreground)] border border-transparent";
 }
 
 export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
@@ -83,25 +95,27 @@ export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
 
   return (
     <div className="space-y-2.5 md:space-y-3">
-      {/* 頂部篩選列（手機兩排置頂、純唯讀檢視） */}
+      {/* 頂部篩選列（手機嚴格壓縮為兩排：第 1 排搜尋／全部同事／全部類型，第 2 排開始日期／結束日期） */}
       <div className="sticky top-0 z-20 -mx-3 md:mx-0 bg-[var(--background)]/95 backdrop-blur px-3 pt-2.5 pb-1 md:p-0 md:static md:bg-transparent">
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 space-y-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <div className="relative flex-1 min-w-[160px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+          {/* 第 1 排：搜尋 ＋ 全部同事 ＋ 全部類型 */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
               <input
                 type="text"
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
-                placeholder="搜尋操作動作、單據內容或同事姓名"
-                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-3 text-xs focus:border-[var(--primary)] focus:outline-none"
+                placeholder="搜尋動作、單據或姓名"
+                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-7 pr-2 text-xs focus:border-[var(--primary)] focus:outline-none"
               />
             </div>
 
             <select
               value={operator}
               onChange={(e) => setOperator(e.target.value)}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold"
+              aria-label="篩選同事"
+              className="h-8 shrink-0 max-w-[88px] sm:max-w-[130px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold truncate"
             >
               <option value="">全部同事</option>
               {operatorNames.map((name) => (
@@ -114,7 +128,8 @@ export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
             <select
               value={refType}
               onChange={(e) => setRefType(e.target.value)}
-              className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold"
+              aria-label="篩選類型"
+              className="h-8 shrink-0 max-w-[88px] sm:max-w-[120px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-1.5 sm:px-2 text-[11px] sm:text-xs font-semibold truncate"
             >
               {REF_TYPE_OPTIONS.map((o) => (
                 <option key={o.id} value={o.id}>
@@ -124,14 +139,27 @@ export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
             </select>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-[11px] text-[var(--muted-foreground)]">日期起訖</span>
-            <div className="w-[136px]">
-              <DatePickerInput value={fromDate} onChange={setFromDate} placeholder="開始日期" className="h-8 py-1" />
+          {/* 第 2 排：開始日期 ～ 結束日期 */}
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="hidden md:inline shrink-0 text-[11px] text-[var(--muted-foreground)]">
+              日期起訖
+            </span>
+            <div className="flex-1 min-w-0 md:flex-none md:w-[140px]">
+              <DatePickerInput
+                value={fromDate}
+                onChange={setFromDate}
+                placeholder="開始日期"
+                className="h-8 py-1"
+              />
             </div>
-            <span className="text-[var(--muted-foreground)]">～</span>
-            <div className="w-[136px]">
-              <DatePickerInput value={toDate} onChange={setToDate} placeholder="結束日期" className="h-8 py-1" />
+            <span className="shrink-0 text-[var(--muted-foreground)]">～</span>
+            <div className="flex-1 min-w-0 md:flex-none md:w-[140px]">
+              <DatePickerInput
+                value={toDate}
+                onChange={setToDate}
+                placeholder="結束日期"
+                className="h-8 py-1"
+              />
             </div>
             {(fromDate || toDate || operator || refType !== "all" || q) && (
               <button
@@ -143,9 +171,10 @@ export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
                   setRefType("all");
                   setQ("");
                 }}
-                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 sm:px-2.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
               >
-                清除篩選
+                <span className="sm:hidden">清除</span>
+                <span className="hidden sm:inline">清除篩選</span>
               </button>
             )}
           </div>
@@ -179,7 +208,7 @@ export function AuditLogsPanel({ staff, refreshSignal }: AuditLogsPanelProps) {
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--muted-foreground)]">
+                    <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${refTypeBadgeClass(log.ref_type)}`}>
                       {refTypeLabel(log.ref_type)}
                     </span>
                     <span className="font-bold text-[var(--foreground)]">{log.action_label}</span>
