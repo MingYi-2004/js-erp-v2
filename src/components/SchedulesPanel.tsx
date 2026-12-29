@@ -743,7 +743,7 @@ export function SchedulesPanel({
     onSelect: (tab: ScheduleProgressTab) => void,
     counts: Record<ScheduleProgressTab, number>
   ) => (
-    <div className="flex items-end gap-1 overflow-x-auto scrollbar-none px-0.5 -mb-px relative z-10">
+    <div className="flex w-full items-stretch sm:items-end gap-0.5 sm:gap-1 px-0 sm:px-0.5 -mb-px relative z-10 overflow-x-auto scrollbar-none">
       {SCHEDULE_PROGRESS_TABS.map((tab) => {
         const active = tab.id === activeTab;
         const showCount = tab.id !== "all";
@@ -752,25 +752,30 @@ export function SchedulesPanel({
             key={tab.id}
             type="button"
             onClick={() => onSelect(tab.id)}
-            className={`whitespace-nowrap inline-flex items-center gap-1.5 rounded-t-xl border px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs transition-colors ${
+            className={`flex-auto sm:flex-none whitespace-nowrap flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 rounded-t-lg sm:rounded-t-xl border px-1 sm:px-3.5 py-1 sm:py-2 text-[10.5px] sm:text-xs leading-tight transition-colors ${
               active
                 ? "border-[var(--border)] border-b-[var(--card)] bg-[var(--card)] font-bold text-[var(--primary)] shadow-sm"
                 : "border-transparent bg-[var(--secondary)]/85 font-semibold text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
             }`}
           >
             {tab.dotClass && (
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tab.dotClass}`} />
+              <span className={`hidden sm:inline-block h-1.5 w-1.5 shrink-0 rounded-full ${tab.dotClass}`} />
             )}
             <span>{tab.label}</span>
             {showCount && (
-              <span
-                className={`rounded-full px-1.5 py-0 font-mono text-[10px] leading-4 ${
-                  active
-                    ? "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                    : "bg-[var(--background)] text-[var(--muted-foreground)]"
-                }`}
-              >
-                {counts[tab.id]}
+              <span className="inline-flex items-center gap-0.5 sm:contents">
+                {tab.dotClass && (
+                  <span className={`sm:hidden h-1.5 w-1.5 shrink-0 rounded-full ${tab.dotClass}`} />
+                )}
+                <span
+                  className={`rounded-full px-1 sm:px-1.5 py-0 font-mono text-[9.5px] sm:text-[10px] leading-[14px] sm:leading-4 ${
+                    active
+                      ? "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                      : "bg-[var(--background)] text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  {counts[tab.id]}
+                </span>
               </span>
             )}
           </button>
@@ -1809,7 +1814,11 @@ export function SchedulesPanel({
       {subTab === "weekly" && (
         <div className="pt-1">
           {renderProgressTabsBar(weeklyProgressTab, setWeeklyProgressTab, weeklyTabCounts)}
-          <div className="rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5">
+          <div
+            className={`rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5 ${
+              weeklyProgressTab === "voided" ? "rounded-tr-none sm:rounded-tr-xl" : ""
+            }`}
+          >
         {loading ? (
           <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -3149,7 +3158,11 @@ export function SchedulesPanel({
       {subTab === "leader" && (
         <div className="pt-1">
           {renderProgressTabsBar(leaderProgressTab, setLeaderProgressTab, leaderTabCounts)}
-          <div className="rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5">
+          <div
+            className={`rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5 ${
+              leaderProgressTab === "voided" ? "rounded-tr-none sm:rounded-tr-xl" : ""
+            }`}
+          >
         {loading ? (
           <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
