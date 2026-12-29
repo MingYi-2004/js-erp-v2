@@ -9,8 +9,6 @@ import {
   ChevronRight,
   ChevronDown,
   Loader2,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   CheckCircle2,
   AlertTriangle,
@@ -20,7 +18,6 @@ import {
   AlertCircle,
   LayoutList,
   Grid3X3,
-  Folder,
   X,
   MessageSquare,
 } from "lucide-react";
@@ -32,6 +29,7 @@ import { getRestDayInfo } from "@/lib/twHolidays";
 import {
   getNextScheduleStep,
   getScheduleDisplayStatusBadge,
+  getScheduleStageIndex,
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
 import {
@@ -164,6 +162,71 @@ function groupSchedulesByOrder(list: ProductionScheduleItem[]): ScheduleOrderGro
     }
   }
   return Array.from(map.values());
+}
+
+type ScheduleProgressTab =
+  | "all"
+  | "pending"
+  | "wip"
+  | "done"
+  | "dispatched_shipped"
+  | "voided";
+
+const SCHEDULE_PROGRESS_TABS: Array<{
+  id: ScheduleProgressTab;
+  label: string;
+  dotClass?: string;
+}> = [
+  { id: "all", label: "全部" },
+  { id: "pending", label: "待接單", dotClass: "bg-[#8C887C]" },
+  { id: "wip", label: "製作中", dotClass: "bg-[#F59E0B]" },
+  { id: "done", label: "製作完成", dotClass: "bg-[#22C55E]" },
+  { id: "dispatched_shipped", label: "已派單&已出貨", dotClass: "bg-[#7E22CE]" },
+  { id: "voided", label: "已作廢", dotClass: "bg-[#A39E93]" },
+];
+
+function matchesScheduleProgressItem(
+  item: ProductionScheduleItem,
+  tab: ScheduleProgressTab
+): boolean {
+  if (tab === "all") return true;
+  if (tab === "voided") return Boolean(item.is_voided);
+  if (item.is_voided) return false;
+  if (tab === "dispatched_shipped") {
+    return item.shipping_status === "dispatched" || item.shipping_status === "shipped";
+  }
+  if (item.shipping_status === "dispatched" || item.shipping_status === "shipped") {
+    return false;
+  }
+  const stage = getScheduleStageIndex(item.status, item.confirmed_by);
+  if (tab === "pending") return stage === 0;
+  if (tab === "wip") return stage === 1;
+  return stage === 2;
+}
+
+/**
+ * 依進度頁籤篩選「整張製造單」：
+ * - 全部：顯示全部品項（含已作廢）
+ * - 已作廢：只要該單含任一已作廢品項即整張顯示
+ * - 其餘 4 個進度頁籤：只要該單含任一符合該進度之未作廢品項，即整張顯示該單所有未作廢品項
+ */
+function filterScheduleGroupsByProgressTab(
+  groups: ScheduleOrderGroup[],
+  tab: ScheduleProgressTab
+): ScheduleOrderGroup[] {
+  if (tab === "all") return groups;
+  if (tab === "voided") {
+    return groups.filter((grp) => grp.items.some((it) => Boolean(it.is_voided)));
+  }
+  return groups
+    .map((grp) => {
+      const activeItems = grp.items.filter((it) => !it.is_voided);
+      if (!activeItems.some((it) => matchesScheduleProgressItem(it, tab))) {
+        return null;
+      }
+      return { ...grp, items: activeItems };
+    })
+    .filter((g): g is ScheduleOrderGroup => g !== null);
 }
 
 function formatMmDd(iso?: string | null): string {
@@ -413,7 +476,8 @@ export function SchedulesPanel({
   const [lineFilter, setLineFilter] = useState<"全部產線" | "線槽" | "線架" | "燈槽" | "配件">(
     defaultLineScope !== "ALL" ? defaultLineScope : "全部產線"
   );
-  const [showVoided, setShowVoided] = useState(true);
+  const [weeklyProgressTab, setWeeklyProgressTab] = useState<ScheduleProgressTab>("all");
+  const [leaderProgressTab, setLeaderProgressTab] = useState<ScheduleProgressTab>("all");
 
   const [weekItems, setWeekItems] = useState<ProductionScheduleItem[]>([]);
   const [pendingMoItems, setPendingMoItems] = useState<ProductionScheduleItem[]>([]);
@@ -536,7 +600,7 @@ export function SchedulesPanel({
       const params = new URLSearchParams({
         weekStart: weekStartIso,
         weekEnd: weekEndIso,
-        includeVoided: showVoided ? "true" : "false",
+        includeVoided: "true",
       });
       if (factoryFilter) params.set("factory", factoryFilter);
 
@@ -561,15 +625,159 @@ export function SchedulesPanel({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [weekStartIso, weekEndIso, showVoided, factoryFilter]);
+  }, [weekStartIso, weekEndIso, factoryFilter]);
 
   useEffect(() => {
     if (modalOnly) return;
-    const querySig = `${weekStartIso}|${weekEndIso}|${showVoided}|${factoryFilter}`;
+    const querySig = `${weekStartIso}|${weekEndIso}|${factoryFilter}`;
     const isSilentRefresh = lastQuerySigRef.current === querySig;
     lastQuerySigRef.current = querySig;
     void fetchSchedules(isSilentRefresh);
-  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, showVoided, factoryFilter, modalOnly]);
+  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, factoryFilter, modalOnly]);
+
+  // 組長看板共用過濾條件（供頁籤計數與渲染一致計算）
+  const classifyItemLine = useCallback((item: ProductionScheduleItem): DispatchLineType => {
+    const hay = `${item.nature || ""} ${item.spec_summary || ""} ${item.spec_note || ""}`;
+    if (item.attribute === "配件") return "配件";
+    if (item.nature === "線架" || hay.includes("線架")) return "線架";
+    if (item.nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
+    return "線槽";
+  }, []);
+
+  const canConfirmItemByDispatch = useCallback(
+    (item: ProductionScheduleItem): boolean => {
+      if (isAdmin) return canConfirmMo;
+      const lineType = classifyItemLine(item);
+      const rule = dispatchAssignments.find(
+        (d) => d.factory_code === item.factory_code && d.line_type === lineType
+      );
+      if (rule && rule.staff_names.length > 0) {
+        return rule.staff_names.includes(operatorName);
+      }
+      return canConfirmMo;
+    },
+    [isAdmin, canConfirmMo, classifyItemLine, dispatchAssignments, operatorName]
+  );
+
+  const userHasExplicitDispatch = useMemo(
+    () => !isAdmin && dispatchAssignments.some((d) => d.staff_names.includes(operatorName)),
+    [isAdmin, dispatchAssignments, operatorName]
+  );
+
+  const matchesLineFilter = useCallback(
+    (item: ProductionScheduleItem): boolean => {
+      if (lineFilter === "全部產線") return true;
+      return lineFilter === "配件"
+        ? item.attribute === "配件" || item.part_qty > 0
+        : item.nature === lineFilter || (item.spec_note || "").includes(lineFilter);
+    },
+    [lineFilter]
+  );
+
+  // 週排程各進度頁籤之製造單張數
+  const weeklyTabCounts = useMemo<Record<ScheduleProgressTab, number>>(() => {
+    const counts: Record<ScheduleProgressTab, number> = {
+      all: 0,
+      pending: 0,
+      wip: 0,
+      done: 0,
+      dispatched_shipped: 0,
+      voided: 0,
+    };
+    const codes = factoryFilter ? [factoryFilter] : factoryCodes;
+    for (const day of weekDays) {
+      const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
+      for (const code of codes) {
+        const fRows = dayRows.filter((r) => r.factory_code === code);
+        if (fRows.length === 0) continue;
+        const baseGroups = groupSchedulesByOrder(fRows);
+        for (const tab of SCHEDULE_PROGRESS_TABS) {
+          counts[tab.id] += filterScheduleGroupsByProgressTab(baseGroups, tab.id).length;
+        }
+      }
+    }
+    return counts;
+  }, [weekDays, weekItems, factoryFilter, factoryCodes]);
+
+  // 組長看板各進度頁籤之製造單張數（連動廠區／派工／產線篩選）
+  const leaderTabCounts = useMemo<Record<ScheduleProgressTab, number>>(() => {
+    const counts: Record<ScheduleProgressTab, number> = {
+      all: 0,
+      pending: 0,
+      wip: 0,
+      done: 0,
+      dispatched_shipped: 0,
+      voided: 0,
+    };
+    const codes = factoryFilter ? [factoryFilter] : factoryCodes;
+    for (const day of weekDays) {
+      const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
+      for (const code of codes) {
+        const fRows = dayRows.filter((r) => r.factory_code === code);
+        if (fRows.length === 0) continue;
+        const baseGroups = groupSchedulesByOrder(fRows).filter((grp) => {
+          if (userHasExplicitDispatch && !grp.items.some((i) => canConfirmItemByDispatch(i))) {
+            return false;
+          }
+          return grp.items.some(matchesLineFilter);
+        });
+        if (baseGroups.length === 0) continue;
+        for (const tab of SCHEDULE_PROGRESS_TABS) {
+          counts[tab.id] += filterScheduleGroupsByProgressTab(baseGroups, tab.id).length;
+        }
+      }
+    }
+    return counts;
+  }, [
+    weekDays,
+    weekItems,
+    factoryFilter,
+    factoryCodes,
+    userHasExplicitDispatch,
+    canConfirmItemByDispatch,
+    matchesLineFilter,
+  ]);
+
+  const renderProgressTabsBar = (
+    activeTab: ScheduleProgressTab,
+    onSelect: (tab: ScheduleProgressTab) => void,
+    counts: Record<ScheduleProgressTab, number>
+  ) => (
+    <div className="flex items-end gap-1 overflow-x-auto scrollbar-none px-0.5 -mb-px relative z-10">
+      {SCHEDULE_PROGRESS_TABS.map((tab) => {
+        const active = tab.id === activeTab;
+        const showCount = tab.id !== "all";
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => onSelect(tab.id)}
+            className={`whitespace-nowrap inline-flex items-center gap-1.5 rounded-t-xl border px-3 sm:px-3.5 py-1.5 sm:py-2 text-xs transition-colors ${
+              active
+                ? "border-[var(--border)] border-b-[var(--card)] bg-[var(--card)] font-bold text-[var(--primary)] shadow-sm"
+                : "border-transparent bg-[var(--secondary)]/85 font-semibold text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
+            }`}
+          >
+            {tab.dotClass && (
+              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tab.dotClass}`} />
+            )}
+            <span>{tab.label}</span>
+            {showCount && (
+              <span
+                className={`rounded-full px-1.5 py-0 font-mono text-[10px] leading-4 ${
+                  active
+                    ? "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                    : "bg-[var(--background)] text-[var(--muted-foreground)]"
+                }`}
+              >
+                {counts[tab.id]}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
 
   // === 新增排程彈窗（支援多品項，自動依產編屬性歸類主體／彎頭）===
   const [createOpen, setCreateOpen] = useState(false);
@@ -1306,53 +1514,32 @@ export function SchedulesPanel({
               </div>
 
               {subTab === "weekly" ? (
-                <>
-                  <div className="flex-1 grid grid-cols-2 h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setWeeklyViewMode("list")}
-                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
-                        weeklyViewMode === "list"
-                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                          : "text-[var(--muted-foreground)]"
-                      }`}
-                    >
-                      <LayoutList className="h-3 w-3" />
-                      清單
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWeeklyViewMode("matrix")}
-                      className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
-                        weeklyViewMode === "matrix"
-                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                          : "text-[var(--muted-foreground)]"
-                      }`}
-                    >
-                      <Grid3X3 className="h-3 w-3" />
-                      矩陣
-                    </button>
-                  </div>
-
+                <div className="flex-1 grid grid-cols-2 h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
                   <button
                     type="button"
-                    disabled={weeklyViewMode !== "list"}
-                    tabIndex={weeklyViewMode === "list" ? 0 : -1}
-                    onClick={() => setShowVoided((v) => !v)}
-                    aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                    title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                    className={`shrink-0 h-8 inline-flex items-center gap-1 rounded-lg border px-2 text-xs transition-colors ${
-                      weeklyViewMode !== "list"
-                        ? "invisible pointer-events-none"
-                        : showVoided
-                        ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                        : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]"
+                    onClick={() => setWeeklyViewMode("list")}
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
+                      weeklyViewMode === "list"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)]"
                     }`}
                   >
-                    {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    <Folder className="h-3.5 w-3.5" />
+                    <LayoutList className="h-3 w-3" />
+                    清單
                   </button>
-                </>
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("matrix")}
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
+                      weeklyViewMode === "matrix"
+                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "text-[var(--muted-foreground)]"
+                    }`}
+                  >
+                    <Grid3X3 className="h-3 w-3" />
+                    矩陣
+                  </button>
+                </div>
               ) : (
                 <select
                   aria-label="切換產線"
@@ -1477,53 +1664,32 @@ export function SchedulesPanel({
                 </div>
 
                 {subTab === "weekly" ? (
-                  <>
-                    <div className="grid w-[108px] h-8 items-stretch grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
-                      <button
-                        type="button"
-                        onClick={() => setWeeklyViewMode("list")}
-                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
-                          weeklyViewMode === "list"
-                            ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                            : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                        }`}
-                      >
-                        <LayoutList className="h-3 w-3" />
-                        清單
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWeeklyViewMode("matrix")}
-                        className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
-                          weeklyViewMode === "matrix"
-                            ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                            : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                        }`}
-                      >
-                        <Grid3X3 className="h-3 w-3" />
-                        矩陣
-                      </button>
-                    </div>
-
+                  <div className="grid w-[108px] h-8 items-stretch grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
                     <button
                       type="button"
-                      disabled={weeklyViewMode !== "list"}
-                      tabIndex={weeklyViewMode === "list" ? 0 : -1}
-                      onClick={() => setShowVoided((v) => !v)}
-                      aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                      title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                      className={`ml-auto xl:ml-0 shrink-0 h-8 inline-flex items-center gap-1 rounded-lg border px-2 text-xs transition-colors xl:order-6 ${
-                        weeklyViewMode !== "list"
-                          ? "invisible pointer-events-none"
-                          : showVoided
-                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                          : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      onClick={() => setWeeklyViewMode("list")}
+                      className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
+                        weeklyViewMode === "list"
+                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                       }`}
                     >
-                      {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                      <Folder className="h-3.5 w-3.5" />
+                      <LayoutList className="h-3 w-3" />
+                      清單
                     </button>
-                  </>
+                    <button
+                      type="button"
+                      onClick={() => setWeeklyViewMode("matrix")}
+                      className={`whitespace-nowrap inline-flex items-center justify-center gap-0.5 rounded-md text-xs font-medium ${
+                        weeklyViewMode === "matrix"
+                          ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      <Grid3X3 className="h-3 w-3" />
+                      矩陣
+                    </button>
+                  </div>
                 ) : (
                   <select
                     aria-label="切換產線"
@@ -1639,17 +1805,24 @@ export function SchedulesPanel({
         </div>
       )}
 
-      {/* === 視圖 1：雙廠週排程（清單 / 上下雙表矩陣：上線架、下線槽）=== */}
+      {/* === 視圖 1：雙廠週排程（進度頁籤＋清單 / 上下雙表矩陣：上線架、下線槽）=== */}
       {subTab === "weekly" && (
-        loading ? (
-          <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
+        <div className="pt-1">
+          {renderProgressTabsBar(weeklyProgressTab, setWeeklyProgressTab, weeklyTabCounts)}
+          <div className="rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5">
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             載入中...
           </div>
         ) : weeklyViewMode === "matrix" ? (
           <div className="space-y-4">
             {(["線架", "線槽"] as const).map((lineKind) => {
-              const kindRows = weekItems.filter((r) => {
+              const matrixBaseRows =
+                weeklyProgressTab === "all"
+                  ? weekItems
+                  : weekItems.filter((r) => matchesScheduleProgressItem(r, weeklyProgressTab));
+              const kindRows = matrixBaseRows.filter((r) => {
                 const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`;
                 const isRack = r.nature === "線架" || hay.includes("線架");
                 return lineKind === "線架" ? isRack : !isRack;
@@ -1660,7 +1833,9 @@ export function SchedulesPanel({
                 ? baseFactories
                 : baseFactories.filter((code) => {
                     const siteObj = activeFactories.find((s) => s.code === code);
-                    const hasExisting = kindRows.some((r) => !r.is_voided && r.factory_code === code);
+                    const hasExisting = kindRows.some(
+                      (r) => (weeklyProgressTab === "voided" || !r.is_voided) && r.factory_code === code
+                    );
                     if (hasExisting) return true;
                     if (lineKind === "線架") return siteSupportsLine(siteObj, "線架");
                     return (
@@ -1673,7 +1848,7 @@ export function SchedulesPanel({
                 let main = 0;
                 let elbow = 0;
                 for (const r of rows) {
-                  if (r.is_voided) continue;
+                  if (weeklyProgressTab !== "voided" && r.is_voided) continue;
                   const qty = r.main_qty + r.part_qty;
                   const hay = `${r.spec_summary || ""} ${r.spec_note || ""}`.toUpperCase();
                   const isElbow = r.attribute === "彎頭" || ELBOW_PATTERN.test(hay);
@@ -2036,7 +2211,10 @@ export function SchedulesPanel({
                 const isRack = r.nature === "線架" || hay.includes("線架");
                 return matrixFocus.kind === "線架" ? isRack : !isRack;
               });
-              const focusGroups = groupSchedulesByOrder(focusRows);
+              const focusGroups = filterScheduleGroupsByProgressTab(
+                groupSchedulesByOrder(focusRows),
+                weeklyProgressTab
+              );
               const closeMatrixModal = () => {
                 setMatrixModalSwipeX(0);
                 setMatrixFocus(null);
@@ -2238,25 +2416,48 @@ export function SchedulesPanel({
               );
             })()}
           </div>
-        ) : (
-          <div className="space-y-2.5">
-            {weekDays.map((day) => {
-              const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
+        ) : (() => {
+          const dayBlocks = weekDays.map((day) => {
+            const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
 
-              const factoriesToShow: Array<{
-                code: string;
-                rows: ProductionScheduleItem[];
-                summary: ReturnType<typeof summarizeFourBuckets>;
-              }> = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
-                const fRows = dayRows.filter((r) => r.factory_code === code);
-                return {
-                  code,
-                  rows: fRows,
-                  summary: summarizeFourBuckets(fRows),
-                };
-              });
+            const factoriesToShow: Array<{
+              code: string;
+              groups: ScheduleOrderGroup[];
+              summary: ReturnType<typeof summarizeFourBuckets>;
+            }> = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
+              const fRows = dayRows.filter((r) => r.factory_code === code);
+              const groups = filterScheduleGroupsByProgressTab(
+                groupSchedulesByOrder(fRows),
+                weeklyProgressTab
+              );
+              return {
+                code,
+                groups,
+                summary: summarizeFourBuckets(groups.flatMap((g) => g.items)),
+              };
+            });
 
-              return (
+            return { day, factoriesToShow };
+          });
+
+          const visibleDayBlocks =
+            weeklyProgressTab === "all"
+              ? dayBlocks
+              : dayBlocks.filter((b) => b.factoriesToShow.some((f) => f.groups.length > 0));
+
+          if (visibleDayBlocks.length === 0) {
+            const activeLabel =
+              SCHEDULE_PROGRESS_TABS.find((t) => t.id === weeklyProgressTab)?.label || "";
+            return (
+              <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                本週目前無「{activeLabel}」製單
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-2.5">
+              {visibleDayBlocks.map(({ day, factoriesToShow }) => (
                 <div
                   key={day.iso}
                   className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
@@ -2329,13 +2530,13 @@ export function SchedulesPanel({
                           </span>
                         </div>
 
-                        {fac.rows.length === 0 ? (
+                        {fac.groups.length === 0 ? (
                           <div className="py-2 text-center text-[11px] text-[var(--muted-foreground)]/60">
                             尚無排程
                           </div>
                         ) : (
                           <div className="space-y-1.5">
-                            {groupSchedulesByOrder(fac.rows).map((grp) => {
+                            {fac.groups.map((grp) => {
                               const primary = grp.items[0];
                               const fullSiblings = weekItems.filter(
                                 (w) => getScheduleGroupKey(w) === grp.groupKey
@@ -2493,10 +2694,12 @@ export function SchedulesPanel({
                     })}
                   </div>
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          );
+        })()}
           </div>
-        )
+        </div>
       )}
 
       {/* === 視圖 2：待補單號工作台 === */}
@@ -2942,65 +3145,57 @@ export function SchedulesPanel({
         </div>
       )}
 
-      {/* === 視圖 3：現場組長看板（排版比照週排按廠區分塊＋產品最右側三階段推進鈕：接單確認 → 安排製作 → 製作完成）=== */}
+      {/* === 視圖 3：現場組長看板（進度頁籤＋卡片尺寸與排版完全比照週排程）=== */}
       {subTab === "leader" && (
-        loading ? (
-          <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
+        <div className="pt-1">
+          {renderProgressTabsBar(leaderProgressTab, setLeaderProgressTab, leaderTabCounts)}
+          <div className="rounded-xl rounded-tl-none border border-[var(--border)] bg-[var(--card)] p-2 sm:p-2.5 space-y-2.5">
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             載入中...
           </div>
-        ) : (
-        <div className="space-y-2.5">
-          {weekDays.map((day) => {
-            const allDayNonVoided = weekItems.filter(
-              (i) => !i.is_voided && i.ship_date === day.iso
-            );
-            const classifyItemLine = (item: ProductionScheduleItem): DispatchLineType => {
-              const hay = `${item.nature || ""} ${item.spec_summary || ""} ${item.spec_note || ""}`;
-              if (item.attribute === "配件") return "配件";
-              if (item.nature === "線架" || hay.includes("線架")) return "線架";
-              if (item.nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
-              return "線槽";
-            };
-
-            const canConfirmItemByDispatch = (item: ProductionScheduleItem): boolean => {
-              if (isAdmin) return canConfirmMo;
-              const lineType = classifyItemLine(item);
-              const rule = dispatchAssignments.find(
-                (d) => d.factory_code === item.factory_code && d.line_type === lineType
-              );
-              if (rule && rule.staff_names.length > 0) {
-                return rule.staff_names.includes(operatorName);
-              }
-              return canConfirmMo;
-            };
-
-            const userHasExplicitDispatch =
-              !isAdmin && dispatchAssignments.some((d) => d.staff_names.includes(operatorName));
-
-            const matchesLineFilter = (item: ProductionScheduleItem): boolean => {
-              if (lineFilter === "全部產線") return true;
-              return lineFilter === "配件"
-                ? item.attribute === "配件" || item.part_qty > 0
-                : item.nature === lineFilter || (item.spec_note || "").includes(lineFilter);
-            };
+        ) : (() => {
+          const dayBlocks = weekDays.map((day) => {
+            const allDayRows = weekItems.filter((i) => i.ship_date === day.iso);
 
             const factoriesToShow = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
-              const facRows = allDayNonVoided.filter((r) => r.factory_code === code);
-              const groups = groupSchedulesByOrder(facRows).filter((grp) => {
+              const facRows = allDayRows.filter((r) => r.factory_code === code);
+              const baseGroups = groupSchedulesByOrder(facRows).filter((grp) => {
                 if (userHasExplicitDispatch && !grp.items.some((i) => canConfirmItemByDispatch(i))) {
                   return false;
                 }
                 return grp.items.some(matchesLineFilter);
               });
+              const groups = filterScheduleGroupsByProgressTab(baseGroups, leaderProgressTab);
               return {
                 code,
                 groups,
-                summary: summarizeFourBuckets(facRows),
+                summary: summarizeFourBuckets(groups.flatMap((g) => g.items)),
               };
             });
 
+            return { day, factoriesToShow };
+          });
+
+          const visibleDayBlocks =
+            leaderProgressTab === "all"
+              ? dayBlocks
+              : dayBlocks.filter((b) => b.factoriesToShow.some((f) => f.groups.length > 0));
+
+          if (visibleDayBlocks.length === 0) {
+            const activeLabel =
+              SCHEDULE_PROGRESS_TABS.find((t) => t.id === leaderProgressTab)?.label || "";
             return (
+              <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                本週目前無「{activeLabel}」製單
+              </div>
+            );
+          }
+
+          return (
+        <div className="space-y-2.5">
+          {visibleDayBlocks.map(({ day, factoriesToShow }) => (
               <div
                 key={day.iso}
                 className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden"
@@ -3085,7 +3280,12 @@ export function SchedulesPanel({
                               (w) => getScheduleGroupKey(w) === grp.groupKey
                             );
                             const selected = grp.items.some((it) => it.id === selectedScheduleId);
-                            const allDone = grp.items.every((it) => isScheduleCompleted(it.status));
+                            const allVoided = grp.items.every((it) => it.is_voided);
+                            const activeItems = grp.items.filter((it) => !it.is_voided);
+                            const allDone =
+                              !allVoided &&
+                              activeItems.length > 0 &&
+                              activeItems.every((it) => isScheduleCompleted(it.status));
                             const grpProject =
                               grp.items
                                 .map((it) => parseProjectAndSpec(it.spec_note, it.spec_summary).projectName)
@@ -3118,7 +3318,11 @@ export function SchedulesPanel({
                                 }`}
                               >
                                 {/* 第一排：比照週排（電腦單排、手機精簡兩行） */}
-                                <div className="border-b border-[var(--border)]/60 pb-1.5">
+                                <div
+                                  className={`border-b border-[var(--border)]/60 pb-1.5 ${
+                                    allVoided ? "doc-voided" : ""
+                                  }`}
+                                >
                                   <div className="hidden sm:flex items-center justify-between gap-2">
                                     <div className="flex items-center gap-2 min-w-0">
                                       <span className="text-xs font-bold text-[var(--foreground)] truncate">
@@ -3174,8 +3378,8 @@ export function SchedulesPanel({
                                   </div>
                                 </div>
 
-                                {/* 第二排起：產品規格（最多兩行不截斷重點）＋數量 ｜ 最右側固定寬推進按鈕 */}
-                                <div className="space-y-1.5">
+                                {/* 第二排起：比照週排程緊湊排版（左側單行截斷｜右側靠右數量＋同寬推進按鈕／膠囊） */}
+                                <div className="space-y-1">
                                   {grp.items.map((item) => {
                                     const { cleanSpec } = parseProjectAndSpec(
                                       item.spec_note,
@@ -3190,50 +3394,55 @@ export function SchedulesPanel({
                                     return (
                                       <div
                                         key={item.id}
-                                        className="flex items-center justify-between gap-2 text-[11px]"
+                                        className={`flex items-center justify-between gap-2 text-[11px] ${
+                                          item.is_voided ? "doc-voided" : ""
+                                        }`}
                                       >
-                                        <div className="min-w-0 flex-1 leading-snug break-words">
-                                          <span className="font-semibold text-[var(--foreground)]">
+                                        <div className="flex items-center gap-1 min-w-0 flex-1">
+                                          <span className="font-semibold text-[var(--foreground)] truncate">
                                             {item.original_ship_date
                                               ? `[原${item.original_ship_date.slice(5)}] `
                                               : ""}
                                             {cleanSpec || "-"}
                                           </span>
-                                          <span className="ml-2 inline-block whitespace-nowrap font-mono font-bold text-[var(--foreground)]">
-                                            {item.main_qty + item.part_qty} {item.unit || "支"}
-                                          </span>
-                                          {(item.borrowed_qty ?? 0) > 0 && (
-                                            <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800 align-middle">
+                                          {!item.is_voided && (item.borrowed_qty ?? 0) > 0 && (
+                                            <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
                                               被借調 {item.borrowed_qty}
                                             </span>
                                           )}
-                                          {(item.order_purpose === "repay_customer" ||
-                                            Boolean(item.borrowed_from_schedule_id)) && (
-                                            <span className="ml-1.5 inline-block whitespace-nowrap rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800 align-middle">
-                                              借調補還
-                                            </span>
-                                          )}
-                                          {item.has_issue && !isScheduleCompleted(item.status) && (
-                                            <span className="ml-1.5 inline-flex items-center gap-0.5 whitespace-nowrap align-middle text-[10px] font-bold text-[var(--error)]">
-                                              <AlertTriangle className="h-2.5 w-2.5" />
-                                              異常
-                                            </span>
-                                          )}
+                                          {!item.is_voided &&
+                                            (item.order_purpose === "repay_customer" ||
+                                              Boolean(item.borrowed_from_schedule_id)) && (
+                                              <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                                借調補還
+                                              </span>
+                                            )}
+                                          {item.has_issue &&
+                                            !item.is_voided &&
+                                            !isScheduleCompleted(item.status) && (
+                                              <span className="shrink-0 text-[10px] font-bold text-[var(--error)]">
+                                                異常
+                                              </span>
+                                            )}
                                         </div>
 
-                                        <div
-                                          className="shrink-0 flex items-center justify-end"
-                                          onClick={(e) => e.stopPropagation()}
-                                        >
+                                        <div className="shrink-0 flex items-center gap-2 whitespace-nowrap">
+                                          <span className="font-mono tabular-nums font-bold text-[var(--foreground)] text-right">
+                                            {item.main_qty + item.part_qty} {item.unit || "支"}
+                                          </span>
                                           {canOperate &&
                                           nextStep &&
+                                          !item.is_voided &&
                                           item.shipping_status !== "shipped" &&
                                           item.shipping_status !== "dispatched" ? (
                                             <button
                                               type="button"
                                               disabled={isBusy}
-                                              onClick={() => void handleLeaderAdvance(item)}
-                                              className={`h-7 w-[68px] whitespace-nowrap inline-flex items-center justify-center rounded-md text-[11px] font-bold leading-none transition-colors disabled:opacity-40 ${nextStep.buttonClass}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleLeaderAdvance(item);
+                                              }}
+                                              className={`inline-flex w-[56px] shrink-0 items-center justify-center rounded-md px-1 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap transition-colors disabled:opacity-40 ${nextStep.buttonClass}`}
                                             >
                                               {isBusy ? "..." : nextStep.label}
                                             </button>
@@ -3247,7 +3456,7 @@ export function SchedulesPanel({
                                             });
                                             return (
                                               <span
-                                                className={`inline-flex h-7 w-[68px] shrink-0 items-center justify-center rounded-md border text-[11px] font-bold leading-none whitespace-nowrap ${st.badgeClass}`}
+                                                className={`inline-flex w-[56px] shrink-0 items-center justify-center rounded-md border px-1 py-0.5 text-[10px] font-bold leading-tight whitespace-nowrap ${st.badgeClass}`}
                                               >
                                                 {st.label}
                                               </span>
@@ -3268,10 +3477,12 @@ export function SchedulesPanel({
                   })}
                 </div>
               </div>
-            );
-          })}
+          ))}
         </div>
-        )
+          );
+        })()}
+          </div>
+        </div>
       )}
         </>
       )}
