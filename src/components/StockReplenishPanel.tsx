@@ -32,6 +32,11 @@ interface StockReplenishPanelProps {
   isOnline: boolean;
   refreshSignal: number;
   onSubmitted: () => void;
+  modalOnly?: boolean;
+  externalOpen?: boolean;
+  initialShipDate?: string;
+  onExternalClose?: () => void;
+  onSwitchToAdhocSchedule?: (shipDate: string) => void;
 }
 
 function getDefaultShipDate(): string {
@@ -48,6 +53,11 @@ export function StockReplenishPanel({
   isOnline,
   refreshSignal,
   onSubmitted,
+  modalOnly = false,
+  externalOpen = false,
+  initialShipDate,
+  onExternalClose,
+  onSwitchToAdhocSchedule,
 }: StockReplenishPanelProps) {
   const activeSites = sites.length > 0 ? sites : DEFAULT_SITES;
   const activeFactories = useMemo(
@@ -127,8 +137,17 @@ export function StockReplenishPanel({
   }, []);
 
   useEffect(() => {
+    if (modalOnly && !externalOpen) return;
     void loadRules();
-  }, [loadRules, refreshSignal]);
+  }, [loadRules, refreshSignal, modalOnly, externalOpen]);
+
+  useEffect(() => {
+    if (modalOnly && externalOpen) {
+      if (initialShipDate) setShipDate(initialShipDate);
+      setCheckedIds([]);
+      setFeedback(null);
+    }
+  }, [modalOnly, externalOpen, initialShipDate]);
 
   const filteredRules = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -279,13 +298,246 @@ export function StockReplenishPanel({
       });
       setCheckedIds([]);
       onSubmitted();
-      void loadRules();
+      if (modalOnly) {
+        onExternalClose?.();
+      } else {
+        void loadRules();
+      }
     } catch {
       setFeedback({ kind: "err", text: "連線失敗，請稍後重試" });
     } finally {
       setSubmitting(false);
     }
   };
+
+  if (modalOnly) {
+    return (
+      <SafeFormModal
+        open={Boolean(externalOpen)}
+        title="備庫排程快速送單"
+        subtitle="勾選固定備庫常備品一鍵送入生產排程（標記：廠內備庫）"
+        maxWidthClass="max-w-2xl"
+        headerExtra={
+          onSwitchToAdhocSchedule ? (
+            <button
+              type="button"
+              onClick={() => onSwitchToAdhocSchedule(shipDate)}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1 text-[11px] font-bold text-[var(--site-js1-text)] hover:opacity-90"
+            >
+              <Plus className="h-3 w-3" />
+              臨時指定其他品項
+            </button>
+          ) : undefined
+        }
+        onClose={() => onExternalClose?.()}
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <span className="text-[11px] text-[var(--muted-foreground)]">
+              已選 <strong className="text-[var(--foreground)]">{selectedRules.length}</strong> 項
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onExternalClose?.()}
+                className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={submitting || !isOnline || selectedRules.length === 0}
+                onClick={() => void handleSubmitBatch()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+              >
+                {submitting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                送出生產排程 ({selectedRules.length})
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {/* 頂部：目標交期 + 產線快篩 + 搜尋 */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="font-semibold text-[var(--muted-foreground)] whitespace-nowrap">
+                目標交期
+              </span>
+              <DatePickerInput
+                value={shipDate}
+                onChange={setShipDate}
+                className="w-[138px]"
+              />
+            </div>
+
+            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+              {(["全部", "線槽", "線架", "燈槽"] as const).map((ln) => (
+                <button
+                  key={ln}
+                  type="button"
+                  onClick={() => setLineFilter(ln)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                    lineFilter === ln
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  }`}
+                >
+                  {ln}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative flex-1 min-w-[140px]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="搜尋固定備庫品項"
+                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                feedback.kind === "ok"
+                  ? "border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] text-[var(--site-jsh-text)]"
+                  : "border-[var(--error)] bg-red-50 text-[var(--error)]"
+              }`}
+            >
+              {feedback.text}
+            </div>
+          )}
+
+          {loading ? (
+            <div className="py-10 flex items-center justify-center text-[var(--muted-foreground)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              讀取固定備庫清單中...
+            </div>
+          ) : filteredRules.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] py-8 px-4 text-center space-y-2 text-[var(--muted-foreground)]">
+              <div>
+                {rules.length === 0
+                  ? "目前尚未建立固定備庫常備品清單"
+                  : "查無符合篩選條件的備庫品項"}
+              </div>
+              {onSwitchToAdhocSchedule && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchToAdhocSchedule(shipDate)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-bold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  改為臨時指定其他品項（廠內備庫）
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-1 text-[11px] text-[var(--muted-foreground)]">
+                <button
+                  type="button"
+                  onClick={toggleAllVisible}
+                  className="font-semibold text-[var(--primary)] hover:underline"
+                >
+                  {filteredRules.every((r) => checkedIds.includes(r.id))
+                    ? "取消全選目前清單"
+                    : `全選目前清單 (${filteredRules.length})`}
+                </button>
+                <span>可自由調整本次補產數量與廠區</span>
+              </div>
+
+              <div className="max-h-[340px] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--background)] divide-y divide-[var(--border)] scrollbar-thin">
+                {filteredRules.map((r) => {
+                  const isChecked = checkedIds.includes(r.id);
+                  const curQty = qtyDrafts[r.id] ?? r.effective_qty ?? r.default_qty;
+                  const curFac =
+                    factoryDrafts[r.id] ||
+                    r.suggested_factory ||
+                    activeFactories[0]?.code ||
+                    "JS1";
+                  const avail = r.available_qty ?? 0;
+                  const safety = r.safety_stock ?? 0;
+                  const isLow = safety > 0 && avail < safety;
+                  return (
+                    <div
+                      key={r.id}
+                      className={`px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                        isChecked ? "bg-[var(--site-js1-bg)]/45" : ""
+                      }`}
+                    >
+                      <label className="flex items-start gap-2 min-w-0 flex-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleCheck(r.id)}
+                          className="mt-1 shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--foreground)] break-words">
+                            {r.spec_summary || r.sku}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                            <span>{r.sku}</span>
+                            <span className={isLow ? "font-bold text-[var(--error)]" : ""}>
+                              可用 {avail} / 安全 {safety}
+                            </span>
+                            {(r.in_production_qty ?? 0) > 0 && (
+                              <span className="text-[var(--primary)]">
+                                排產中 +{r.in_production_qty}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+
+                      <div className="flex items-center gap-1.5 shrink-0 pl-5 sm:pl-0">
+                        <select
+                          value={curFac}
+                          onChange={(e) =>
+                            setFactoryDrafts((prev) => ({ ...prev, [r.id]: e.target.value }))
+                          }
+                          className="h-8 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-[11px] font-bold"
+                        >
+                          {activeFactories.map((f) => (
+                            <option key={f.code} value={f.code}>
+                              {f.name}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={String(curQty)}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value.replace(/[^0-9]/g, "") || "0", 10) || 0;
+                            setQtyDrafts((prev) => ({ ...prev, [r.id]: v }));
+                            if (v > 0 && !checkedIds.includes(r.id)) {
+                              setCheckedIds((prev) => [...prev, r.id]);
+                            }
+                          }}
+                          className="h-8 w-16 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-right font-mono text-xs font-bold"
+                        />
+                        <span className="text-[11px] text-[var(--muted-foreground)]">
+                          {r.unit || "支"}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
+    );
+  }
 
   return (
     <div className="space-y-2.5 md:space-y-3">

@@ -142,6 +142,9 @@ interface ReservationsPanelProps {
   onChanged: () => void;
   onScheduleCreated?: () => void;
   onNegativeStockDetected?: (items: NegativeStockAlertItem[]) => void;
+  modalOnly?: boolean;
+  externalOpenRequest?: { dueDate: string; nonce: number } | null;
+  onExternalModalClose?: () => void;
 }
 
 export function ReservationsPanel({
@@ -155,6 +158,9 @@ export function ReservationsPanel({
   onChanged,
   onScheduleCreated,
   onNegativeStockDetected,
+  modalOnly = false,
+  externalOpenRequest = null,
+  onExternalModalClose,
 }: ReservationsPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
   const siteCodes = activeSites.map((s) => s.code);
@@ -223,8 +229,9 @@ export function ReservationsPanel({
   }, [showVoided, historyMonthParam]);
 
   useEffect(() => {
+    if (modalOnly) return;
     void fetchReservations();
-  }, [fetchReservations, refreshSignal]);
+  }, [fetchReservations, refreshSignal, modalOnly]);
 
   const fullMoNo = moSuffix.trim() ? `OO${moSuffix.trim()}` : "";
   const fullSoNo = soSuffix.trim() ? `IS${soSuffix.trim()}` : "";
@@ -321,11 +328,16 @@ export function ReservationsPanel({
     setScheduleMatches([]);
   };
 
-  const openCreateModal = () => {
+  const closeCreateModal = () => {
+    setModalOpen(false);
+    onExternalModalClose?.();
+  };
+
+  const openCreateModal = (presetDueDate?: string) => {
     setCustomerName("");
     setMoSuffix("");
     setSoSuffix("");
-    setDueDate(getTodayIso());
+    setDueDate(presetDueDate || getTodayIso());
     setLines([createEmptyLine("JS1")]);
     setNote("");
     setScheduleMatches([]);
@@ -335,6 +347,14 @@ export function ReservationsPanel({
     setIdempotencyKey(makeIdempotencyKey());
     setModalOpen(true);
   };
+
+  const consumedExternalNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalOpenRequest || !canReserve) return;
+    if (consumedExternalNonceRef.current === externalOpenRequest.nonce) return;
+    consumedExternalNonceRef.current = externalOpenRequest.nonce;
+    openCreateModal(externalOpenRequest.dueDate);
+  }, [externalOpenRequest, canReserve]);
 
   const addProductLine = () => {
     setLines((prev) => [
@@ -536,9 +556,9 @@ export function ReservationsPanel({
         onScheduleCreated?.();
       }
 
-      setModalOpen(false);
+      closeCreateModal();
       onChanged();
-      void fetchReservations();
+      if (!modalOnly) void fetchReservations();
 
       // 偵測本次預扣送出後是否有負數庫存品項 → 跳出「是否建立排程？」提醒浮窗
       if (reserveLines.length > 0 && onNegativeStockDetected) {
@@ -782,7 +802,9 @@ export function ReservationsPanel({
   );
 
   return (
-    <div className="space-y-2.5 md:space-y-3">
+    <div className={modalOnly ? "" : "space-y-2.5 md:space-y-3"}>
+      {!modalOnly && (
+        <>
       {/* 頂部工具列（手機緊貼頂部固定＋實底遮罩、電腦維持單排） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
@@ -801,7 +823,7 @@ export function ReservationsPanel({
           {canReserve && (
             <button
               type="button"
-              onClick={openCreateModal}
+              onClick={() => openCreateModal()}
               className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -898,13 +920,15 @@ export function ReservationsPanel({
           )}
         </div>
       )}
+        </>
+      )}
 
       {/* 新增預扣彈窗（比照新增排程統一版型） */}
       <SafeFormModal
         open={modalOpen}
         title="新增預扣"
         isDirty={isDirty}
-        onClose={() => setModalOpen(false)}
+        onClose={closeCreateModal}
         footer={
           <div className="flex w-full items-center justify-between gap-3">
             <div className="flex-1 text-center">
@@ -921,7 +945,7 @@ export function ReservationsPanel({
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeCreateModal}
                 className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
               >
                 取消
@@ -1369,10 +1393,10 @@ export function ReservationsPanel({
         onCancel={() => setMoConfirmOpen(false)}
       />
       {/* 手機端左下角懸浮「新增預扣」按鈕 */}
-      {canReserve && (
+      {!modalOnly && canReserve && (
         <button
           type="button"
-          onClick={openCreateModal}
+          onClick={() => openCreateModal()}
           className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />

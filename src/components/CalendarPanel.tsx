@@ -8,7 +8,7 @@ import {
   ChevronDown,
   Loader2,
   Calendar as CalendarIcon,
-  ExternalLink,
+  Plus,
 } from "lucide-react";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import { getTodayIso } from "@/lib/taiwanTime";
@@ -32,22 +32,28 @@ function formatMonthParam(year: number, monthIndex: number): string {
 
 interface CalendarPanelProps {
   refreshSignal: number;
+  selectedEventKey?: string | null;
   canViewSchedules?: boolean;
   canViewReservations?: boolean;
   canViewSuppliers?: boolean;
-  onJumpToSchedule: (s: ProductionScheduleItem, group?: ProductionScheduleItem[]) => void;
-  onJumpToReservation: (r: ReservationItem) => void;
-  onJumpToPo: (po: PurchaseOrderItem, group?: PurchaseOrderItem[]) => void;
+  canCreateOrder?: boolean;
+  onOpenQuickOrder?: (dateIso: string) => void;
+  onSelectSchedule: (s: ProductionScheduleItem, group?: ProductionScheduleItem[]) => void;
+  onSelectReservation: (r: ReservationItem, group?: ReservationItem[]) => void;
+  onSelectPo: (po: PurchaseOrderItem, group?: PurchaseOrderItem[]) => void;
 }
 
 export function CalendarPanel({
   refreshSignal,
+  selectedEventKey = null,
   canViewSchedules = true,
   canViewReservations = true,
   canViewSuppliers = true,
-  onJumpToSchedule,
-  onJumpToReservation,
-  onJumpToPo,
+  canCreateOrder = false,
+  onOpenQuickOrder,
+  onSelectSchedule,
+  onSelectReservation,
+  onSelectPo,
 }: CalendarPanelProps) {
   const now = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => getTodayIso(), []);
@@ -216,6 +222,18 @@ export function CalendarPanel({
             本月
           </button>
           </div>
+
+          {/* 手機版：於頂部工具列右上角顯示「+ 新增排程」（依權限控制） */}
+          {canCreateOrder && onOpenQuickOrder && (
+            <button
+              type="button"
+              onClick={() => onOpenQuickOrder(selectedDate)}
+              className="md:hidden h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 text-xs font-bold text-[var(--primary-foreground)] shadow-sm active:scale-95 transition-transform"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              新增排程
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 md:order-2 md:ml-auto">
@@ -374,6 +392,20 @@ export function CalendarPanel({
         )}
       </div>
 
+      {/* 電腦版：月曆與當日明細之間靠右顯示「+ 新增排程」（依權限控制），將下方明細外框略微下移 */}
+      {canCreateOrder && onOpenQuickOrder && (
+        <div className="hidden md:flex items-center justify-end pt-0.5">
+          <button
+            type="button"
+            onClick={() => onOpenQuickOrder(selectedDate)}
+            className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] shadow-sm hover:opacity-95 transition-opacity"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新增 {selectedDate.slice(5)} 排程
+          </button>
+        </div>
+      )}
+
       {/* 點擊日期展開當日明細（手機版獨立上下捲動，上方月曆維持固定不跑掉） */}
       <div className="flex-1 min-h-0 flex flex-col md:block rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
         <div className="shrink-0 flex items-center justify-between border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
@@ -414,10 +446,13 @@ export function CalendarPanel({
           </div>
         ) : (
           <div className="divide-y divide-[var(--border)]">
-            {visibleSchedules.map((s) => (
+            {visibleSchedules.map((s) => {
+              const isSelectedRow = selectedEventKey === `s-${s.id}`;
+              return (
               <button
                 key={`s-${s.id}`}
                 type="button"
+                data-keep-selection="true"
                 onClick={() => {
                   const idemPrefix = (s.idempotency_key || "").replace(/_\d+$/, "");
                   const mo = (s.shanghua_mo_no || "").trim();
@@ -431,9 +466,13 @@ export function CalendarPanel({
                     }
                     return false;
                   });
-                  onJumpToSchedule(s, siblings.length > 0 ? siblings : [s]);
+                  onSelectSchedule(s, siblings.length > 0 ? siblings : [s]);
                 }}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${
+                  isSelectedRow
+                    ? "bg-[var(--site-js1-bg)]"
+                    : "hover:bg-[var(--secondary)]/60"
+                }`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2">
@@ -463,17 +502,42 @@ export function CalendarPanel({
                   >
                     {getScheduleStatusLabel(s.status, s.confirmed_by)}
                   </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                 </div>
               </button>
-            ))}
+              );
+            })}
 
-            {visibleReservations.map((r) => (
+            {visibleReservations.map((r) => {
+              const isSelectedRow = selectedEventKey === `r-${r.id}`;
+              return (
               <button
                 key={`r-${r.id}`}
                 type="button"
-                onClick={() => onJumpToReservation(r)}
-                className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+                data-keep-selection="true"
+                onClick={() => {
+                  const idemPrefix = (r.idempotency_key || "").replace(/_\d+$/, "");
+                  const mo = (r.mo_no || "").trim();
+                  const so = (r.sales_order_no || "").trim();
+                  const siblings = reservations.filter((other) => {
+                    if (other.id === r.id) return true;
+                    if (idemPrefix && other.idempotency_key && other.idempotency_key.replace(/_\d+$/, "") === idemPrefix) {
+                      return true;
+                    }
+                    if (mo && (other.mo_no || "").trim() === mo && other.due_date === r.due_date) {
+                      return true;
+                    }
+                    if (so && (other.sales_order_no || "").trim() === so && other.due_date === r.due_date) {
+                      return true;
+                    }
+                    return false;
+                  });
+                  onSelectReservation(r, siblings.length > 0 ? siblings : [r]);
+                }}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${
+                  isSelectedRow
+                    ? "bg-[var(--site-js1-bg)]"
+                    : "hover:bg-[var(--secondary)]/60"
+                }`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2">
@@ -504,19 +568,25 @@ export function CalendarPanel({
                   >
                     {r.remaining_qty === 0 ? "已取貨" : "進行中"}
                   </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                 </div>
               </button>
-            ))}
+              );
+            })}
 
             {visiblePoGroups.map((grp) => {
               const firstPo = grp.items[0];
+              const isSelectedRow = grp.items.some((it) => selectedEventKey === `po-${it.id}`);
               return (
                 <button
                   key={`po-${grp.groupKey}`}
                   type="button"
-                  onClick={() => onJumpToPo(firstPo, grp.items)}
-                  className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-[var(--secondary)]/60 transition-colors"
+                  data-keep-selection="true"
+                  onClick={() => onSelectPo(firstPo, grp.items)}
+                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs transition-colors ${
+                    isSelectedRow
+                      ? "bg-[var(--site-js1-bg)]"
+                      : "hover:bg-[var(--secondary)]/60"
+                  }`}
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -560,7 +630,6 @@ export function CalendarPanel({
                     >
                       {grp.is_all_closed ? "已結案" : grp.is_all_confirmed ? "已接單" : "待確認"}
                     </span>
-                    <ExternalLink className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
                   </div>
                 </button>
               );

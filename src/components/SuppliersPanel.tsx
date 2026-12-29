@@ -87,6 +87,9 @@ interface SuppliersPanelProps {
     nonce: number;
   } | null;
   onConsumedPrefill?: () => void;
+  modalOnly?: boolean;
+  externalOpenRequest?: { dueDate: string; nonce: number } | null;
+  onExternalModalClose?: () => void;
 }
 
 export function SuppliersPanel({
@@ -99,6 +102,9 @@ export function SuppliersPanel({
   onChanged,
   prefillItem = null,
   onConsumedPrefill,
+  modalOnly = false,
+  externalOpenRequest = null,
+  onExternalModalClose,
 }: SuppliersPanelProps) {
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
   const [recurringDueCount, setRecurringDueCount] = useState(0);
@@ -138,6 +144,13 @@ export function SuppliersPanel({
     if (isInitial) setLoading(true);
     setErrorMsg("");
     try {
+      if (modalOnly) {
+        const supRes = await fetch("/api/suppliers?includeInactive=true", { cache: "no-store" });
+        const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
+        setSuppliers(supJson.suppliers ?? []);
+        hasLoadedRef.current = true;
+        return;
+      }
       const poUrl = historyMonthParam
         ? `/api/purchase-orders?pendingOnly=false&includeVoided=true&month=${encodeURIComponent(historyMonthParam)}`
         : "/api/purchase-orders?pendingOnly=false&includeVoided=true";
@@ -161,7 +174,7 @@ export function SuppliersPanel({
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, [historyMonthParam]);
+  }, [historyMonthParam, modalOnly]);
 
   useEffect(() => {
     void loadData();
@@ -209,14 +222,19 @@ export function SuppliersPanel({
     [historyGroupsAll, historyPeriod]
   );
 
-  const openCreatePo = () => {
+  const closeCreatePo = () => {
+    setPoModalOpen(false);
+    onExternalModalClose?.();
+  };
+
+  const openCreatePo = (presetDueDate?: string) => {
     const defaultSup =
       activeSuppliers.find((s) => s.name === "昌龍")?.name ||
       activeSuppliers[0]?.name ||
       "昌龍";
     setPoSupplierName(defaultSup);
     setPoOrderType("一般庫存下訂");
-    setPoDueDate(getTodayIso());
+    setPoDueDate(presetDueDate || getTodayIso());
     setPoLines([createEmptyPoLine()]);
     setPoSupplierNote("");
     setPoInternalNote("");
@@ -224,6 +242,14 @@ export function SuppliersPanel({
     setPoIdemKey(makeKey());
     setPoModalOpen(true);
   };
+
+  const consumedExternalNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalOpenRequest || !canOrderSupplier) return;
+    if (consumedExternalNonceRef.current === externalOpenRequest.nonce) return;
+    consumedExternalNonceRef.current = externalOpenRequest.nonce;
+    openCreatePo(externalOpenRequest.dueDate);
+  }, [externalOpenRequest, canOrderSupplier, activeSuppliers]);
 
   // 從「產編查詢／廠房庫存」一鍵帶入下訂協力廠
   const consumedPrefillNonceRef = useRef<number | null>(null);
@@ -344,9 +370,9 @@ export function SuppliersPanel({
         setPoFormError(json.error || "建立訂單失敗");
         return;
       }
-      setPoModalOpen(false);
+      closeCreatePo();
       onChanged();
-      void loadData();
+      if (!modalOnly) void loadData();
     } catch {
       setPoFormError("連線失敗，請重試");
     } finally {
@@ -518,7 +544,9 @@ export function SuppliersPanel({
   };
 
   return (
-    <div className="space-y-2.5 md:space-y-3">
+    <div className={modalOnly ? "" : "space-y-2.5 md:space-y-3"}>
+      {!modalOnly && (
+        <>
       {/* 頂部工具列（手機緊貼頂部固定＋實底遮罩；電腦單排） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
@@ -537,7 +565,7 @@ export function SuppliersPanel({
           {canOrderSupplier && (
             <button
               type="button"
-              onClick={openCreatePo}
+              onClick={() => openCreatePo()}
               className="hidden md:inline-flex shrink-0 h-8 md:ml-auto whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -669,6 +697,8 @@ export function SuppliersPanel({
           {renderPoGroups(historyGroups, true)}
         </div>
       )}
+        </>
+      )}
 
       {/* 新增協力廠下訂彈窗（比照新增排程統一版型） */}
       <SafeFormModal
@@ -699,7 +729,7 @@ export function SuppliersPanel({
             poInternalNote.trim() ||
             poLines.some((l) => l.sku || l.query.trim())
         )}
-        onClose={() => setPoModalOpen(false)}
+        onClose={closeCreatePo}
         footer={
           <div className="flex w-full items-center justify-between gap-3">
             <div className="flex-1 text-center">
@@ -716,7 +746,7 @@ export function SuppliersPanel({
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setPoModalOpen(false)}
+                onClick={closeCreatePo}
                 className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
               >
                 取消
@@ -926,10 +956,10 @@ export function SuppliersPanel({
         </div>
       </SafeFormModal>
       {/* 手機端左下角懸浮「新增下訂」按鈕 */}
-      {canOrderSupplier && (
+      {!modalOnly && canOrderSupplier && (
         <button
           type="button"
-          onClick={openCreatePo}
+          onClick={() => openCreatePo()}
           className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />

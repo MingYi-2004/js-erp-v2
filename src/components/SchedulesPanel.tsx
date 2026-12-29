@@ -342,6 +342,13 @@ interface SchedulesPanelProps {
   } | null;
   onConsumedPrefill?: () => void;
   onSubTabChange?: (tab: "weekly" | "pending_mo" | "leader") => void;
+  modalOnly?: boolean;
+  externalOpenRequest?: {
+    shipDate: string;
+    orderPurpose?: "customer" | "restock";
+    nonce: number;
+  } | null;
+  onExternalModalClose?: () => void;
 }
 
 export function SchedulesPanel({
@@ -362,6 +369,9 @@ export function SchedulesPanel({
   prefillItem = null,
   onConsumedPrefill,
   onSubTabChange,
+  modalOnly = false,
+  externalOpenRequest = null,
+  onExternalModalClose,
 }: SchedulesPanelProps) {
   const activeFactories = useMemo(() => {
     const list = (sites && sites.length > 0 ? sites : DEFAULT_SITES).filter(
@@ -471,6 +481,7 @@ export function SchedulesPanel({
   }, [isAdmin, canSchedule]);
 
   useEffect(() => {
+    if (modalOnly) return;
     void fetchIssueAlerts();
     if (!isAdmin && !canSchedule) return;
     // 僅電腦版設 2 小時背景定時檢查；手機與平板維持 0 背景定時器（依賴下拉重整或開啟頁面更新）
@@ -480,7 +491,7 @@ export function SchedulesPanel({
       void fetchIssueAlerts();
     }, 2 * 60 * 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [fetchIssueAlerts, refreshSignal, isAdmin, canSchedule]);
+  }, [fetchIssueAlerts, refreshSignal, isAdmin, canSchedule, modalOnly]);
 
   const visibleIssueAlerts = useMemo(() => {
     const groups = groupSchedulesByOrder(issueAlertItems);
@@ -554,11 +565,12 @@ export function SchedulesPanel({
   }, [weekStartIso, weekEndIso, showVoided, factoryFilter]);
 
   useEffect(() => {
+    if (modalOnly) return;
     const querySig = `${weekStartIso}|${weekEndIso}|${showVoided}|${factoryFilter}`;
     const isSilentRefresh = lastQuerySigRef.current === querySig;
     lastQuerySigRef.current = querySig;
     void fetchSchedules(isSilentRefresh);
-  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, showVoided, factoryFilter]);
+  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, showVoided, factoryFilter, modalOnly]);
 
   // === 新增排程彈窗（支援多品項，自動依產編屬性歸類主體／彎頭）===
   const [createOpen, setCreateOpen] = useState(false);
@@ -611,14 +623,20 @@ export function SchedulesPanel({
     return () => clearTimeout(timer);
   }, [createOpen, fullMoNo]);
 
-  const openCreateModal = () => {
+  const closeCreateModal = () => {
+    setCreateOpen(false);
+    onExternalModalClose?.();
+  };
+
+  const openCreateModal = (opts?: { shipDate?: string; orderPurpose?: "customer" | "restock" }) => {
     const firstFactory = factoryCodes[0] || "JS1";
-    setCustomerName("");
+    const nextPurpose = opts?.orderPurpose ?? "customer";
+    setCustomerName(nextPurpose === "restock" ? "廠內備庫" : "");
     setProjectName("");
-    setShipDate(formatIso(new Date()));
+    setShipDate(opts?.shipDate || formatIso(new Date()));
     setFactoryCode(firstFactory);
-    setOrderPurpose("customer");
-    setDeliveryMethod("客戶自取");
+    setOrderPurpose(nextPurpose);
+    setDeliveryMethod(nextPurpose === "restock" ? "補單製作" : "客戶自取");
     setMoSuffix("");
     setLines([createEmptyLine(firstFactory)]);
     setSpecNote("");
@@ -628,6 +646,17 @@ export function SchedulesPanel({
     setIdempotencyKey(makeKey());
     setCreateOpen(true);
   };
+
+  const consumedExternalNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!externalOpenRequest || !canSchedule) return;
+    if (consumedExternalNonceRef.current === externalOpenRequest.nonce) return;
+    consumedExternalNonceRef.current = externalOpenRequest.nonce;
+    openCreateModal({
+      shipDate: externalOpenRequest.shipDate,
+      orderPurpose: externalOpenRequest.orderPurpose ?? "customer",
+    });
+  }, [externalOpenRequest, canSchedule]);
 
   // 從「產編查詢／廠房庫存／負數庫存提醒」一鍵加入排程（支援單項或多項帶入，並可選製造單或庫存單）
   const consumedPrefillNonceRef = useRef<number | null>(null);
@@ -808,9 +837,9 @@ export function SchedulesPanel({
         setFormError(json.error || "建立失敗");
         return;
       }
-      setCreateOpen(false);
+      closeCreateModal();
       onChanged();
-      void fetchSchedules();
+      if (!modalOnly) void fetchSchedules();
     } catch {
       setFormError("連線失敗");
     } finally {
@@ -1188,7 +1217,9 @@ export function SchedulesPanel({
   );
 
   return (
-    <div className="space-y-2.5 md:space-y-3">
+    <div className={modalOnly ? "" : "space-y-2.5 md:space-y-3"}>
+      {!modalOnly && (
+        <>
       {/* 頂部切換列（手機緊貼頂部固定＋實底遮罩、取消手機待補單號） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
@@ -1416,7 +1447,7 @@ export function SchedulesPanel({
                 {canSchedule && (
                   <button
                     type="button"
-                    onClick={openCreateModal}
+                    onClick={() => openCreateModal()}
                     className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -3248,6 +3279,8 @@ export function SchedulesPanel({
         </div>
         )
       )}
+        </>
+      )}
 
       {/* === 新增排程彈窗（標題右方切換配送方式 + 底部正中央顯示休息日提醒）=== */}
       <SafeFormModal
@@ -3312,7 +3345,7 @@ export function SchedulesPanel({
           </div>
         }
         isDirty={isCreateDirty}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateModal}
         footer={
           <div className="flex w-full items-center justify-between gap-3">
             <div className="flex-1 text-center">
@@ -3326,7 +3359,7 @@ export function SchedulesPanel({
             <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => setCreateOpen(false)}
+                onClick={closeCreateModal}
                 className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
               >
                 取消
@@ -3684,10 +3717,10 @@ export function SchedulesPanel({
         onCancel={() => setMoConfirmOpen(false)}
       />
       {/* 手機端左下角懸浮「新增排程」按鈕 */}
-      {canSchedule && (
+      {!modalOnly && canSchedule && (
         <button
           type="button"
-          onClick={openCreateModal}
+          onClick={() => openCreateModal()}
           className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />

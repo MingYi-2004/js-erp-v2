@@ -427,6 +427,25 @@ export function ErpAppShell() {
   const [commsRefreshSignal, setCommsRefreshSignal] = useState(0);
   const [auditLogsRefreshSignal, setAuditLogsRefreshSignal] = useState(0);
   const [calendarRefreshSignal, setCalendarRefreshSignal] = useState(0);
+  // 整合月曆：點選項目於右側詳情欄檢視（不跳轉頁面）＋ 點擊新增排程四選一與共用下單浮窗狀態
+  const [calendarDetailKind, setCalendarDetailKind] = useState<
+    "schedule" | "reservation" | "po" | null
+  >(null);
+  const [calendarPickerDate, setCalendarPickerDate] = useState<string | null>(null);
+  const [calendarSchedReq, setCalendarSchedReq] = useState<{
+    shipDate: string;
+    orderPurpose?: "customer" | "restock";
+    nonce: number;
+  } | null>(null);
+  const [calendarStockPlanDate, setCalendarStockPlanDate] = useState<string | null>(null);
+  const [calendarResReq, setCalendarResReq] = useState<{
+    dueDate: string;
+    nonce: number;
+  } | null>(null);
+  const [calendarPoReq, setCalendarPoReq] = useState<{
+    dueDate: string;
+    nonce: number;
+  } | null>(null);
   const [commsSending, setCommsSending] = useState(false);
 
   // 即時單筆 SKU 庫存、生管製作進度與流水帳（供右側詳情欄顯示）
@@ -1011,7 +1030,9 @@ export function ErpAppShell() {
       ? selectedItem?.sku ?? null
       : activeTab === "inventory"
       ? selectedInvItem?.sku ?? null
-      : activeTab === "reservations" || activeTab === "kiosk"
+      : activeTab === "reservations" ||
+        activeTab === "kiosk" ||
+        (activeTab === "calendar" && calendarDetailKind === "reservation")
       ? selectedReservation?.sku ?? selectedPickup?.sku ?? null
       : null;
   focusedSkuRef.current = focusedSku;
@@ -4173,6 +4194,73 @@ export function ErpAppShell() {
   };
 
   const renderInfoPanelContent = () => {
+    if (activeTab === "calendar") {
+      if (calendarDetailKind === "schedule" && selectedSchedule) {
+        return (
+          <div className="space-y-2.5">
+            {canViewSchedules && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/55 px-2.5 py-1.5 text-[11px]">
+                <span className="font-semibold text-[var(--muted-foreground)]">月曆詳情預覽</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleFocusDate(selectedSchedule.ship_date);
+                    setActiveTab("schedules");
+                  }}
+                  className="inline-flex items-center gap-1 font-bold text-[var(--primary)] hover:underline"
+                >
+                  前往生產排程頁
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {renderScheduleInfoPanel(selectedSchedule, selectedScheduleGroup)}
+          </div>
+        );
+      }
+      if (calendarDetailKind === "reservation" && selectedReservation) {
+        return (
+          <div className="space-y-2.5">
+            {(canViewReservations || canViewKiosk) && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/55 px-2.5 py-1.5 text-[11px]">
+                <span className="font-semibold text-[var(--muted-foreground)]">月曆詳情預覽</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveTab(canViewReservations ? "reservations" : "kiosk")
+                  }
+                  className="inline-flex items-center gap-1 font-bold text-[var(--primary)] hover:underline"
+                >
+                  前往{canViewReservations ? "客戶預扣頁" : "客戶取貨頁"}
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {renderReservationInfoPanel(selectedReservation, !canViewReservations && canViewKiosk)}
+          </div>
+        );
+      }
+      if (calendarDetailKind === "po" && selectedPo) {
+        return (
+          <div className="space-y-2.5">
+            {canViewSuppliers && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/55 px-2.5 py-1.5 text-[11px]">
+                <span className="font-semibold text-[var(--muted-foreground)]">月曆詳情預覽</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("suppliers")}
+                  className="inline-flex items-center gap-1 font-bold text-[var(--primary)] hover:underline"
+                >
+                  前往協力廠下訂頁
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+            {renderPoInfoPanel(selectedPo)}
+          </div>
+        );
+      }
+    }
     if (activeTab === "suppliers" && selectedPo) {
       return renderPoInfoPanel(selectedPo);
     }
@@ -4280,6 +4368,10 @@ export function ErpAppShell() {
       (activeTab === "inventory" && selectedInvItem) ||
       (activeTab === "schedules" && selectedSchedule) ||
       (activeTab === "suppliers" && selectedPo) ||
+      (activeTab === "calendar" &&
+        ((calendarDetailKind === "schedule" && selectedSchedule) ||
+          (calendarDetailKind === "reservation" && selectedReservation) ||
+          (calendarDetailKind === "po" && selectedPo))) ||
       ((activeTab === "reservations" || activeTab === "kiosk") &&
         (selectedReservation || selectedPickup))
   );
@@ -4857,39 +4949,265 @@ export function ErpAppShell() {
                 }
               />
             ) : activeTab === "calendar" ? (
-              <CalendarPanel
-                refreshSignal={calendarRefreshSignal + scheduleRefreshSignal + reservationRefreshSignal + supplierRefreshSignal}
-                canViewSchedules={canViewSchedules}
-                canViewReservations={canViewReservations || canViewKiosk}
-                canViewSuppliers={canViewSuppliers}
-                onJumpToSchedule={(s, group) => {
-                  if (!canViewSchedules) return;
-                  setScheduleFocusDate(s.ship_date);
-                  setSelectedSchedule(s);
-                  setSelectedScheduleGroup(group && group.length > 0 ? group : [s]);
-                  setActiveTab("schedules");
-                  setMobileSheetOpen(true);
-                }}
-                onJumpToReservation={(r) => {
-                  if (canViewReservations) {
-                    setSelectedReservation(r);
-                    setSelectedReservationGroup([r]);
-                    setActiveTab("reservations");
-                    setMobileSheetOpen(true);
-                  } else if (canViewKiosk) {
-                    setSelectedReservation(r);
-                    setSelectedReservationGroup([r]);
-                    setActiveTab("kiosk");
+              <>
+                <CalendarPanel
+                  refreshSignal={calendarRefreshSignal + scheduleRefreshSignal + reservationRefreshSignal + supplierRefreshSignal}
+                  selectedEventKey={
+                    calendarDetailKind === "schedule" && selectedSchedule
+                      ? `s-${selectedSchedule.id}`
+                      : calendarDetailKind === "reservation" && selectedReservation
+                      ? `r-${selectedReservation.id}`
+                      : calendarDetailKind === "po" && selectedPo
+                      ? `po-${selectedPo.id}`
+                      : null
                   }
-                }}
-                onJumpToPo={(po, group) => {
-                  if (!canViewSuppliers) return;
-                  setSelectedPo(po);
-                  setSelectedPoGroup(group && group.length > 0 ? group : [po]);
-                  setActiveTab("suppliers");
-                  setMobileSheetOpen(true);
-                }}
-              />
+                  canViewSchedules={canViewSchedules}
+                  canViewReservations={canViewReservations || canViewKiosk}
+                  canViewSuppliers={canViewSuppliers}
+                  canCreateOrder={
+                    isOnline &&
+                    (canSchedule || canStockPlan || canReserve || canOrderSupplier)
+                  }
+                  onOpenQuickOrder={(dateIso) => {
+                    setCalendarPickerDate(dateIso);
+                  }}
+                  onSelectSchedule={(s, group) => {
+                    if (!canViewSchedules) return;
+                    setSelectedSchedule(s);
+                    setSelectedScheduleGroup(group && group.length > 0 ? group : [s]);
+                    setCalendarDetailKind("schedule");
+                    setRightPanelOpen(true);
+                    setMobileSheetOpen(true);
+                  }}
+                  onSelectReservation={(r, group) => {
+                    if (!canViewReservations && !canViewKiosk) return;
+                    setSelectedReservation(r);
+                    setSelectedReservationGroup(group && group.length > 0 ? group : [r]);
+                    setCalendarDetailKind("reservation");
+                    setRightPanelOpen(true);
+                    setMobileSheetOpen(true);
+                  }}
+                  onSelectPo={(po, group) => {
+                    if (!canViewSuppliers) return;
+                    setSelectedPo(po);
+                    setSelectedPoGroup(group && group.length > 0 ? group : [po]);
+                    setCalendarDetailKind("po");
+                    setRightPanelOpen(true);
+                    setMobileSheetOpen(true);
+                  }}
+                />
+
+                {/* 月曆內快速下單：四選一類型浮窗（依登入者實際權限動態顯示選項） */}
+                <SafeFormModal
+                  open={Boolean(calendarPickerDate)}
+                  title="選擇要新增的排程／下單類型"
+                  subtitle={calendarPickerDate ? `預帶日期：${calendarPickerDate}` : undefined}
+                  maxWidthClass="max-w-md"
+                  closeOnBackdropClick
+                  onClose={() => setCalendarPickerDate(null)}
+                  footer={
+                    <button
+                      type="button"
+                      onClick={() => setCalendarPickerDate(null)}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs font-medium"
+                    >
+                      取消
+                    </button>
+                  }
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    {canSchedule && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetDate = calendarPickerDate || "";
+                          setCalendarPickerDate(null);
+                          setCalendarSchedReq({
+                            shipDate: targetDate,
+                            orderPurpose: "customer",
+                            nonce: Date.now(),
+                          });
+                        }}
+                        className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/55 p-3.5 text-left hover:bg-[var(--site-js1-bg)] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 font-bold text-sm text-[var(--site-js1-text)]">
+                          <Factory className="h-4 w-4 shrink-0" />
+                          生產排程
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          開立客戶製造單或指定交期排產
+                        </div>
+                      </button>
+                    )}
+
+                    {canStockPlan && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetDate = calendarPickerDate || "";
+                          setCalendarPickerDate(null);
+                          setCalendarStockPlanDate(targetDate);
+                        }}
+                        className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3.5 text-left hover:bg-[var(--secondary)] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 font-bold text-sm text-[var(--foreground)]">
+                          <Layers className="h-4 w-4 shrink-0 text-[var(--primary)]" />
+                          備庫排程
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          勾選常備品快速補產，或臨時指定廠內備庫
+                        </div>
+                      </button>
+                    )}
+
+                    {canReserve && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetDate = calendarPickerDate || "";
+                          setCalendarPickerDate(null);
+                          setCalendarResReq({
+                            dueDate: targetDate,
+                            nonce: Date.now(),
+                          });
+                        }}
+                        className="rounded-xl border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)]/55 p-3.5 text-left hover:bg-[var(--site-jsh-bg)] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 font-bold text-sm text-[var(--site-jsh-text)]">
+                          <ClipboardList className="h-4 w-4 shrink-0" />
+                          客戶預扣
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          依現有庫存預扣出貨，欠料可同步轉排程
+                        </div>
+                      </button>
+                    )}
+
+                    {canOrderSupplier && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetDate = calendarPickerDate || "";
+                          setCalendarPickerDate(null);
+                          setCalendarPoReq({
+                            dueDate: targetDate,
+                            nonce: Date.now(),
+                          });
+                        }}
+                        className="rounded-xl border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)]/60 p-3.5 text-left hover:bg-[var(--site-w3-bg)] transition-colors space-y-1"
+                      >
+                        <div className="flex items-center gap-2 font-bold text-sm text-[var(--site-w3-text)]">
+                          <PackageCheck className="h-4 w-4 shrink-0" />
+                          協力廠下訂
+                        </div>
+                        <div className="text-[11px] text-[var(--muted-foreground)]">
+                          建立協力廠一般庫存或急件採購交期
+                        </div>
+                      </button>
+                    )}
+                  </div>
+                </SafeFormModal>
+
+                {/* 共用原模組下單彈窗（僅在實際觸發時掛載，零重複程式碼、送出後立即留頁刷新月曆） */}
+                {calendarSchedReq && (
+                  <SchedulesPanel
+                    modalOnly
+                    externalOpenRequest={calendarSchedReq}
+                    onExternalModalClose={() => setCalendarSchedReq(null)}
+                    selectedScheduleId={null}
+                    isAdmin={isAdminAccount}
+                    canSchedule={canSchedule || canStockPlan}
+                    canConfirmMo={canConfirmMo}
+                    dispatchAssignments={dispatchAssignments}
+                    sites={activeSites}
+                    onSelectSchedule={() => {}}
+                    isOnline={isOnline}
+                    operatorName={currentUserName}
+                    refreshSignal={0}
+                    onChanged={() => {
+                      setCalendarRefreshSignal((n) => n + 1);
+                      setScheduleRefreshSignal((n) => n + 1);
+                      setInventoryRefreshSignal((n) => n + 1);
+                      refreshSummaryCounts();
+                    }}
+                  />
+                )}
+
+                {calendarStockPlanDate && (
+                  <StockReplenishPanel
+                    modalOnly
+                    externalOpen={Boolean(calendarStockPlanDate)}
+                    initialShipDate={calendarStockPlanDate}
+                    onExternalClose={() => setCalendarStockPlanDate(null)}
+                    onSwitchToAdhocSchedule={(targetDate) => {
+                      setCalendarStockPlanDate(null);
+                      setCalendarSchedReq({
+                        shipDate: targetDate,
+                        orderPurpose: "restock",
+                        nonce: Date.now(),
+                      });
+                    }}
+                    sites={activeSites}
+                    canStockPlan={canStockPlan}
+                    isOnline={isOnline}
+                    refreshSignal={stockPlanRefreshSignal + inventoryRefreshSignal}
+                    onSubmitted={() => {
+                      setCalendarRefreshSignal((n) => n + 1);
+                      setScheduleRefreshSignal((n) => n + 1);
+                      setInventoryRefreshSignal((n) => n + 1);
+                      refreshSummaryCounts();
+                    }}
+                  />
+                )}
+
+                {calendarResReq && (
+                  <ReservationsPanel
+                    modalOnly
+                    externalOpenRequest={calendarResReq}
+                    onExternalModalClose={() => setCalendarResReq(null)}
+                    selectedReservationId={null}
+                    onSelectReservation={() => {}}
+                    isOnline={isOnline}
+                    canReserve={canReserve}
+                    sites={activeSites}
+                    operatorName={currentUserName}
+                    refreshSignal={0}
+                    onChanged={() => {
+                      setCalendarRefreshSignal((n) => n + 1);
+                      setReservationRefreshSignal((n) => n + 1);
+                      setInventoryRefreshSignal((n) => n + 1);
+                      refreshSummaryCounts();
+                    }}
+                    onScheduleCreated={() => {
+                      setScheduleRefreshSignal((n) => n + 1);
+                      setCalendarRefreshSignal((n) => n + 1);
+                    }}
+                    onNegativeStockDetected={(alerts) => {
+                      if (alerts.length > 0) setNegativeStockAlerts(alerts);
+                    }}
+                  />
+                )}
+
+                {calendarPoReq && (
+                  <SuppliersPanel
+                    modalOnly
+                    externalOpenRequest={calendarPoReq}
+                    onExternalModalClose={() => setCalendarPoReq(null)}
+                    selectedPoId={null}
+                    onSelectPo={() => {}}
+                    isOnline={isOnline}
+                    canOrderSupplier={canOrderSupplier}
+                    operatorName={currentUserName}
+                    refreshSignal={0}
+                    onChanged={() => {
+                      setCalendarRefreshSignal((n) => n + 1);
+                      setSupplierRefreshSignal((n) => n + 1);
+                      setInventoryRefreshSignal((n) => n + 1);
+                      refreshSummaryCounts();
+                    }}
+                  />
+                )}
+              </>
             ) : activeTab === "suppliers" ? (
               <SuppliersPanel
                 selectedPoId={selectedPo?.id ?? null}
