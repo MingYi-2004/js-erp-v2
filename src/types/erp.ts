@@ -519,6 +519,7 @@ export interface StaffMemberItem {
   can_unship?: boolean;
   can_announce?: boolean;
   has_password?: boolean;
+  is_admin?: boolean;
   visible_tabs?: string[] | null;
   is_active: boolean;
 }
