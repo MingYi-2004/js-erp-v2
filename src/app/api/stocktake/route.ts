@@ -2,6 +2,7 @@ import { after, NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { fetchAllSupabaseRows, requireStaff } from "@/lib/serverAuth";
+import { normalizeAreaTab } from "@/lib/stocktakeNote";
 import type {
   StocktakeEntryItem,
   StocktakeEntryLogItem,
@@ -152,7 +153,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: entriesRes.error.message }, { status: 500 });
     }
 
-    const allGroups = (groupsRes.data ?? []) as StocktakeGroupItem[];
+    const allGroups = ((groupsRes.data ?? []) as StocktakeGroupItem[]).map((g) => ({
+      ...g,
+      area_tab: normalizeAreaTab(g.area_tab),
+    }));
     const allEntries = (entriesRes.data ?? []) as StocktakeEntryItem[];
 
     const myLeaderGroupIds = new Set(
@@ -166,7 +170,9 @@ export async function GET(req: NextRequest) {
         .map((g) => g.id)
     );
     const isAnyLeader = myLeaderGroupIds.size > 0;
-    const canSeeAll = isAdmin || isAnyLeader;
+    const canExportStocktake = Boolean(isAdmin || auth.session.can_export_stocktake);
+    const canApproveAudit = Boolean(isAdmin || auth.session.can_approve_audit);
+    const canSeeAll = isAdmin || isAnyLeader || canApproveAudit || canExportStocktake;
 
     const visibleGroups = canSeeAll
       ? allGroups
@@ -188,6 +194,7 @@ export async function GET(req: NextRequest) {
       myGroupIds: Array.from(myMemberGroupIds),
       myLeaderGroupIds: Array.from(myLeaderGroupIds),
       canSeeAll,
+      canExportStocktake,
       migrationRequired: false,
     });
   } catch (err) {
@@ -214,10 +221,12 @@ export async function POST(req: NextRequest) {
       // create_session
       title?: string;
       scope_mode?: "accessories_light" | "all";
+      area_tabs?: string[];
       // save_group / delete_group
       session_id?: string;
       group_id?: string;
       group_name?: string;
+      area_tab?: string;
       default_site_code?: string;
       member_names?: string[];
       leader_names?: string[];
@@ -244,16 +253,31 @@ export async function POST(req: NextRequest) {
       if (!title) {
         return NextResponse.json({ error: "請填寫盤點批次名稱" }, { status: 400 });
       }
-      const { data, error } = await supabase
+      const cleanAreaTabs = Array.isArray(body.area_tabs)
+        ? Array.from(new Set(body.area_tabs.map((t) => t.trim()).filter(Boolean)))
+        : [];
+      const insertSession: Record<string, unknown> = {
+        title,
+        status: "open",
+        scope_mode: body.scope_mode === "all" ? "all" : "accessories_light",
+        created_by: userName,
+        ...(cleanAreaTabs.length > 0 ? { area_tabs: cleanAreaTabs } : {}),
+      };
+      let { data, error } = await supabase
         .from("stocktake_sessions")
-        .insert({
-          title,
-          status: "open",
-          scope_mode: body.scope_mode === "all" ? "all" : "accessories_light",
-          created_by: userName,
-        })
+        .insert(insertSession)
         .select("*")
         .single();
+      if (error && error.message.includes("area_tabs")) {
+        delete insertSession.area_tabs;
+        const retry = await supabase
+          .from("stocktake_sessions")
+          .insert(insertSession)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       return NextResponse.json({ ok: true, session: data });
     }
@@ -264,6 +288,7 @@ export async function POST(req: NextRequest) {
       }
       const sessionId = (body.session_id || "").trim();
       const groupName = (body.group_name || "").trim();
+      const areaTab = normalizeAreaTab(body.area_tab);
       if (!sessionId || !groupName) {
         return NextResponse.json({ error: "缺少批次或小組名稱" }, { status: 400 });
       }
@@ -272,6 +297,7 @@ export async function POST(req: NextRequest) {
       const basePayload: Record<string, unknown> = {
         session_id: sessionId,
         group_name: groupName,
+        area_tab: areaTab,
         default_site_code: (body.default_site_code || "JS1").trim().toUpperCase(),
         member_names: Array.from(
           new Set((body.member_names ?? []).map((s) => s.trim()).filter(Boolean))
@@ -285,33 +311,61 @@ export async function POST(req: NextRequest) {
         if (typeof body.sort_order === "number" && Number.isFinite(body.sort_order)) {
           basePayload.sort_order = body.sort_order;
         }
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from("stocktake_groups")
           .update(basePayload)
           .eq("id", body.group_id)
           .select("*")
           .single();
+        if (error && error.message.includes("area_tab")) {
+          delete basePayload.area_tab;
+          const retry = await supabase
+            .from("stocktake_groups")
+            .update(basePayload)
+            .eq("id", body.group_id)
+            .select("*")
+            .single();
+          data = retry.data;
+          error = retry.error;
+        }
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         // 同步更新既有盤點紀錄上的小組名稱，避免盤點總表顯示舊組名
         await supabase
           .from("stocktake_entries")
           .update({ group_name: groupName })
           .eq("group_id", body.group_id);
-        return NextResponse.json({ ok: true, group: data });
+        return NextResponse.json({
+          ok: true,
+          group: { ...(data as StocktakeGroupItem), area_tab: normalizeAreaTab(data?.area_tab ?? areaTab) },
+        });
       }
-      const { data, error } = await supabase
+      const insertGroupPayload: Record<string, unknown> = {
+        ...basePayload,
+        sort_order:
+          typeof body.sort_order === "number" && Number.isFinite(body.sort_order)
+            ? body.sort_order
+            : 0,
+      };
+      let { data, error } = await supabase
         .from("stocktake_groups")
-        .insert({
-          ...basePayload,
-          sort_order:
-            typeof body.sort_order === "number" && Number.isFinite(body.sort_order)
-              ? body.sort_order
-              : 0,
-        })
+        .insert(insertGroupPayload)
         .select("*")
         .single();
+      if (error && error.message.includes("area_tab")) {
+        delete insertGroupPayload.area_tab;
+        const retry = await supabase
+          .from("stocktake_groups")
+          .insert(insertGroupPayload)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-      return NextResponse.json({ ok: true, group: data });
+      return NextResponse.json({
+        ok: true,
+        group: { ...(data as StocktakeGroupItem), area_tab: normalizeAreaTab(data?.area_tab ?? areaTab) },
+      });
     }
 
     if (body.action === "delete_group") {
@@ -515,10 +569,12 @@ export async function PATCH(req: NextRequest) {
         | "confirm_group"
         | "unconfirm_group"
         | "reorder_groups"
+        | "reorder_tabs"
         | "update_session";
       entry_id?: string;
       group_id?: string;
       ordered_ids?: string[];
+      area_tabs?: string[];
       session_id?: string;
       qty?: number;
       site_code?: string;
@@ -552,6 +608,26 @@ export async function PATCH(req: NextRequest) {
         .single();
       if (error) return NextResponse.json({ error: error.message }, { status: 500 });
       return NextResponse.json({ ok: true, session: data });
+    }
+
+    if (body.action === "reorder_tabs") {
+      if (!isAdmin) {
+        return NextResponse.json({ error: "僅管理者可調整頁籤順序" }, { status: 403 });
+      }
+      if (!body.session_id) {
+        return NextResponse.json({ error: "缺少批次 ID" }, { status: 400 });
+      }
+      const tabs = Array.isArray(body.area_tabs)
+        ? Array.from(new Set(body.area_tabs.map((x) => String(x || "").trim()).filter(Boolean)))
+        : [];
+      const { error } = await supabase
+        .from("stocktake_sessions")
+        .update({ area_tabs: tabs, updated_at: new Date().toISOString() })
+        .eq("id", body.session_id);
+      if (error && !error.message.includes("area_tabs")) {
+        return NextResponse.json({ error: error.message }, { status: 500 });
+      }
+      return NextResponse.json({ ok: true, area_tabs: tabs });
     }
 
     if (body.action === "reorder_groups") {

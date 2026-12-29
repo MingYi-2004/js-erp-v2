@@ -3,7 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import { formatShortTime } from "@/lib/taiwanTime";
-import { buildStocktakeSummaryKey, parseStocktakeNote } from "@/lib/stocktakeNote";
+import {
+  buildStocktakeSummaryKey,
+  compareSkuAscii,
+  normalizeAreaTab,
+} from "@/lib/stocktakeNote";
+import { parseStocktakeNote } from "@/lib/stocktakeNote";
 import {
   Plus,
   Search,
@@ -16,6 +21,7 @@ import {
   Upload,
   ChevronDown,
   ChevronRight,
+  ChevronLeft,
   Trash2,
   History,
   ShieldCheck,
@@ -49,6 +55,7 @@ interface StocktakePanelProps {
   operatorName: string;
   isAdmin: boolean;
   canApproveAudit: boolean;
+  canExportStocktake?: boolean;
   isOnline: boolean;
   refreshSignal: number;
   onInventoryApplied: () => void;
@@ -80,12 +87,27 @@ function getDefaultSessionTitle(): string {
   return `${y}-${m} 半年度盤點`;
 }
 
+const AREA_TAB_PRESETS = ["配件", "線槽", "線架", "燈槽", "和睦廠", "本廠", "新廠"] as const;
+
+function inferCatFilterFromAreaTab(
+  areaTab: string | undefined,
+  scopeMode?: "accessories_light" | "all"
+): "配件" | "燈槽" | "線架" | "線槽" | "全部" {
+  const t = (areaTab || "").trim();
+  if (t.includes("線槽")) return "線槽";
+  if (t.includes("線架")) return "線架";
+  if (t.includes("燈槽")) return "燈槽";
+  if (t.includes("配件")) return "配件";
+  return scopeMode === "all" ? "全部" : "配件";
+}
+
 export function StocktakePanel({
   sites,
   staff,
   operatorName,
   isAdmin,
   canApproveAudit,
+  canExportStocktake = false,
   isOnline,
   refreshSignal,
   onInventoryApplied,
@@ -107,6 +129,7 @@ export function StocktakePanel({
   const hasLoadedRef = useRef(false);
 
   const [viewTab, setViewTab] = useState<ViewTab>("groups");
+  const [activeAreaTab, setActiveAreaTab] = useState<string>("");
   const [q, setQ] = useState("");
   const [groupFilterId, setGroupFilterId] = useState<string>("ALL");
   const [checkedFilter, setCheckedFilter] = useState<"ALL" | "CHECKED" | "UNCHECKED">("ALL");
@@ -116,6 +139,10 @@ export function StocktakePanel({
   const groupOrderDirtyRef = useRef(false);
   const latestGroupsRef = useRef<StocktakeGroupItem[]>([]);
   latestGroupsRef.current = groups;
+
+  // 匯出 Excel 頁籤選擇浮窗（單選／複選／全選）
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportSelectedTabs, setExportSelectedTabs] = useState<string[]>([]);
 
   // 建立新盤點批次彈窗
   const [newSessionOpen, setNewSessionOpen] = useState(false);
@@ -129,6 +156,7 @@ export function StocktakePanel({
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [grpName, setGrpName] = useState("");
+  const [grpAreaTab, setGrpAreaTab] = useState("配件");
   const [grpSite, setGrpSite] = useState<SiteCode>("JS1");
   const [grpMembers, setGrpMembers] = useState<string[]>([]);
   const [grpLeaders, setGrpLeaders] = useState<string[]>([]);
@@ -275,7 +303,44 @@ export function StocktakePanel({
     );
   }, [groups, myGroupIds, myLeaderGroupIds]);
 
-  const canManageImportExport = isAdmin || canApproveAudit || myLeaderGroupIds.length > 0;
+  const canExportExcel = isAdmin || Boolean(canExportStocktake);
+  const canImportInventory = isAdmin || canApproveAudit;
+
+  // 依該批次實際分組動態產生頁籤清單（不設總頁籤；有建幾個分區就顯示幾個頁籤）
+  const areaTabs = useMemo(() => {
+    const ordered: string[] = [];
+    const sessionOrder = Array.isArray(activeSession?.area_tabs)
+      ? activeSession.area_tabs.map((t) => t.trim()).filter(Boolean)
+      : [];
+    const presentTabs = new Set(groups.map((g) => normalizeAreaTab(g.area_tab)));
+    for (const t of sessionOrder) {
+      if (presentTabs.has(t) && !ordered.includes(t)) ordered.push(t);
+    }
+    for (const g of groups) {
+      const t = normalizeAreaTab(g.area_tab);
+      if (!ordered.includes(t)) ordered.push(t);
+    }
+    return ordered;
+  }, [activeSession, groups]);
+
+  useEffect(() => {
+    if (areaTabs.length === 0) {
+      if (activeAreaTab !== "") setActiveAreaTab("");
+      return;
+    }
+    if (!activeAreaTab || !areaTabs.includes(activeAreaTab)) {
+      setActiveAreaTab(areaTabs[0]);
+      setGroupFilterId("ALL");
+    }
+  }, [areaTabs, activeAreaTab]);
+
+  const tabGroups = useMemo(() => {
+    if (!activeAreaTab) return groups;
+    return groups.filter((g) => normalizeAreaTab(g.area_tab) === activeAreaTab);
+  }, [groups, activeAreaTab]);
+
+  const tabGroupIdSet = useMemo(() => new Set(tabGroups.map((g) => g.id)), [tabGroups]);
+
   const myAssignedGroups = useMemo(
     () =>
       groups.filter(
@@ -397,13 +462,22 @@ export function StocktakePanel({
       });
       return;
     }
+    const activeTabPrimaryGroup =
+      tabGroups.find((g) => myGroupIds.includes(g.id)) ??
+      tabGroups.find((g) => myLeaderGroupIds.includes(g.id)) ??
+      tabGroups[0] ??
+      null;
     const defGroup = isAdmin
-      ? myPrimaryGroup ?? groups[0] ?? null
-      : myAssignedGroups.find((g) => !g.is_confirmed) ?? null;
+      ? activeTabPrimaryGroup ?? myPrimaryGroup ?? groups[0] ?? null
+      : myAssignedGroups.find(
+          (g) => !g.is_confirmed && (!activeAreaTab || normalizeAreaTab(g.area_tab) === activeAreaTab)
+        ) ??
+        myAssignedGroups.find((g) => !g.is_confirmed) ??
+        null;
     setAddGroupId(defGroup?.id ?? "");
     setAddSite(defGroup?.default_site_code || activeSites[0]?.code || "JS1");
     setAddUnlisted(false);
-    setAddCatFilter(activeSession.scope_mode === "all" ? "全部" : "配件");
+    setAddCatFilter(inferCatFilterFromAreaTab(defGroup?.area_tab, activeSession.scope_mode));
     setAddSkuQuery("");
     setAddSkuResults([]);
     setAddSku("");
@@ -785,17 +859,45 @@ export function StocktakePanel({
     if (g) {
       setEditingGroupId(g.id);
       setGrpName(g.group_name);
+      setGrpAreaTab(normalizeAreaTab(g.area_tab));
       setGrpSite(g.default_site_code || "JS1");
       setGrpMembers(g.member_names ?? []);
       setGrpLeaders(g.leader_names ?? []);
     } else {
+      const targetTab = activeAreaTab || "配件";
+      const sameTabCount = groups.filter((x) => normalizeAreaTab(x.area_tab) === targetTab).length;
       setEditingGroupId(null);
-      setGrpName(`第${["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"][groups.length] || groups.length + 1}組`);
+      setGrpAreaTab(targetTab);
+      setGrpName(
+        `第${["一", "二", "三", "四", "五", "六", "七", "八", "九", "十"][sameTabCount] || sameTabCount + 1}組`
+      );
       setGrpSite(activeSites[0]?.code || "JS1");
       setGrpMembers([]);
       setGrpLeaders([operatorName]);
     }
     setGroupModalOpen(true);
+  };
+
+  const handleMoveAreaTab = async (tabName: string, dir: -1 | 1) => {
+    if (!isAdmin || !activeSession) return;
+    const idx = areaTabs.indexOf(tabName);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= areaTabs.length) return;
+    const nextOrder = [...areaTabs];
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === activeSession.id ? { ...s, area_tabs: nextOrder } : s))
+    );
+    await fetch("/api/stocktake", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "reorder_tabs",
+        session_id: activeSession.id,
+        area_tabs: nextOrder,
+      }),
+    });
   };
 
   const startGroupPointerDrag = (groupId: string, e: React.PointerEvent<HTMLButtonElement>) => {
@@ -852,6 +954,7 @@ export function StocktakePanel({
     if (!activeSession || !grpName.trim()) return;
     const isEditing = Boolean(editingGroupId);
     const trimmedName = grpName.trim();
+    const cleanTab = normalizeAreaTab(grpAreaTab);
     setSavingGroup(true);
     try {
       const maxSort = groups.reduce((mx, g) => Math.max(mx, g.sort_order ?? 0), 0);
@@ -863,6 +966,7 @@ export function StocktakePanel({
           session_id: activeSession.id,
           group_id: editingGroupId || undefined,
           group_name: trimmedName,
+          area_tab: cleanTab,
           default_site_code: grpSite,
           member_names: grpMembers,
           leader_names: grpLeaders,
@@ -879,11 +983,15 @@ export function StocktakePanel({
         return;
       }
 
-      const savedGroup = json.group;
+      const savedGroup: StocktakeGroupItem = {
+        ...json.group,
+        area_tab: normalizeAreaTab(json.group.area_tab ?? cleanTab),
+      };
       const nextGroups = isEditing
         ? groups.map((g) => (g.id === savedGroup.id ? savedGroup : g))
         : [...groups, savedGroup];
       setGroups(nextGroups);
+      setActiveAreaTab(savedGroup.area_tab || cleanTab);
 
       // 立即同步登入者自身所屬組員／組長權限狀態與盤點紀錄組名，不需等重整
       setMyGroupIds(
@@ -934,7 +1042,16 @@ export function StocktakePanel({
 
   const filteredEntries = useMemo(() => {
     const kw = q.trim().toLowerCase();
+    const isFirstTab = !activeAreaTab || activeAreaTab === areaTabs[0];
     return entries.filter((e) => {
+      if (activeAreaTab) {
+        const hasValidGroup = Boolean(e.group_id && groups.some((g) => g.id === e.group_id));
+        if (hasValidGroup) {
+          if (!tabGroupIdSet.has(e.group_id!)) return false;
+        } else if (!isFirstTab) {
+          return false;
+        }
+      }
       if (groupFilterId !== "ALL" && (e.group_id || "UNGROUPED") !== groupFilterId) return false;
       if (checkedFilter === "CHECKED" && !e.is_checked) return false;
       if (checkedFilter === "UNCHECKED" && e.is_checked) return false;
@@ -942,7 +1059,7 @@ export function StocktakePanel({
       const hay = `${e.sku} ${e.spec_summary} ${e.group_name} ${e.counted_by} ${e.site_code} ${e.note}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [entries, q, groupFilterId, checkedFilter]);
+  }, [entries, q, groupFilterId, checkedFilter, activeAreaTab, areaTabs, groups, tabGroupIdSet]);
 
   const summaryRows = useMemo(() => {
     const map = new Map<
@@ -992,7 +1109,7 @@ export function StocktakePanel({
       if (a.is_unlisted !== b.is_unlisted) return a.is_unlisted ? 1 : -1;
       const baseCmp = a.is_unlisted
         ? a.spec_summary.localeCompare(b.spec_summary, "zh-Hant")
-        : a.sku.localeCompare(b.sku);
+        : compareSkuAscii(a.sku, b.sku);
       if (baseCmp !== 0) return baseCmp;
       const aHas = a.manualNoteKey ? 1 : 0;
       const bHas = b.manualNoteKey ? 1 : 0;
@@ -1137,7 +1254,9 @@ export function StocktakePanel({
       const wb = XLSX.read(buf, { type: "array" });
       const sheetName =
         wb.SheetNames.find((n) => n.includes("數量統整")) ??
+        wb.SheetNames.find((n) => n === "全部總彙總") ??
         wb.SheetNames.find((n) => n.includes("已盤點數量彙總")) ??
+        wb.SheetNames.find((n) => n.endsWith("_彙總")) ??
         wb.SheetNames[0];
       const ws = wb.Sheets[sheetName];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: "" });
@@ -1605,16 +1724,23 @@ export function StocktakePanel({
               />
             </div>
 
-            {canManageImportExport && activeSession && (
+            {(canExportExcel || canImportInventory) && activeSession && (
               <div className="flex items-center gap-1.5">
-                <a
-                  href={`/api/stocktake/export?sessionId=${encodeURIComponent(activeSession.id)}`}
-                  className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
-                >
-                  <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  匯出 Excel
-                </a>
-                {!isSessionApplied && (
+                {canExportExcel && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const initTabs = areaTabs.length > 0 ? [...areaTabs] : ["配件"];
+                      setExportSelectedTabs(initTabs);
+                      setExportModalOpen(true);
+                    }}
+                    className="h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold hover:bg-[var(--secondary)]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--primary)]" />
+                    匯出 Excel
+                  </button>
+                )}
+                {canImportInventory && !isSessionApplied && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1720,25 +1846,100 @@ export function StocktakePanel({
             </button>
           )}
         </div>
-      ) : viewTab === "groups" ? (
-        <div className="space-y-2.5">
-          {groups.length === 0 && ungroupedEntries.length === 0 ? (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-12 text-center text-xs text-[var(--muted-foreground)] space-y-2">
-              <div>尚未設定盤點小組或尚無盤點紀錄</div>
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => openGroupEditor()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                >
-                  <Users className="h-3.5 w-3.5 text-[var(--primary)]" />
-                  新增第一個盤點小組
-                </button>
+      ) : (
+        /* 頁籤欄 ＋ 整合下移之主內容外框（依當半年度實際設定之分區動態增減頁籤，無總頁籤） */
+        <div className="pt-1.5">
+          {areaTabs.length > 0 && (
+            <div className="flex items-end justify-between gap-2 px-0.5 -mb-px relative z-10">
+              <div className="flex items-end gap-1 overflow-x-auto scrollbar-none">
+                {areaTabs.map((tabName) => {
+                  const active = tabName === activeAreaTab;
+                  const tabGrpCount = groups.filter(
+                    (g) => normalizeAreaTab(g.area_tab) === tabName
+                  ).length;
+                  return (
+                    <button
+                      key={tabName}
+                      type="button"
+                      onClick={() => {
+                        setActiveAreaTab(tabName);
+                        setGroupFilterId("ALL");
+                      }}
+                      className={`whitespace-nowrap inline-flex items-center gap-1.5 rounded-t-xl border px-3.5 py-2 text-xs transition-colors ${
+                        active
+                          ? "border-[var(--border)] border-b-[var(--card)] bg-[var(--card)] font-bold text-[var(--primary)] shadow-sm"
+                          : "border-transparent bg-[var(--secondary)]/85 font-semibold text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      <span>{tabName}</span>
+                      <span
+                        className={`rounded-full px-1.5 py-0 font-mono text-[10px] leading-4 ${
+                          active
+                            ? "bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                            : "bg-[var(--background)] text-[var(--muted-foreground)]"
+                        }`}
+                      >
+                        {tabGrpCount}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isAdmin && areaTabs.length > 1 && activeAreaTab && (
+                <div className="hidden sm:flex items-center gap-0.5 pb-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={areaTabs.indexOf(activeAreaTab) <= 0}
+                    onClick={() => void handleMoveAreaTab(activeAreaTab, -1)}
+                    title="將目前頁籤往左移"
+                    aria-label="頁籤左移"
+                    className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={areaTabs.indexOf(activeAreaTab) >= areaTabs.length - 1}
+                    onClick={() => void handleMoveAreaTab(activeAreaTab, 1)}
+                    title="將目前頁籤往右移"
+                    aria-label="頁籤右移"
+                    className="rounded border border-[var(--border)] bg-[var(--card)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )}
             </div>
-          ) : (
-            <>
-              {groups.map((grp) => {
+          )}
+
+          {viewTab === "groups" ? (
+            <div
+              className={`rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 sm:p-3 space-y-2.5 ${
+                areaTabs.length > 0 ? "rounded-tl-none" : ""
+              }`}
+            >
+              {tabGroups.length === 0 && ungroupedEntries.length === 0 ? (
+                <div className="py-12 text-center text-xs text-[var(--muted-foreground)] space-y-2">
+                  <div>
+                    {activeAreaTab
+                      ? `「${activeAreaTab}」尚未設定盤點小組或尚無盤點紀錄`
+                      : "尚未設定盤點小組或尚無盤點紀錄"}
+                  </div>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => openGroupEditor()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-1.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    >
+                      <Users className="h-3.5 w-3.5 text-[var(--primary)]" />
+                      新增第一個盤點小組
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {tabGroups.map((grp) => {
                 const grpEntries = filteredEntries.filter((e) => e.group_id === grp.id);
                 const checkedCount = grpEntries.filter((e) => e.is_checked).length;
                 const collapsed = Boolean(collapsedGroups[grp.id]);
@@ -1992,7 +2193,11 @@ export function StocktakePanel({
           )}
         </div>
       ) : viewTab === "entries" ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+        <div
+          className={`rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden ${
+            areaTabs.length > 0 ? "rounded-tl-none" : ""
+          }`}
+        >
           {canSeeAll && (
             <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--secondary)]/50 px-3 py-2 text-xs">
               <select
@@ -2000,8 +2205,8 @@ export function StocktakePanel({
                 onChange={(e) => setGroupFilterId(e.target.value)}
                 className="h-7 rounded-md border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
               >
-                <option value="ALL">全部小組</option>
-                {groups.map((g) => (
+                <option value="ALL">本頁籤全部小組</option>
+                {tabGroups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.group_name}
                   </option>
@@ -2075,8 +2280,12 @@ export function StocktakePanel({
           )}
         </div>
       ) : (
-        /* 數量統整（自動依 廠區 + 產編 加總） */
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+        /* 數量統整（自動依 廠區 + 產編 + 人工備註 加總，嚴格 0→9→A→Z 排序） */
+        <div
+          className={`rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden ${
+            areaTabs.length > 0 ? "rounded-tl-none" : ""
+          }`}
+        >
           {summaryRows.length === 0 ? (
             <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
               尚無盤點統整資料
@@ -2136,6 +2345,8 @@ export function StocktakePanel({
               </table>
             </div>
           )}
+        </div>
+      )}
         </div>
       )}
 
@@ -2220,11 +2431,17 @@ export function StocktakePanel({
                         setAddGroupId(gid);
                         const g = selectableGroups.find((x) => x.id === gid);
                         if (g?.default_site_code) setAddSite(g.default_site_code);
+                        if (g) {
+                          setAddCatFilter(
+                            inferCatFilterFromAreaTab(g.area_tab, activeSession?.scope_mode)
+                          );
+                        }
                       }}
                       className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-semibold"
                     >
                       {selectableGroups.map((g) => (
                         <option key={g.id} value={g.id} disabled={!isAdmin && g.is_confirmed}>
+                          {areaTabs.length > 1 ? `[${normalizeAreaTab(g.area_tab)}] ` : ""}
                           {g.group_name}
                           {g.is_confirmed ? "（組長已鎖定）" : ""}
                         </option>
@@ -2235,7 +2452,10 @@ export function StocktakePanel({
                       title="已依組長分組設定鎖定小組"
                       className="h-9 w-full flex items-center justify-between gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--secondary)]/70 px-2.5 text-xs font-bold text-[var(--foreground)] select-none"
                     >
-                      <span className="truncate">{currentGroupObj.group_name}</span>
+                      <span className="truncate">
+                        {areaTabs.length > 1 ? `[${normalizeAreaTab(currentGroupObj.area_tab)}] ` : ""}
+                        {currentGroupObj.group_name}
+                      </span>
                       <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" />
                     </div>
                   ) : (
@@ -2952,6 +3172,9 @@ export function StocktakePanel({
                     className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1.5"
                   >
                     <div className="min-w-0 truncate">
+                      <span className="mr-1.5 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                        {normalizeAreaTab(g.area_tab)}
+                      </span>
                       <span className="font-bold">{g.group_name}</span>
                       <span className="ml-1.5 text-[var(--primary)]">
                         ({g.member_names.join(" & ") || "未指定組員"})
@@ -2984,6 +3207,39 @@ export function StocktakePanel({
               </div>
             </div>
           )}
+
+          {/* 所屬頁籤／分區（動態長出頂部頁籤欄） */}
+          <div className="space-y-1.5">
+            <label className="block font-semibold">
+              所屬頁籤／分區（同半年度依此欄位動態產生頂部頁籤）
+            </label>
+            <input
+              type="text"
+              value={grpAreaTab}
+              onChange={(e) => setGrpAreaTab(e.target.value)}
+              placeholder="例如：配件、線槽、線架、和睦廠、本廠、新廠"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs font-bold"
+            />
+            <div className="flex flex-wrap gap-1">
+              {Array.from(new Set([...areaTabs, ...AREA_TAB_PRESETS])).map((preset) => {
+                const picked = grpAreaTab.trim() === preset;
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setGrpAreaTab(preset)}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                      picked
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -3081,6 +3337,128 @@ export function StocktakePanel({
                   </button>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      </SafeFormModal>
+
+      {/* === 4.5 匯出 Excel 頁籤選擇浮窗（單選／複選／全選） === */}
+      <SafeFormModal
+        open={exportModalOpen}
+        title="匯出盤點報表（選擇頁籤）"
+        subtitle={activeSession?.title}
+        maxWidthClass="max-w-md"
+        closeOnBackdropClick
+        onClose={() => setExportModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setExportModalOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!activeSession || exportSelectedTabs.length === 0}
+              onClick={() => {
+                if (!activeSession || exportSelectedTabs.length === 0) return;
+                const url = `/api/stocktake/export?sessionId=${encodeURIComponent(
+                  activeSession.id
+                )}&tabs=${encodeURIComponent(exportSelectedTabs.join(","))}`;
+                window.location.href = url;
+                setExportModalOpen(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" />
+              下載 Excel（{exportSelectedTabs.length} 個頁籤）
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[var(--foreground)]">
+              請勾選要下載的盤點頁籤（可單選、複選或全選）：
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  setExportSelectedTabs(areaTabs.length > 0 ? [...areaTabs] : ["配件"])
+                }
+                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] font-semibold hover:bg-[var(--secondary)]"
+              >
+                全選
+              </button>
+              <button
+                type="button"
+                onClick={() => setExportSelectedTabs([])}
+                className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:bg-[var(--secondary)]"
+              >
+                清空
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--background)] max-h-64 overflow-y-auto scrollbar-thin">
+            {(areaTabs.length > 0 ? areaTabs : ["配件"]).map((tabName) => {
+              const checked = exportSelectedTabs.includes(tabName);
+              const tabGrps = groups.filter((g) => normalizeAreaTab(g.area_tab) === tabName);
+              const tabGrpIds = new Set(tabGrps.map((g) => g.id));
+              const tabEntryCount = entries.filter(
+                (e) =>
+                  (e.group_id && tabGrpIds.has(e.group_id)) ||
+                  (!e.group_id && tabName === (areaTabs[0] || "配件"))
+              ).length;
+              return (
+                <label
+                  key={tabName}
+                  className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer hover:bg-[var(--secondary)]/60"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setExportSelectedTabs((prev) =>
+                            prev.includes(tabName) ? prev : [...prev, tabName]
+                          );
+                        } else {
+                          setExportSelectedTabs((prev) => prev.filter((x) => x !== tabName));
+                        }
+                      }}
+                    />
+                    <span className="font-bold text-[var(--foreground)] truncate">{tabName}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] text-[var(--muted-foreground)]">
+                    {tabGrps.length} 組 · {tabEntryCount} 筆
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
+          <div className="rounded-lg border border-[var(--border)] bg-[var(--secondary)]/55 px-3 py-2 text-[11px] text-[var(--muted-foreground)] space-y-1">
+            {exportSelectedTabs.length === 0 ? (
+              <div className="text-[var(--error)] font-semibold">請至少勾選 1 個頁籤</div>
+            ) : exportSelectedTabs.length === 1 ? (
+              <div>
+                將輸出：<strong>{exportSelectedTabs[0]}_彙總</strong>、
+                <strong>{exportSelectedTabs[0]}_明細</strong>、
+                <strong>{exportSelectedTabs[0]}_臨時新品</strong>
+              </div>
+            ) : (
+              <div>
+                將輸出：<strong>全部總彙總</strong>、<strong>全部臨時新品</strong>，以及各勾選頁籤獨立的{" "}
+                <strong>_彙總</strong> 與 <strong>_明細</strong> 分頁
+              </div>
+            )}
+            <div className="text-[10px]">
+              排序規則：明細依「小組別 → 產編 0→9→A→Z」；彙總依「產編 0→9→A→Z → 臨時新品」，並依人工備註自動分列。
             </div>
           </div>
         </div>

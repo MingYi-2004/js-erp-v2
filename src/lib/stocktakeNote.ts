@@ -106,3 +106,50 @@ export function buildCustomInventoryDedupKey(params: {
     remarkKey,
   };
 }
+
+/** 嚴格 0 → 9 → A → Z ASCII 排序（與廠房庫存一致） */
+export function compareSkuAscii(a: string | null | undefined, b: string | null | undefined): number {
+  const ua = (a || "").trim().toUpperCase();
+  const ub = (b || "").trim().toUpperCase();
+  if (ua < ub) return -1;
+  if (ua > ub) return 1;
+  return 0;
+}
+
+/** 標準化盤點頁籤／分區名稱（空白預設歸為「配件」） */
+export function normalizeAreaTab(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  return trimmed || "配件";
+}
+
+/**
+ * 依 Excel 工作表名稱規範（最多 31 字元、禁止 \ / ? * [ ] :）產生唯一合法工作表名。
+ * 若帶後綴（如 "_彙總"、"_明細"），會優先截斷前綴保留後綴可讀性。
+ */
+export function makeExcelSheetName(
+  prefix: string,
+  suffix: string,
+  usedNames: Set<string>
+): string {
+  const cleanPrefix = (prefix || "盤點").replace(/[\\/?*[\]:]/g, "_").trim() || "盤點";
+  const cleanSuffix = (suffix || "").replace(/[\\/?*[\]:]/g, "_");
+  const maxPrefixLen = Math.max(1, 31 - cleanSuffix.length);
+  let candidate = `${cleanPrefix.slice(0, maxPrefixLen)}${cleanSuffix}`;
+  if (!usedNames.has(candidate)) {
+    usedNames.add(candidate);
+    return candidate;
+  }
+  let seq = 2;
+  while (seq < 100) {
+    const seqTag = `_${seq}`;
+    const cutLen = Math.max(1, 31 - cleanSuffix.length - seqTag.length);
+    candidate = `${cleanPrefix.slice(0, cutLen)}${cleanSuffix}${seqTag}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    seq += 1;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}

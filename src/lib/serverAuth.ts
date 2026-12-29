@@ -225,6 +225,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         isAdmin || Boolean(member.can_view_carriers) || Boolean(member.can_manage_carriers),
       can_manage_carriers: isAdmin || Boolean(member.can_manage_carriers),
       can_export_carrier_photos: isAdmin || Boolean(member.can_export_carrier_photos),
+      can_export_stocktake: isAdmin || Boolean(member.can_export_stocktake),
       can_reserve: isAdmin || Boolean(member.can_reserve),
       can_ship_kiosk: isAdmin || Boolean(member.can_ship_kiosk),
       can_unship: isAdmin || Boolean(member.can_unship),

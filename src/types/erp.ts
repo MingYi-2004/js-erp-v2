@@ -513,6 +513,7 @@ export interface StaffMemberItem {
   can_view_carriers?: boolean;
   can_manage_carriers?: boolean;
   can_export_carrier_photos?: boolean;
+  can_export_stocktake?: boolean;
   can_reserve?: boolean;
   can_ship_kiosk?: boolean;
   can_unship?: boolean;
@@ -672,6 +673,7 @@ export interface StocktakeSessionItem {
   title: string;
   status: "open" | "confirmed" | "applied" | "archived";
   scope_mode: "accessories_light" | "all";
+  area_tabs?: string[];
   created_by: string;
   confirmed_by: string;
   confirmed_at: string | null;
@@ -685,6 +687,7 @@ export interface StocktakeGroupItem {
   id: string;
   session_id: string;
   group_name: string;
+  area_tab?: string;
   default_site_code: SiteCode;
   member_names: string[];
   leader_names: string[];

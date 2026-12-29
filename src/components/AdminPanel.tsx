@@ -119,6 +119,9 @@ function getStaffDisplayBadges(
     if (cfg.id === "inventory" && m.can_transfer) {
       badges.push({ key: "perm_transfer", label: "廠間調撥", highlight: true });
     }
+    if (cfg.id === "stocktake" && m.can_export_stocktake) {
+      badges.push({ key: "perm_export_stocktake", label: "匯出盤點報表", highlight: true });
+    }
     if (cfg.id === "schedules" && m.can_confirm_mo) {
       badges.push({ key: "perm_confirm_mo", label: "組長接單", highlight: true });
     }
@@ -727,6 +730,7 @@ export function AdminPanel({
       can_view_carriers: Boolean(m?.can_view_carriers || m?.can_manage_carriers),
       can_manage_carriers: Boolean(m?.can_manage_carriers),
       can_export_carrier_photos: Boolean(m?.can_export_carrier_photos),
+      can_export_stocktake: Boolean(m?.can_export_stocktake),
       can_reserve: Boolean(m?.can_reserve),
       can_ship_kiosk: Boolean(m?.can_ship_kiosk),
       can_unship: Boolean(m?.can_unship),
@@ -822,6 +826,7 @@ export function AdminPanel({
         if (!stVisibleTabs.includes(cfg.id)) {
           if (cfg.opKey) cleanedPerms[String(cfg.opKey)] = false;
           if (cfg.id === "inventory") cleanedPerms.can_transfer = false;
+          if (cfg.id === "stocktake") cleanedPerms.can_export_stocktake = false;
           if (cfg.id === "schedules") cleanedPerms.can_confirm_mo = false;
           if (cfg.id === "carrier_delivery") {
             cleanedPerms.can_view_carriers = false;
@@ -2841,6 +2846,7 @@ export function AdminPanel({
                           can_view_carriers: false,
                           can_manage_carriers: false,
                           can_export_carrier_photos: false,
+                          can_export_stocktake: false,
                           can_announce: false,
                           can_order_supplier: false,
                           can_approve_audit: false,
@@ -2904,6 +2910,9 @@ export function AdminPanel({
                         }
                         if (cfg.id === "inventory") {
                           setStPerms((prev) => ({ ...prev, can_transfer: false }));
+                        }
+                        if (cfg.id === "stocktake") {
+                          setStPerms((prev) => ({ ...prev, can_export_stocktake: false }));
                         }
                         if (cfg.id === "carrier_delivery") {
                           setStPerms((prev) => ({
@@ -3017,6 +3026,21 @@ export function AdminPanel({
                                 <span>照片歸檔下載</span>
                               </label>
                             </>
+                          )}
+                          {cfg.id === "stocktake" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_export_stocktake)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_export_stocktake: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>匯出盤點報表</span>
+                            </label>
                           )}
                           {cfg.id === "comms" && isVisible && (
                             <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">

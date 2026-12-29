@@ -370,6 +370,7 @@ export async function POST(req: NextRequest) {
       can_view_carriers?: boolean;
       can_manage_carriers?: boolean;
       can_export_carrier_photos?: boolean;
+      can_export_stocktake?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -448,6 +449,7 @@ export async function POST(req: NextRequest) {
       can_view_carriers: Boolean(body.can_view_carriers) || Boolean(body.can_manage_carriers),
       can_manage_carriers: Boolean(body.can_manage_carriers),
       can_export_carrier_photos: Boolean(body.can_export_carrier_photos),
+      can_export_stocktake: Boolean(body.can_export_stocktake),
       can_reserve: Boolean(body.can_reserve),
       can_ship_kiosk: Boolean(body.can_ship_kiosk),
       can_unship: Boolean(body.can_unship),
@@ -475,10 +477,13 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
+        error.message.includes("can_export_stocktake") ||
         error.message.includes("can_unship") ||
         error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_announce")) {
+      if (error.message.includes("can_export_stocktake")) {
+        delete insertRow.can_export_stocktake;
+      } else if (error.message.includes("can_announce")) {
         delete insertRow.can_announce;
       } else if (error.message.includes("can_export_carrier_photos")) {
         delete insertRow.can_export_carrier_photos;
@@ -575,6 +580,7 @@ export async function PATCH(req: NextRequest) {
       can_view_carriers?: boolean;
       can_manage_carriers?: boolean;
       can_export_carrier_photos?: boolean;
+      can_export_stocktake?: boolean;
       can_reserve?: boolean;
       can_ship_kiosk?: boolean;
       can_unship?: boolean;
@@ -745,6 +751,9 @@ export async function PATCH(req: NextRequest) {
     if (body.can_export_carrier_photos !== undefined) {
       patch.can_export_carrier_photos = Boolean(body.can_export_carrier_photos);
     }
+    if (body.can_export_stocktake !== undefined) {
+      patch.can_export_stocktake = Boolean(body.can_export_stocktake);
+    }
     if (body.can_reserve !== undefined) patch.can_reserve = Boolean(body.can_reserve);
     if (body.can_ship_kiosk !== undefined) patch.can_ship_kiosk = Boolean(body.can_ship_kiosk);
     if (body.can_unship !== undefined) patch.can_unship = Boolean(body.can_unship);
@@ -770,10 +779,13 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_view_carriers") ||
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
+        error.message.includes("can_export_stocktake") ||
         error.message.includes("can_unship") ||
         error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_announce")) {
+      if (error.message.includes("can_export_stocktake")) {
+        delete patch.can_export_stocktake;
+      } else if (error.message.includes("can_announce")) {
         delete patch.can_announce;
       } else if (error.message.includes("can_export_carrier_photos")) {
         delete patch.can_export_carrier_photos;

@@ -325,6 +325,9 @@ export function ErpAppShell() {
   const canExportCarrierPhotos = Boolean(
     sessionUser?.is_admin || sessionUser?.can_export_carrier_photos
   );
+  const canExportStocktake = Boolean(
+    sessionUser?.is_admin || sessionUser?.can_export_stocktake
+  );
   const canUnship = Boolean(sessionUser?.is_admin || sessionUser?.can_unship);
   const canAnnounce = Boolean(sessionUser?.is_admin || sessionUser?.can_announce);
 
@@ -4702,6 +4705,7 @@ export function ErpAppShell() {
                 operatorName={currentUserName}
                 isAdmin={isAdminAccount}
                 canApproveAudit={canApproveAudit}
+                canExportStocktake={canExportStocktake}
                 isOnline={isOnline}
                 refreshSignal={stocktakeRefreshSignal}
                 onInventoryApplied={() => {
