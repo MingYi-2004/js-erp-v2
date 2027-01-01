@@ -44,10 +44,11 @@ import {
   ClipboardCheck,
   History,
   ExternalLink,
+  GripVertical,
 } from "lucide-react";
 import { DocumentAuditHistoryCard } from "@/components/DocumentAuditHistoryCard";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
-import { detectIsPcBrowser } from "@/lib/deviceCheck";
+import { detectIsPcBrowser, useIsPhoneDevice } from "@/lib/deviceCheck";
 import {
   getNextScheduleStep,
   getPrevScheduleStep,
@@ -213,6 +214,40 @@ const BASIC_VISIBLE_TABS: NavTabId[] = ["catalog", "calendar", "comms"];
 const PC_AUTO_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
 const PTR_THRESHOLD_PX = 54;
 
+type SkuDetailCardId =
+  | "stock"
+  | "schedules"
+  | "supplier_pos"
+  | "reservations"
+  | "plan"
+  | "transactions";
+
+// 預設排列：生管製作中置於備庫排程固定清單上方（PC／平板可自由上下拖拉自訂；手機維持此固定順序）
+const DEFAULT_SKU_DETAIL_ORDER: SkuDetailCardId[] = [
+  "stock",
+  "schedules",
+  "supplier_pos",
+  "reservations",
+  "plan",
+  "transactions",
+];
+
+function normalizeSkuDetailOrder(raw: unknown): SkuDetailCardId[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_SKU_DETAIL_ORDER];
+  const validSet = new Set<SkuDetailCardId>(DEFAULT_SKU_DETAIL_ORDER);
+  const out: SkuDetailCardId[] = [];
+  for (const item of raw) {
+    if (typeof item === "string" && validSet.has(item as SkuDetailCardId)) {
+      const id = item as SkuDetailCardId;
+      if (!out.includes(id)) out.push(id);
+    }
+  }
+  for (const defId of DEFAULT_SKU_DETAIL_ORDER) {
+    if (!out.includes(defId)) out.push(defId);
+  }
+  return out;
+}
+
 function getTaiwanTodayDisplay(): string {
   const now = new Date();
   const weekdays = ["日", "一", "二", "三", "四", "五", "六"];
@@ -297,6 +332,22 @@ export function ErpAppShell() {
   const [sessionUser, setSessionUser] = useState<SessionPayload | null>(null);
   const [currentAccountHasPassword, setCurrentAccountHasPassword] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const isPhoneDevice = useIsPhoneDevice();
+
+  // 廠房庫存／產編右側詳情卡片順序（PC／平板可自由拖拉調整並個人記憶；手機維持固定預設順序）
+  const [skuCardOrder, setSkuCardOrder] = useState<SkuDetailCardId[]>(DEFAULT_SKU_DETAIL_ORDER);
+  const [draggingSkuCardId, setDraggingSkuCardId] = useState<SkuDetailCardId | null>(null);
+  const latestSkuCardOrderRef = useRef<SkuDetailCardId[]>(DEFAULT_SKU_DETAIL_ORDER);
+  latestSkuCardOrderRef.current = skuCardOrder;
+
+  // 點擊廠房庫存「排單 +N」時，展開右側詳情並捲動高亮排單單據清單
+  const [skuScheduleFocusTarget, setSkuScheduleFocusTarget] = useState<{
+    sku: string;
+    nonce: number;
+  } | null>(null);
+  const [skuScheduleHighlight, setSkuScheduleHighlight] = useState(false);
+  const skuSchedulesCardRef = useRef<HTMLDivElement | null>(null);
+  const skuSupplierPoCardRef = useRef<HTMLDivElement | null>(null);
 
   const currentUserName = sessionUser?.display_name || "";
   const isAdminAccount = Boolean(sessionUser?.is_admin);
@@ -1409,6 +1460,97 @@ export function ErpAppShell() {
     setSelectedInvItem(item);
     setMobileSheetOpen(true);
   };
+
+  const handleFocusInventorySchedules = (item: ActiveInventoryItem) => {
+    setSelectedInvItem(item);
+    setRightPanelOpen(true);
+    setMobileSheetOpen(true);
+    setSkuScheduleFocusTarget({ sku: item.sku, nonce: Date.now() });
+    setSkuScheduleHighlight(true);
+  };
+
+  const skuCardOrderStorageKey = `js_erp_v2_sku_panel_order_${
+    sessionUser?.id || currentUserName || "default"
+  }`;
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(skuCardOrderStorageKey);
+      if (raw) {
+        setSkuCardOrder(normalizeSkuDetailOrder(JSON.parse(raw)));
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    setSkuCardOrder([...DEFAULT_SKU_DETAIL_ORDER]);
+  }, [skuCardOrderStorageKey]);
+
+  const startSkuCardDrag = (
+    cardId: SkuDetailCardId,
+    e: React.PointerEvent<HTMLButtonElement>
+  ) => {
+    if (isPhoneDevice) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDraggingSkuCardId(cardId);
+    let dirty = false;
+
+    const handleMove = (ev: PointerEvent) => {
+      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
+      const targetCard = el?.closest("[data-sku-card-id]") as HTMLElement | null;
+      const targetId = targetCard?.getAttribute("data-sku-card-id") as SkuDetailCardId | null;
+      if (!targetId || targetId === cardId) return;
+
+      setSkuCardOrder((prev) => {
+        const fromIdx = prev.indexOf(cardId);
+        const toIdx = prev.indexOf(targetId);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIdx, 1);
+        next.splice(toIdx, 0, moved);
+        dirty = true;
+        return next;
+      });
+    };
+
+    const handleUp = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleUp);
+      setDraggingSkuCardId(null);
+      if (!dirty) return;
+      try {
+        window.localStorage.setItem(
+          skuCardOrderStorageKey,
+          JSON.stringify(latestSkuCardOrderRef.current)
+        );
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleUp);
+  };
+
+  useEffect(() => {
+    if (!skuScheduleFocusTarget) return;
+    if (selectedInvItem?.sku !== skuScheduleFocusTarget.sku) return;
+    const targetEl = skuSchedulesCardRef.current || skuSupplierPoCardRef.current;
+    if (!targetEl) return;
+    const scrollTimer = window.setTimeout(() => {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+    const clearTimer = window.setTimeout(() => {
+      setSkuScheduleHighlight(false);
+    }, 2200);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [skuScheduleFocusTarget, selectedInvItem?.sku, skuSchedules.length, liveStock?.pending_pos?.length]);
 
   const handleSelectReservation = (item: ReservationItem, groupItems?: ReservationItem[]) => {
     const nextGroup = groupItems && groupItems.length > 0 ? groupItems : [item];
@@ -2910,401 +3052,532 @@ export function ErpAppShell() {
         </div>
 
         {/* 廠房庫存卡片（即時連動 Supabase；若為線槽組合套件 A/A-，顯示單體組成與可配成套數） */}
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-[var(--foreground)]">
-              {liveStock?.is_bom_kit ? "組合套件可配成套數" : "廠房庫存"}
-            </span>
-            {liveStock && (
-              <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
-                預扣 {liveStock.reserved_qty} · 可用{" "}
-                <strong
-                  className={
-                    liveStock.available_qty < 0
-                      ? "text-[var(--error)]"
-                      : "text-[var(--foreground)]"
-                  }
-                >
-                  {liveStock.available_qty}
-                </strong>
-              </span>
-            )}
-          </div>
-
-          {liveStock?.is_bom_kit && (liveStock.bom_components?.length ?? 0) > 0 && (
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-1.5 text-[11px]">
-              <div className="font-semibold text-[var(--primary)]">
-                單體庫存拆解（入出庫自動落地至以下單體，不直接記於本料號）
+        {(() => {
+          const effectiveOrder = isPhoneDevice ? DEFAULT_SKU_DETAIL_ORDER : skuCardOrder;
+          const isCustomOrder =
+            !isPhoneDevice &&
+            effectiveOrder.some((id, idx) => id !== DEFAULT_SKU_DETAIL_ORDER[idx]);
+          const makeDragHandle = (cardId: SkuDetailCardId) =>
+            isPhoneDevice ? null : (
+              <button
+                type="button"
+                onPointerDown={(e) => startSkuCardDrag(cardId, e)}
+                title="按住上下拖拉調整區塊順序"
+                aria-label="拖拉調整區塊順序"
+                className="hidden md:inline-flex items-center justify-center touch-none select-none cursor-grab active:cursor-grabbing rounded p-0.5 text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] shrink-0"
+              >
+                <GripVertical className="h-3.5 w-3.5" />
+              </button>
+            );
+          const wrapCard = (cardId: SkuDetailCardId, node: React.ReactNode) => {
+            if (!node) return null;
+            const isDragging = draggingSkuCardId === cardId;
+            return (
+              <div
+                key={cardId}
+                data-sku-card-id={cardId}
+                className={`rounded-xl transition-shadow ${
+                  isDragging
+                    ? "ring-2 ring-[var(--primary)]/50 shadow-lg opacity-90"
+                    : ""
+                }`}
+              >
+                {node}
               </div>
-              {liveStock.bom_components!.map((c) => (
-                <div
-                  key={c.child_sku}
-                  className="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1.5"
-                >
-                  <div className="min-w-0">
-                    <span className="font-mono font-bold text-[var(--foreground)]">
-                      {c.child_sku}
+            );
+          };
+
+          const totalSkuSchedQty = skuSchedules.reduce(
+            (sum, sc) => sum + (sc.main_qty || 0) + (sc.part_qty || 0),
+            0
+          );
+          const pendingPoList = liveStock?.pending_pos ?? [];
+          const totalPendingPoQty = pendingPoList.reduce(
+            (sum, po) => sum + Math.max(0, (po.ordered_qty || 0) - (po.received_qty || 0)),
+            0
+          );
+
+          const renderCardById = (cardId: SkuDetailCardId): React.ReactNode => {
+            if (cardId === "stock") {
+              return (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
+                      {makeDragHandle("stock")}
+                      <span>{liveStock?.is_bom_kit ? "組合套件可配成套數" : "廠房庫存"}</span>
                     </span>
-                    <span className="ml-1.5 text-[10px] text-[var(--muted-foreground)]">
-                      {c.component_role === "cover" ? "蓋板" : "槽體"} ×{c.qty_per_unit}
-                    </span>
-                    <div className="truncate text-[10px] text-[var(--muted-foreground)]">
-                      {c.spec_summary}
+                    {liveStock && (
+                      <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                        預扣 {liveStock.reserved_qty} · 可用{" "}
+                        <strong
+                          className={
+                            liveStock.available_qty < 0
+                              ? "text-[var(--error)]"
+                              : "text-[var(--foreground)]"
+                          }
+                        >
+                          {liveStock.available_qty}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+
+                  {liveStock?.is_bom_kit && (liveStock.bom_components?.length ?? 0) > 0 && (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-1.5 text-[11px]">
+                      <div className="font-semibold text-[var(--primary)]">
+                        單體庫存拆解（入出庫自動落地至以下單體，不直接記於本料號）
+                      </div>
+                      {liveStock.bom_components!.map((c) => (
+                        <div
+                          key={c.child_sku}
+                          className="flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-1.5"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-mono font-bold text-[var(--foreground)]">
+                              {c.child_sku}
+                            </span>
+                            <span className="ml-1.5 text-[10px] text-[var(--muted-foreground)]">
+                              {c.component_role === "cover" ? "蓋板" : "槽體"} ×{c.qty_per_unit}
+                            </span>
+                            <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                              {c.spec_summary}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right font-mono">
+                            <div className="text-[var(--muted-foreground)]">
+                              在庫{" "}
+                              <strong className={(c.total_on_hand ?? 0) < 0 ? "text-[var(--error)]" : ""}>
+                                {c.total_on_hand ?? 0}
+                              </strong>
+                            </div>
+                            <div
+                              className={
+                                (c.available_qty ?? 0) < 0
+                                  ? "font-bold text-[var(--error)]"
+                                  : "font-bold text-[var(--success)]"
+                              }
+                            >
+                              可用 {c.available_qty ?? 0}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    {activeSites.map((site) => {
+                      const val = liveStock
+                        ? liveStock.site_available_quantities?.[site.code] ??
+                          liveStock.site_quantities?.[site.code] ??
+                          (site.code === "JS1"
+                            ? liveStock.js1_qty
+                            : site.code === "JSH"
+                            ? liveStock.jsh_qty
+                            : site.code === "W3"
+                            ? liveStock.w3_qty
+                            : 0)
+                        : invObj
+                        ? invObj.site_available_quantities?.[site.code] ??
+                          invObj.site_quantities?.[site.code] ??
+                          (site.code === "JS1"
+                            ? invObj.js1_qty
+                            : site.code === "JSH"
+                            ? invObj.jsh_qty
+                            : site.code === "W3"
+                            ? invObj.w3_qty
+                            : 0)
+                        : null;
+                      return (
+                        <div
+                          key={site.code}
+                          className={`rounded-lg border p-2 ${getSiteBadgeClass(site.code, activeSites)}`}
+                        >
+                          <div className="text-[11px] font-medium truncate">{site.name}</div>
+                          <div
+                            className={`mt-0.5 font-mono text-base font-bold ${
+                              val !== null && val < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
+                            }`}
+                          >
+                            {val !== null ? val : "—"}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* 儲位/狀態/色號明細 */}
+                  {liveStock && liveStock.balances.length > 0 && (
+                    <div className="space-y-1 border-t border-[var(--border)] pt-2">
+                      {liveStock.balances.map((b) => (
+                        <div
+                          key={b.id}
+                          className="flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)]"
+                        >
+                          <span className="truncate">
+                            {getSiteLabel(b.site_code, activeSites)} · {b.stock_condition}
+                            {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
+                            {b.storage_location ? ` (${b.storage_location})` : ""}
+                          </span>
+                          <span className="font-mono font-bold text-[var(--foreground)]">
+                            {b.on_hand_qty}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 同產編特殊規格備註品提醒（獨立存放，不計入標準庫存） */}
+                  {liveStock?.custom_variants && liveStock.custom_variants.length > 0 && (
+                    <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2 space-y-1">
+                      <div className="text-[11px] font-bold text-amber-950">
+                        倉庫另有同編特殊規格品（不計入標準庫存）
+                      </div>
+                      {liveStock.custom_variants.map((cv) => {
+                        const siteSummary = activeSites
+                          .filter((s) => (cv.site_quantities?.[s.code] ?? 0) > 0)
+                          .map((s) => `${s.name} ${cv.site_quantities[s.code]}`)
+                          .join(" · ");
+                        return (
+                          <div
+                            key={cv.id}
+                            className="flex items-center justify-between gap-2 text-[11px] text-amber-900"
+                          >
+                            <span className="truncate font-semibold">
+                              備註：{cv.remark_label || cv.spec_summary}
+                            </span>
+                            <span className="shrink-0 font-mono font-bold">
+                              {siteSummary || cv.total_qty} {cv.unit}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 安全庫存快速設定 */}
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
+                    <span className="text-[11px] text-[var(--muted-foreground)]">安全庫存</span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={safetyDraft}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => setSafetyDraft(e.target.value.replace(/[^0-9]/g, ""))}
+                        className="w-16 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-right font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingSafety || !canStockTx}
+                        onClick={() => void handleSaveSafetyStock(sku)}
+                        className="rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--sidebar)] disabled:opacity-40"
+                      >
+                        儲存
+                      </button>
                     </div>
                   </div>
-                  <div className="shrink-0 text-right font-mono">
-                    <div className="text-[var(--muted-foreground)]">
-                      在庫{" "}
-                      <strong className={(c.total_on_hand ?? 0) < 0 ? "text-[var(--error)]" : ""}>
-                        {c.total_on_hand ?? 0}
-                      </strong>
-                    </div>
-                    <div
-                      className={
-                        (c.available_qty ?? 0) < 0
-                          ? "font-bold text-[var(--error)]"
-                          : "font-bold text-[var(--success)]"
-                      }
+
+                  {(canStockTx || canTransfer) && (
+                    <button
+                      type="button"
+                      onClick={() => openStockActionModal(sku, specSummary, canStockTx ? "入庫" : "調撥")}
+                      className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
                     >
-                      可用 {c.available_qty ?? 0}
+                      <ArrowRightLeft className="h-3.5 w-3.5" />
+                      {canStockTx
+                        ? canTransfer
+                          ? "入庫 / 出貨 / 調撥 / 盤點"
+                          : "入庫 / 出貨 / 盤點"
+                        : "廠間調撥"}
+                    </button>
+                  )}
+
+                  {/* 低庫存提醒 + 依品項屬性一鍵補貨（配件 → 協力廠下訂；主體／彎頭 → 加入生產排程） */}
+                  {(showSupplierReorder || showScheduleReorder) && (
+                    <div
+                      className={`border-t border-[var(--border)] pt-2.5 space-y-1.5 ${
+                        isLowStock ? "rounded-lg border border-amber-400/70 bg-amber-50/70 p-2 mt-1" : ""
+                      }`}
+                    >
+                      {isLowStock && liveStock && (
+                        <div className="flex items-center justify-between text-[11px] font-bold text-amber-800">
+                          <span className="inline-flex items-center gap-1">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            低於安全庫存（差 {liveStock.safety_stock - liveStock.available_qty} {unit}）
+                          </span>
+                        </div>
+                      )}
+                      {showSupplierReorder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPoPrefillItem({
+                              sku,
+                              spec_summary: specSummary,
+                              unit: unit || "支",
+                              default_supplier: skuDefaultSupplier,
+                              nonce: Date.now(),
+                            });
+                            setMobileSheetOpen(false);
+                            setActiveTab("suppliers");
+                          }}
+                          className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                        >
+                          <Truck className="h-3.5 w-3.5 shrink-0" />
+                          一鍵下訂協力廠
+                        </button>
+                      )}
+                      {showScheduleReorder && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSchedPrefillItem({
+                              sku,
+                              spec_summary: specSummary,
+                              nature: skuNature,
+                              attribute: skuAttribute,
+                              material: skuMaterial,
+                              unit: unit || "支",
+                              nonce: Date.now(),
+                            });
+                            setMobileSheetOpen(false);
+                            setActiveTab("schedules");
+                          }}
+                          className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-jsh-text)] hover:bg-[var(--primary)] hover:border-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                        >
+                          <Factory className="h-3.5 w-3.5 shrink-0" />
+                          一鍵加入排程
+                        </button>
+                      )}
                     </div>
-                  </div>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
-          <div className="grid grid-cols-3 gap-2 text-center">
-            {activeSites.map((site) => {
-              const val = liveStock
-                ? liveStock.site_available_quantities?.[site.code] ??
-                  liveStock.site_quantities?.[site.code] ??
-                  (site.code === "JS1"
-                    ? liveStock.js1_qty
-                    : site.code === "JSH"
-                    ? liveStock.jsh_qty
-                    : site.code === "W3"
-                    ? liveStock.w3_qty
-                    : 0)
-                : invObj
-                ? invObj.site_available_quantities?.[site.code] ??
-                  invObj.site_quantities?.[site.code] ??
-                  (site.code === "JS1"
-                    ? invObj.js1_qty
-                    : site.code === "JSH"
-                    ? invObj.jsh_qty
-                    : site.code === "W3"
-                    ? invObj.w3_qty
-                    : 0)
-                : null;
+              );
+            }
+
+            if (cardId === "schedules") {
+              if (!canViewSchedules || skuSchedules.length === 0) return null;
               return (
                 <div
-                  key={site.code}
-                  className={`rounded-lg border p-2 ${getSiteBadgeClass(site.code, activeSites)}`}
+                  ref={skuSchedulesCardRef}
+                  className={`rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3.5 space-y-1.5 transition-all ${
+                    skuScheduleHighlight ? "ring-2 ring-[var(--primary)] shadow-md" : ""
+                  }`}
                 >
-                  <div className="text-[11px] font-medium truncate">{site.name}</div>
-                  <div
-                    className={`mt-0.5 font-mono text-base font-bold ${
-                      val !== null && val < 0 ? "text-[var(--error)]" : "text-[var(--foreground)]"
-                    }`}
-                  >
-                    {val !== null ? val : "—"}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--site-js1-text)]">
+                      {makeDragHandle("schedules")}
+                      <span>生管製作中</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[var(--primary)]">
+                      {skuSchedules.length} 單 · +{totalSkuSchedQty} {unit}
+                    </span>
+                  </div>
+                  {skuSchedules.map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => setPreviewSchedule(sc)}
+                      className="w-full flex items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--card)]/75 px-2.5 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--card)] transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold">
+                          {sc.factory_code} {sc.ship_date} · {sc.customer_name}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {sc.shanghua_mo_no || "待補單號"} · {getScheduleStatusLabel(sc.status, sc.confirmed_by)}
+                        </div>
+                      </div>
+                      <span className="inline-flex items-center gap-0.5 font-mono font-bold shrink-0">
+                        {sc.main_qty + sc.part_qty}
+                        <ChevronRight className="h-3 w-3 text-[var(--muted-foreground)]" />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              );
+            }
+
+            if (cardId === "supplier_pos") {
+              if (!canViewSuppliers || pendingPoList.length === 0) return null;
+              return (
+                <div
+                  ref={skuSupplierPoCardRef}
+                  className={`rounded-xl border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-3.5 space-y-1.5 transition-all ${
+                    skuScheduleHighlight ? "ring-2 ring-[var(--primary)] shadow-md" : ""
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--site-w3-text)]">
+                      {makeDragHandle("supplier_pos")}
+                      <span>協力廠排單</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[var(--site-w3-text)]">
+                      {pendingPoList.length} 單 · +{totalPendingPoQty}
+                    </span>
+                  </div>
+                  {pendingPoList.map((po) => (
+                    <div
+                      key={po.id}
+                      className="flex items-center justify-between gap-2 text-[11px] text-[var(--foreground)]"
+                    >
+                      <span className="truncate">
+                        {po.supplier_name} · {po.po_no}（{po.due_date}）
+                      </span>
+                      <span className="font-mono font-bold shrink-0">
+                        +{Math.max(0, po.ordered_qty - po.received_qty)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              );
+            }
+
+            if (cardId === "reservations") {
+              if (
+                !(canViewReservations || canViewKiosk) ||
+                !liveStock?.reservations ||
+                liveStock.reservations.length === 0
+              ) {
+                return null;
+              }
+              return (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
+                      {makeDragHandle("reservations")}
+                      <span>進行中預扣</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-[var(--warning)]">
+                      共 {liveStock.reserved_qty}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {liveStock.reservations.map((resItem) => (
+                      <button
+                        key={resItem.id}
+                        type="button"
+                        onClick={() => handleJumpToReservation(resItem, specSummary, unit)}
+                        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-left hover:border-[var(--primary)] hover:bg-[var(--secondary)] transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--foreground)] truncate">
+                            {resItem.customer_project}
+                            {resItem.mo_no ? ` · ${resItem.mo_no}` : ""}
+                          </div>
+                          <div className="text-[10px] text-[var(--muted-foreground)]">
+                            出貨廠區：{SITE_LABELS[resItem.site_code]} · {resItem.due_date}
+                          </div>
+                        </div>
+                        <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[var(--warning)]">
+                          <span>剩 {resItem.remaining_qty}</span>
+                          <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 </div>
               );
-            })}
-          </div>
+            }
 
-          {/* 儲位/狀態/色號明細 */}
-          {liveStock && liveStock.balances.length > 0 && (
-            <div className="space-y-1 border-t border-[var(--border)] pt-2">
-              {liveStock.balances.map((b) => (
-                <div
-                  key={b.id}
-                  className="flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)]"
-                >
-                  <span className="truncate">
-                    {getSiteLabel(b.site_code, activeSites)} · {b.stock_condition}
-                    {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
-                    {b.storage_location ? ` (${b.storage_location})` : ""}
-                  </span>
-                  <span className="font-mono font-bold text-[var(--foreground)]">
-                    {b.on_hand_qty}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+            if (cardId === "plan") {
+              return isAccessory ? (
+                <SkuRecurringPoCard
+                  sku={sku}
+                  unit={unit || "支"}
+                  defaultSupplier={skuDefaultSupplier}
+                  supplierNames={supplierNames}
+                  canOrderSupplier={canOrderSupplier}
+                  dragHandle={makeDragHandle("plan")}
+                />
+              ) : (
+                <SkuStockPlanCard
+                  sku={sku}
+                  unit={unit || "支"}
+                  sites={activeSites}
+                  canStockPlan={canStockPlan}
+                  dragHandle={makeDragHandle("plan")}
+                />
+              );
+            }
 
-          {/* 同產編特殊規格備註品提醒（獨立存放，不計入標準庫存） */}
-          {liveStock?.custom_variants && liveStock.custom_variants.length > 0 && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2 space-y-1">
-              <div className="text-[11px] font-bold text-amber-950">
-                倉庫另有同編特殊規格品（不計入標準庫存）
-              </div>
-              {liveStock.custom_variants.map((cv) => {
-                const siteSummary = activeSites
-                  .filter((s) => (cv.site_quantities?.[s.code] ?? 0) > 0)
-                  .map((s) => `${s.name} ${cv.site_quantities[s.code]}`)
-                  .join(" · ");
-                return (
-                  <div
-                    key={cv.id}
-                    className="flex items-center justify-between gap-2 text-[11px] text-amber-900"
-                  >
-                    <span className="truncate font-semibold">
-                      備註：{cv.remark_label || cv.spec_summary}
-                    </span>
-                    <span className="shrink-0 font-mono font-bold">
-                      {siteSummary || cv.total_qty} {cv.unit}
-                    </span>
+            if (cardId === "transactions") {
+              if (skuTransactions.length === 0) return null;
+              return (
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+                  <div className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
+                    {makeDragHandle("transactions")}
+                    <span>近期異動</span>
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* 安全庫存快速設定 */}
-          <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2">
-            <span className="text-[11px] text-[var(--muted-foreground)]">安全庫存</span>
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={safetyDraft}
-                onFocus={(e) => e.currentTarget.select()}
-                onClick={(e) => e.currentTarget.select()}
-                onChange={(e) => setSafetyDraft(e.target.value.replace(/[^0-9]/g, ""))}
-                className="w-16 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-right font-mono text-xs"
-              />
-              <button
-                type="button"
-                disabled={savingSafety || !canStockTx}
-                onClick={() => void handleSaveSafetyStock(sku)}
-                className="rounded border border-[var(--border)] bg-[var(--secondary)] px-2 py-0.5 text-[11px] font-medium hover:bg-[var(--sidebar)] disabled:opacity-40"
-              >
-                儲存
-              </button>
-            </div>
-          </div>
-
-          {(canStockTx || canTransfer) && (
-            <button
-              type="button"
-              onClick={() => openStockActionModal(sku, specSummary, canStockTx ? "入庫" : "調撥")}
-              className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" />
-              {canStockTx
-                ? canTransfer
-                  ? "入庫 / 出貨 / 調撥 / 盤點"
-                  : "入庫 / 出貨 / 盤點"
-                : "廠間調撥"}
-            </button>
-          )}
-
-          {/* 低庫存提醒 + 依品項屬性一鍵補貨（配件 → 協力廠下訂；主體／彎頭 → 加入生產排程） */}
-          {(showSupplierReorder || showScheduleReorder) && (
-            <div
-              className={`border-t border-[var(--border)] pt-2.5 space-y-1.5 ${
-                isLowStock ? "rounded-lg border border-amber-400/70 bg-amber-50/70 p-2 mt-1" : ""
-              }`}
-            >
-              {isLowStock && liveStock && (
-                <div className="flex items-center justify-between text-[11px] font-bold text-amber-800">
-                  <span className="inline-flex items-center gap-1">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                    低於安全庫存（差 {liveStock.safety_stock - liveStock.available_qty} {unit}）
-                  </span>
-                </div>
-              )}
-              {showSupplierReorder && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPoPrefillItem({
-                      sku,
-                      spec_summary: specSummary,
-                      unit: unit || "支",
-                      default_supplier: skuDefaultSupplier,
-                      nonce: Date.now(),
-                    });
-                    setMobileSheetOpen(false);
-                    setActiveTab("suppliers");
-                  }}
-                  className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
-                >
-                  <Truck className="h-3.5 w-3.5 shrink-0" />
-                  一鍵下訂協力廠
-                </button>
-              )}
-              {showScheduleReorder && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSchedPrefillItem({
-                      sku,
-                      spec_summary: specSummary,
-                      nature: skuNature,
-                      attribute: skuAttribute,
-                      material: skuMaterial,
-                      unit: unit || "支",
-                      nonce: Date.now(),
-                    });
-                    setMobileSheetOpen(false);
-                    setActiveTab("schedules");
-                  }}
-                  className="w-full whitespace-nowrap inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-2.5 py-1.5 text-[11px] font-bold text-[var(--site-jsh-text)] hover:bg-[var(--primary)] hover:border-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
-                >
-                  <Factory className="h-3.5 w-3.5 shrink-0" />
-                  一鍵加入排程
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* 每月定期自動下訂設定（僅限配件類外購品項；模式 B：預設 25 號遇假日提前待確認） */}
-        {isAccessory ? (
-          <SkuRecurringPoCard
-            sku={sku}
-            unit={unit || "支"}
-            defaultSupplier={skuDefaultSupplier}
-            supplierNames={supplierNames}
-            canOrderSupplier={canOrderSupplier}
-          />
-        ) : (
-          <SkuStockPlanCard
-            sku={sku}
-            unit={unit || "支"}
-            sites={activeSites}
-            canStockPlan={canStockPlan}
-          />
-        )}
-
-        {/* 進行中客戶預扣清單（依權限連動：具客戶預扣或客戶取貨權限才顯示） */}
-        {(canViewReservations || canViewKiosk) &&
-          liveStock &&
-          liveStock.reservations &&
-          liveStock.reservations.length > 0 && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-[var(--foreground)]">進行中預扣</span>
-              <span className="font-mono text-[11px] font-bold text-[var(--warning)]">
-                共 {liveStock.reserved_qty}
-              </span>
-            </div>
-            <div className="space-y-1.5">
-              {liveStock.reservations.map((resItem) => (
-                <button
-                  key={resItem.id}
-                  type="button"
-                  onClick={() => handleJumpToReservation(resItem, specSummary, unit)}
-                  className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-left hover:border-[var(--primary)] hover:bg-[var(--secondary)] transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-[var(--foreground)] truncate">
-                      {resItem.customer_project}
-                      {resItem.mo_no ? ` · ${resItem.mo_no}` : ""}
-                    </div>
-                    <div className="text-[10px] text-[var(--muted-foreground)]">
-                      出貨廠區：{SITE_LABELS[resItem.site_code]} · {resItem.due_date}
-                    </div>
-                  </div>
-                  <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[var(--warning)]">
-                    <span>剩 {resItem.remaining_qty}</span>
-                    <ChevronRight className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* 生產排程製作進度（依權限連動：具生產排程權限才顯示） */}
-        {canViewSchedules && skuSchedules.length > 0 && (
-          <div className="rounded-xl border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] p-3.5 space-y-1.5">
-            <div className="font-semibold text-[var(--site-js1-text)]">生管製作中</div>
-            {skuSchedules.map((sc) => (
-              <button
-                key={sc.id}
-                type="button"
-                onClick={() => setPreviewSchedule(sc)}
-                className="w-full flex items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--card)]/70 px-2.5 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--card)] transition-colors"
-              >
-                <span className="truncate">
-                  {sc.factory_code} {sc.ship_date} · {sc.customer_name} · {getScheduleStatusLabel(sc.status, sc.confirmed_by)}
-                </span>
-                <span className="inline-flex items-center gap-0.5 font-mono font-bold shrink-0">
-                  {sc.main_qty + sc.part_qty}
-                  <ChevronRight className="h-3 w-3 text-[var(--muted-foreground)]" />
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-
-        {/* 協力廠排單明細（依權限連動：具協力廠下訂權限才顯示） */}
-        {canViewSuppliers && liveStock && liveStock.pending_pos && liveStock.pending_pos.length > 0 && (
-          <div className="rounded-xl border border-[var(--site-w3-border)] bg-[var(--site-w3-bg)] p-3.5 space-y-1.5">
-            <div className="font-semibold text-[var(--site-w3-text)]">協力廠排單</div>
-            {liveStock.pending_pos.map((po) => (
-              <div
-                key={po.id}
-                className="flex items-center justify-between gap-2 text-[11px] text-[var(--foreground)]"
-              >
-                <span className="truncate">
-                  {po.supplier_name} · {po.po_no}（{po.due_date}）
-                </span>
-                <span className="font-mono font-bold shrink-0">
-                  +{Math.max(0, po.ordered_qty - po.received_qty)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* 近期異動流水帳（支援一鍵沖銷） */}
-        {skuTransactions.length > 0 && (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
-            <div className="font-semibold text-[var(--foreground)]">近期異動</div>
-            <div className="space-y-1.5">
-              {skuTransactions.map((tx) => (
-                <div
-                  key={tx.id}
-                  className="flex items-start justify-between gap-2 border-t border-[var(--border)] pt-1.5 first:border-0 first:pt-0 text-[11px]"
-                >
-                  <div className={`min-w-0 ${tx.is_reversed ? "doc-voided" : ""}`}>
-                    <div className="font-medium text-[var(--foreground)]">
-                      {SITE_LABELS[tx.site_code]} · {tx.action}{" "}
-                      <span
-                        className={`font-mono font-bold ${
-                          tx.delta_qty > 0 ? "text-[var(--success)]" : "text-[var(--error)]"
-                        }`}
+                  <div className="space-y-1.5">
+                    {skuTransactions.map((tx) => (
+                      <div
+                        key={tx.id}
+                        className="flex items-start justify-between gap-2 border-t border-[var(--border)] pt-1.5 first:border-0 first:pt-0 text-[11px]"
                       >
-                        {tx.delta_qty > 0 ? `+${tx.delta_qty}` : tx.delta_qty}
-                      </span>
-                    </div>
-                    <div className="truncate text-[10px] text-[var(--muted-foreground)]">
-                      {formatDateTimeShort(tx.created_at)} · {tx.operator_name}
-                      {tx.note ? ` · ${tx.note}` : ""}
-                    </div>
+                        <div className={`min-w-0 ${tx.is_reversed ? "doc-voided" : ""}`}>
+                          <div className="font-medium text-[var(--foreground)]">
+                            {SITE_LABELS[tx.site_code]} · {tx.action}{" "}
+                            <span
+                              className={`font-mono font-bold ${
+                                tx.delta_qty > 0 ? "text-[var(--success)]" : "text-[var(--error)]"
+                              }`}
+                            >
+                              {tx.delta_qty > 0 ? `+${tx.delta_qty}` : tx.delta_qty}
+                            </span>
+                          </div>
+                          <div className="truncate text-[10px] text-[var(--muted-foreground)]">
+                            {formatDateTimeShort(tx.created_at)} · {tx.operator_name}
+                            {tx.note ? ` · ${tx.note}` : ""}
+                          </div>
+                        </div>
+                        {canReverseTx && !tx.is_reversed && tx.action !== "沖銷" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleReverseTransaction(tx)}
+                            title="沖銷此筆異動"
+                            className="shrink-0 inline-flex items-center gap-0.5 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            沖銷
+                          </button>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  {canReverseTx && !tx.is_reversed && tx.action !== "沖銷" && (
-                    <button
-                      type="button"
-                      onClick={() => void handleReverseTransaction(tx)}
-                      title="沖銷此筆異動"
-                      className="shrink-0 inline-flex items-center gap-0.5 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)] hover:text-[var(--error)]"
-                    >
-                      <RotateCcw className="h-2.5 w-2.5" />
-                      沖銷
-                    </button>
-                  )}
                 </div>
-              ))}
-            </div>
-          </div>
-        )}
+              );
+            }
+
+            return null;
+          };
+
+          return (
+            <>
+              {effectiveOrder.map((cardId) => wrapCard(cardId, renderCardById(cardId)))}
+              {isCustomOrder && (
+                <div className="hidden md:flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSkuCardOrder([...DEFAULT_SKU_DETAIL_ORDER]);
+                      try {
+                        window.localStorage.removeItem(skuCardOrderStorageKey);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)] transition-colors"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    恢復預設卡片順序
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
 
         <button
           type="button"
@@ -4768,6 +5041,7 @@ export function ErpAppShell() {
                 userKey={sessionUser?.id || sessionUser?.display_name || "default"}
                 sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
+                onFocusScheduleOrders={handleFocusInventorySchedules}
                 onOpenStockAction={(sku, spec) =>
                   openStockActionModal(sku, spec, canStockTx ? "入庫" : "調撥")
                 }

@@ -127,6 +127,7 @@ interface InventoryPanelProps {
   userKey?: string;
   sites?: SiteItem[];
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
+  onFocusScheduleOrders?: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
   onAuditReviewed?: () => void;
   refreshSignal: number;
@@ -188,6 +189,7 @@ export function InventoryPanel({
   userKey = "default",
   sites,
   onSelectInventoryItem,
+  onFocusScheduleOrders,
   onOpenStockAction,
   onAuditReviewed,
   refreshSignal,
@@ -198,11 +200,9 @@ export function InventoryPanel({
   );
   const [viewMode, setViewMode] = useState<"list" | "matrix" | "audits">("list");
   const [listCatTab, setListCatTab] = useState<
-    "all" | "線架" | "線槽" | "燈槽" | "配件" | "custom"
+    "all" | "線架" | "線槽" | "燈槽" | "配件" | "custom" | "low"
   >("all");
   const [q, setQ] = useState("");
-  const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
-  const [alertOnly, setAlertOnly] = useState(false);
 
   // 客製／特殊備註庫存（非標準品）
   const [customItems, setCustomItems] = useState<CustomInventoryItem[]>([]);
@@ -346,12 +346,9 @@ export function InventoryPanel({
     try {
       const params = new URLSearchParams();
       if (q.trim()) params.set("q", q.trim());
-      if (siteFilter) params.set("site", siteFilter);
-      if (alertOnly) params.set("alertOnly", "true");
 
       const customParams = new URLSearchParams();
       if (q.trim()) customParams.set("q", q.trim());
-      if (siteFilter) customParams.set("site", siteFilter);
 
       const [res, customRes] = await Promise.all([
         fetch(`/api/inventory?${params.toString()}`, { cache: "no-store" }),
@@ -377,7 +374,7 @@ export function InventoryPanel({
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, [q, siteFilter, alertOnly]);
+  }, [q]);
 
   const openCustomItemModal = (it: CustomInventoryItem) => {
     const firstNonZeroSite =
@@ -598,8 +595,31 @@ export function InventoryPanel({
     [items]
   );
 
+  const lowStockItems = useMemo(
+    () =>
+      items
+        .filter((i) => i.alert_level !== "ok")
+        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
+    [items]
+  );
+
+  const lowStockSections = useMemo(() => {
+    const sections: Array<{ key: string; title: string; rows: ActiveInventoryItem[] }> = [];
+    for (const nature of MAIN_NATURES) {
+      const rows = lowStockItems.filter((i) => !isAccessoryItem(i) && i.nature === nature);
+      if (rows.length > 0) {
+        sections.push({ key: `low_${nature}`, title: nature, rows });
+      }
+    }
+    const lowAcc = lowStockItems.filter((i) => isAccessoryItem(i));
+    if (lowAcc.length > 0) {
+      sections.push({ key: "low_配件", title: "配件", rows: lowAcc });
+    }
+    return sections;
+  }, [lowStockItems]);
+
   const inventoryFolderTabs = useMemo<
-    FolderTabItem<"all" | "線架" | "線槽" | "燈槽" | "配件" | "custom">[]
+    FolderTabItem<"all" | "線架" | "線槽" | "燈槽" | "配件" | "custom" | "low">[]
   >(() => {
     const rackCount = mainSections.find((s) => s.title === "線架")?.rows.length ?? 0;
     const trayCount = mainSections.find((s) => s.title === "線槽")?.rows.length ?? 0;
@@ -610,9 +630,16 @@ export function InventoryPanel({
       { id: "線槽", label: "線槽", count: trayCount, dotClass: "bg-[#10B981]" },
       { id: "燈槽", label: "燈槽", count: lightCount, dotClass: "bg-[#F59E0B]" },
       { id: "配件", label: "配件", count: accessoryItems.length, dotClass: "bg-[#6366F1]" },
-      { id: "custom", label: "客製(特殊品)", count: customItems.length, dotClass: "bg-[#D97706]" },
+      {
+        id: "custom",
+        label: "客製(特殊品)",
+        mobileLabel: "客製品",
+        count: customItems.length,
+        dotClass: "bg-[#D97706]",
+      },
+      { id: "low", label: "低庫存", count: alertCount, dotClass: "bg-[var(--error)]" },
     ];
-  }, [mainSections, accessoryItems.length, customItems.length]);
+  }, [mainSections, accessoryItems.length, customItems.length, alertCount]);
 
   const accessorySections = useMemo(() => {
     const buckets: Array<{ key: "線架" | "線槽" | "燈槽" | "其他"; title: string }> = [
@@ -757,6 +784,45 @@ export function InventoryPanel({
     return 0;
   };
 
+  const getSiteSchedQty = (item: ActiveInventoryItem, site: SiteCode) => {
+    if (item.site_sched_quantities && site in item.site_sched_quantities) {
+      return item.site_sched_quantities[site] ?? 0;
+    }
+    if (site === "JS1") return item.js1_sched_qty ?? 0;
+    if (site === "JSH") return item.jsh_sched_qty ?? 0;
+    return 0;
+  };
+
+  const getTotalScheduleSummary = (item: ActiveInventoryItem) => {
+    const siteEntries =
+      item.site_sched_quantities && Object.keys(item.site_sched_quantities).length > 0
+        ? Object.entries(item.site_sched_quantities).filter(([, qty]) => (Number(qty) || 0) > 0)
+        : [
+            ...(item.js1_sched_qty ? ([["JS1", item.js1_sched_qty]] as [string, number][]) : []),
+            ...(item.jsh_sched_qty ? ([["JSH", item.jsh_sched_qty]] as [string, number][]) : []),
+          ];
+    const factorySchedTotal = siteEntries.reduce((sum, [, qty]) => sum + (Number(qty) || 0), 0);
+    const poInTransit = item.in_transit_qty ?? 0;
+    const tooltipParts: string[] = [];
+    if (siteEntries.length > 0) {
+      tooltipParts.push(
+        `廠內排程 ${siteEntries.map(([fc, qty]) => `${getSiteLabel(fc, activeSites)}:${qty}`).join("、")}`
+      );
+    }
+    if (poInTransit > 0) {
+      tooltipParts.push(`協力廠排單 +${poInTransit}`);
+    }
+    return {
+      factorySchedTotal,
+      poInTransit,
+      total: factorySchedTotal + poInTransit,
+      tooltip:
+        tooltipParts.length > 0
+          ? `${tooltipParts.join(" ｜ ")}（點擊檢視右側排單明細）`
+          : "",
+    };
+  };
+
   // 方案 A：矩陣與單廠淨量顯示「該廠實物在庫 − 該廠預扣」，負數直接顯示紅字
   const getMatrixSiteQty = (item: ActiveInventoryItem, site: SiteCode | "") => {
     if (!site) return item.available_qty;
@@ -843,12 +909,7 @@ export function InventoryPanel({
                       </td>
                       {activeSites.map((s) => {
                         const qtyHere = getSiteQty(item, s.code);
-                        const schedQty =
-                          s.code === "JS1"
-                            ? item.js1_sched_qty ?? 0
-                            : s.code === "JSH"
-                            ? item.jsh_sched_qty ?? 0
-                            : 0;
+                        const schedQty = getSiteSchedQty(item, s.code);
                         return (
                           <td key={s.code} className="px-2 py-2.5 text-right font-mono font-semibold">
                             <div className={qtyHere < 0 ? "font-bold text-[var(--error)]" : ""}>
@@ -866,7 +927,28 @@ export function InventoryPanel({
                         {item.reserved_qty > 0 ? item.reserved_qty : "-"}
                       </td>
                       <td className="px-2 py-2.5 text-right font-mono text-[var(--primary)]">
-                        {(item.in_transit_qty ?? 0) > 0 ? `+${item.in_transit_qty}` : "-"}
+                        {(() => {
+                          const schedSum = getTotalScheduleSummary(item);
+                          if (schedSum.total <= 0) return "-";
+                          return (
+                            <button
+                              type="button"
+                              data-keep-selection="true"
+                              title={schedSum.tooltip}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onFocusScheduleOrders) {
+                                  onFocusScheduleOrders(item);
+                                } else {
+                                  onSelectInventoryItem(item);
+                                }
+                              }}
+                              className="inline-flex items-center justify-center rounded-md border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                            >
+                              +{schedSum.total}
+                            </button>
+                          );
+                        })()}
                       </td>
                       <td
                         className={`px-2 py-2.5 text-right font-mono font-bold ${
@@ -935,7 +1017,7 @@ export function InventoryPanel({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span
                           className={`inline-block h-2 w-2 rounded-full ${
                             item.alert_level === "red"
@@ -948,6 +1030,27 @@ export function InventoryPanel({
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {item.sku}
                         </span>
+                        {(() => {
+                          const schedSum = getTotalScheduleSummary(item);
+                          if (schedSum.total <= 0) return null;
+                          return (
+                            <button
+                              type="button"
+                              data-keep-selection="true"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onFocusScheduleOrders) {
+                                  onFocusScheduleOrders(item);
+                                } else {
+                                  onSelectInventoryItem(item);
+                                }
+                              }}
+                              className="inline-flex items-center rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0 font-mono text-[10px] font-bold text-[var(--primary)]"
+                            >
+                              排單 +{schedSum.total}
+                            </button>
+                          );
+                        })()}
                       </div>
                       <p className="mt-0.5 text-[11px] text-[var(--secondary-foreground)] line-clamp-1">
                         {item.spec_summary}
@@ -973,6 +1076,7 @@ export function InventoryPanel({
                   >
                     {activeSites.map((s) => {
                       const qtyHere = getSiteQty(item, s.code);
+                      const schedQty = getSiteSchedQty(item, s.code);
                       return (
                         <div
                           key={s.code}
@@ -982,6 +1086,11 @@ export function InventoryPanel({
                           <div className={`font-mono font-bold ${qtyHere < 0 ? "text-[var(--error)]" : ""}`}>
                             {qtyHere}
                           </div>
+                          {schedQty > 0 && (
+                            <div className="font-mono text-[9.5px] font-semibold text-[var(--primary)] leading-tight">
+                              排 +{schedQty}
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -1250,8 +1359,6 @@ export function InventoryPanel({
     );
   };
 
-  const mobileListFilterValue = alertOnly ? "LOW" : siteFilter;
-
   return (
     <div className="space-y-2.5 md:space-y-3">
       {/* 頂部工具列（手機緊貼頂部固定＋背景遮罩不透字） */}
@@ -1348,31 +1455,7 @@ export function InventoryPanel({
                 <option value="待審核">待審核</option>
                 <option value="ALL">全部紀錄</option>
               </select>
-            ) : viewMode !== "matrix" ? (
-              <select
-                value={mobileListFilterValue}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v === "LOW") {
-                    setAlertOnly(true);
-                    setSiteFilter("");
-                  } else {
-                    setAlertOnly(false);
-                    setSiteFilter(v as SiteCode | "");
-                  }
-                }}
-                aria-label="篩選廠區或低庫存"
-                className="md:hidden h-8 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-[11px] font-medium text-[var(--foreground)]"
-              >
-                <option value="">全部廠區</option>
-                {activeSites.map((s) => (
-                  <option key={s.code} value={s.code}>
-                    {s.name}
-                  </option>
-                ))}
-                <option value="LOW">低庫存 ({alertCount})</option>
-              </select>
-            ) : (
+            ) : viewMode === "matrix" ? (
               <div className="md:hidden flex items-center gap-1 min-w-0 flex-1 justify-end">
                 <select
                   value={matrixSite}
@@ -1400,11 +1483,11 @@ export function InventoryPanel({
                   ))}
                 </select>
               </div>
-            )}
+            ) : null}
           </div>
         </div>
 
-        {/* 電腦版篩選列（手機版已整合至第 2 排，不再佔用第 3 排） */}
+        {/* 電腦版次級篩選列：清單視角已改由下方資料夾頁籤切換，不再重複顯示廠房按鈕列 */}
         {viewMode === "audits" ? (
           <div className="hidden md:flex items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5">
@@ -1437,48 +1520,7 @@ export function InventoryPanel({
                 : "僅顯示您提交的盤點申請審核進度"}
             </span>
           </div>
-        ) : viewMode !== "matrix" ? (
-          <div className="hidden md:flex flex-wrap items-center gap-1.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setSiteFilter("")}
-              className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                siteFilter === ""
-                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-              }`}
-            >
-              全部
-            </button>
-            {activeSites.map((s) => (
-              <button
-                key={s.code}
-                type="button"
-                onClick={() => setSiteFilter(s.code)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  siteFilter === s.code
-                    ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-                }`}
-              >
-                {s.name}
-              </button>
-            ))}
-
-            <button
-              type="button"
-              onClick={() => setAlertOnly((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                alertOnly
-                  ? "border-[var(--error)] bg-[var(--error)] text-white"
-                  : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-              }`}
-            >
-              <AlertTriangle className="h-3 w-3" />
-              低庫存 ({alertCount})
-            </button>
-          </div>
-        ) : (
+        ) : viewMode === "matrix" ? (
           <div className="hidden md:block text-xs">
             <div className="flex flex-wrap items-center gap-2">
               {/* 材質切換 */}
@@ -1554,7 +1596,7 @@ export function InventoryPanel({
               )}
             </div>
           </div>
-        )}
+        ) : null}
       </div>
       </div>
 
@@ -1698,6 +1740,17 @@ export function InventoryPanel({
             </div>
           ) : listCatTab === "custom" ? (
             renderCustomSectionCard("list_custom")
+          ) : listCatTab === "low" ? (
+            lowStockSections.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+                <AlertTriangle className="h-7 w-7 opacity-40" />
+                <span>目前無低庫存異常品項</span>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {lowStockSections.map((sec) => renderSectionCard(sec.key, sec.title, sec.rows))}
+              </div>
+            )
           ) : items.length === 0 && customItems.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
               <Package className="h-7 w-7 opacity-40" />
@@ -1715,8 +1768,7 @@ export function InventoryPanel({
             </div>
           ) : listCatTab === "all" ? (
             <div className="space-y-3">
-              {!alertOnly &&
-                customItems.length > 0 &&
+              {customItems.length > 0 &&
                 mainSections.every((s) => s.rows.length === 0) &&
                 accessoryItems.length === 0 &&
                 renderCustomSectionCard("list_custom_top")}
@@ -1724,8 +1776,7 @@ export function InventoryPanel({
                 renderSectionCard(`list_${sec.title}`, sec.title, sec.rows)
               )}
               {renderSectionCard("list_配件", "配件", accessoryItems)}
-              {!alertOnly &&
-                customItems.length > 0 &&
+              {customItems.length > 0 &&
                 (mainSections.some((s) => s.rows.length > 0) || accessoryItems.length > 0) &&
                 renderCustomSectionCard("list_custom")}
             </div>

@@ -5,6 +5,8 @@ import React from "react";
 export interface FolderTabItem<T extends string = string> {
   id: T;
   label: string;
+  /** 手機端精簡顯示文字（不傳則與 label 相同） */
+  mobileLabel?: string;
   /** 傳入 number 時顯示圓角數字徽章；不傳（undefined）則不顯示數字（例：「全部」頁籤） */
   count?: number;
   /** 狀態小色點 Tailwind class（例："bg-[#F59E0B]"） */
@@ -68,7 +70,14 @@ export function FolderTabsBar<T extends string>({
                   } h-1.5 w-1.5 shrink-0 rounded-full ${tab.dotClass}`}
                 />
               )}
-              <span>{tab.label}</span>
+              {tab.mobileLabel ? (
+                <>
+                  <span className="sm:hidden">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
+                </>
+              ) : (
+                <span>{tab.label}</span>
+              )}
               {showCount && (
                 <span
                   className={

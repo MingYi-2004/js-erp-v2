@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
+import { useIsPcDevice } from "@/lib/deviceCheck";
 import { formatShortTime } from "@/lib/taiwanTime";
 import {
   buildStocktakeSummaryKey,
@@ -130,6 +131,7 @@ export function StocktakePanel({
     () => (sites.length > 0 ? sites : DEFAULT_SITES),
     [sites]
   );
+  const isPcDevice = useIsPcDevice();
 
   const [sessions, setSessions] = useState<StocktakeSessionItem[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
@@ -1647,8 +1649,8 @@ export function StocktakePanel({
               />
             </div>
 
-            {(canExportExcel || canImportInventory) && activeSession && (
-              <div className="flex items-center gap-1.5">
+            {isPcDevice && (canExportExcel || canImportInventory) && activeSession && (
+              <div className="hidden lg:flex items-center gap-1.5">
                 {canExportExcel && (
                   <button
                     type="button"

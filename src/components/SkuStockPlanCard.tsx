@@ -13,6 +13,7 @@ interface SkuStockPlanCardProps {
   unit: string;
   sites: SiteItem[];
   canStockPlan: boolean;
+  dragHandle?: React.ReactNode;
 }
 
 /**
@@ -23,6 +24,7 @@ export function SkuStockPlanCard({
   unit,
   sites,
   canStockPlan,
+  dragHandle,
 }: SkuStockPlanCardProps) {
   const factories = (sites.length > 0 ? sites : DEFAULT_SITES).filter(
     (s) => s.is_active && s.site_type === "factory"
@@ -110,6 +112,7 @@ export function SkuStockPlanCard({
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
+          {dragHandle}
           <Factory className="h-3.5 w-3.5 text-[var(--primary)]" />
           備庫排程固定清單
         </span>

@@ -10,6 +10,7 @@ interface SkuRecurringPoCardProps {
   defaultSupplier: string | null;
   supplierNames: string[];
   canOrderSupplier: boolean;
+  dragHandle?: React.ReactNode;
 }
 
 /**
@@ -21,6 +22,7 @@ export function SkuRecurringPoCard({
   defaultSupplier,
   supplierNames,
   canOrderSupplier,
+  dragHandle,
 }: SkuRecurringPoCardProps) {
   const [rule, setRule] = useState<RecurringPoRuleItem | null>(null);
   const [loading, setLoading] = useState(true);
@@ -120,6 +122,7 @@ export function SkuRecurringPoCard({
     <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2.5 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--foreground)]">
+          {dragHandle}
           <CalendarClock className="h-3.5 w-3.5 text-[var(--primary)]" />
           每月定期自動下訂
         </span>
