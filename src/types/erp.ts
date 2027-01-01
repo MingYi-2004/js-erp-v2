@@ -267,6 +267,7 @@ export interface ActiveInventoryItem {
   sched_order_count?: number;
   po_order_count?: number;
   reserved_order_count?: number;
+  paired_cover_skus?: string[];
   total_on_hand: number;
   safety_stock: number;
   reserved_qty: number;

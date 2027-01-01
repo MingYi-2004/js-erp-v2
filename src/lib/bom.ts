@@ -234,3 +234,66 @@ export async function getBomParentsForChild(
     };
   });
 }
+
+/**
+ * 查詢單體產編中屬於「槽體 (body)」者對應的「蓋板 (cover)」單體產編清單（單向 body → cover[]）。
+ * 供廠房庫存點選槽體時，同步以淡藍色標示對應共用蓋板；點選蓋板本身不反向連動槽體。
+ */
+export async function getBodyToCoverMap(
+  supabase: SupabaseClient,
+  skus: string[]
+): Promise<Map<string, string[]>> {
+  const result = new Map<string, string[]>();
+  const uniqueSkus = Array.from(new Set(skus.map((s) => s.trim()).filter(Boolean)));
+  if (uniqueSkus.length === 0) return result;
+
+  const bodyLinks: Array<{ parent_sku: string; child_sku: string }> = [];
+  for (let i = 0; i < uniqueSkus.length; i += 200) {
+    const chunk = uniqueSkus.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from("sku_bom_components")
+      .select("parent_sku, child_sku")
+      .in("child_sku", chunk)
+      .eq("component_role", "body");
+    if (error) return result;
+    for (const r of data ?? []) {
+      const p = String(r.parent_sku || "").trim();
+      const c = String(r.child_sku || "").trim();
+      if (p && c) bodyLinks.push({ parent_sku: p, child_sku: c });
+    }
+  }
+
+  if (bodyLinks.length === 0) return result;
+
+  const parentSkus = Array.from(new Set(bodyLinks.map((x) => x.parent_sku)));
+  const coversByParent = new Map<string, string[]>();
+  for (let i = 0; i < parentSkus.length; i += 200) {
+    const chunk = parentSkus.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from("sku_bom_components")
+      .select("parent_sku, child_sku")
+      .in("parent_sku", chunk)
+      .eq("component_role", "cover");
+    if (error) return result;
+    for (const r of data ?? []) {
+      const p = String(r.parent_sku || "").trim();
+      const c = String(r.child_sku || "").trim();
+      if (!p || !c) continue;
+      const list = coversByParent.get(p) ?? [];
+      if (!list.includes(c)) list.push(c);
+      coversByParent.set(p, list);
+    }
+  }
+
+  for (const link of bodyLinks) {
+    const covers = coversByParent.get(link.parent_sku);
+    if (!covers || covers.length === 0) continue;
+    const existing = result.get(link.child_sku) ?? [];
+    for (const cov of covers) {
+      if (!existing.includes(cov)) existing.push(cov);
+    }
+    result.set(link.child_sku, existing);
+  }
+
+  return result;
+}

@@ -343,6 +343,13 @@ export function InventoryPanel({
   const [errorMsg, setErrorMsg] = useState("");
   const hasLoadedInvRef = useRef(false);
 
+  // 單向連動：點選槽體列時，同步以淡藍色標示對應共用蓋板（點選蓋板本身不反向連動槽體）
+  const pairedCoverSkuSet = useMemo(() => {
+    if (!selectedSku) return new Set<string>();
+    const current = items.find((it) => it.sku === selectedSku);
+    return new Set(current?.paired_cover_skus ?? []);
+  }, [items, selectedSku]);
+
   const fetchInventory = useCallback(async () => {
     const isInitial = !hasLoadedInvRef.current;
     if (isInitial) setLoading(true);
@@ -903,6 +910,7 @@ export function InventoryPanel({
                   const selected = selectedSku === item.sku;
                   const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
                   const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
+                  const isPairedCoverHighlight = !selected && pairedCoverSkuSet.has(item.sku);
                   return (
                     <tr
                       key={item.sku}
@@ -912,6 +920,8 @@ export function InventoryPanel({
                           ? "bg-amber-100/85 ring-2 ring-inset ring-amber-500"
                           : selected
                           ? "bg-[var(--site-js1-bg)]"
+                          : isPairedCoverHighlight
+                          ? "bg-[var(--site-js1-bg)]/80"
                           : "hover:bg-[var(--secondary)]/60"
                       }`}
                     >
@@ -920,11 +930,15 @@ export function InventoryPanel({
                       </td>
                       <td className="px-3 py-2.5 text-[var(--foreground)]">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          {isPairedHighlight && (
+                          {isPairedHighlight ? (
                             <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
                               同單配套
                             </span>
-                          )}
+                          ) : isPairedCoverHighlight ? (
+                            <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--card)]/90 px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)] leading-none">
+                              對應蓋板
+                            </span>
+                          ) : null}
                           <span className="truncate">{item.spec_summary}</span>
                         </div>
                       </td>
@@ -1048,6 +1062,7 @@ export function InventoryPanel({
               const selected = selectedSku === item.sku;
               const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
               const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
+              const isPairedCoverHighlight = !selected && pairedCoverSkuSet.has(item.sku);
               return (
                 <div
                   key={item.sku}
@@ -1058,6 +1073,8 @@ export function InventoryPanel({
                       ? "border-amber-500 bg-amber-50/90 ring-2 ring-amber-400/70"
                       : selected
                       ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
+                      : isPairedCoverHighlight
+                      ? "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/75"
                       : "border-[var(--border)] bg-[var(--background)]"
                   }`}
                 >
@@ -1076,11 +1093,15 @@ export function InventoryPanel({
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {item.sku}
                         </span>
-                        {isPairedHighlight && (
+                        {isPairedHighlight ? (
                           <span className="rounded bg-amber-500 px-1.5 py-0 text-[9.5px] font-bold text-white">
                             同單配套
                           </span>
-                        )}
+                        ) : isPairedCoverHighlight ? (
+                          <span className="rounded border border-[var(--site-js1-border)] bg-[var(--card)]/90 px-1.5 py-0 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                            對應蓋板
+                          </span>
+                        ) : null}
                         {item.reserved_qty > 0 && (
                           <button
                             type="button"

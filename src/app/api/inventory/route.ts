@@ -6,7 +6,7 @@ import {
   requireStaff,
   requireStaffPerm,
 } from "@/lib/serverAuth";
-import { getBomComponents, getBomMap, getBomParentsForChild } from "@/lib/bom";
+import { getBodyToCoverMap, getBomComponents, getBomMap, getBomParentsForChild } from "@/lib/bom";
 import type {
   ActiveInventoryItem,
   BomComponentInfo,
@@ -408,8 +408,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ items: [], total: 0 });
     }
 
-    // 批次補齊型錄規格
+    // 批次補齊型錄規格 + 同步建立「槽體 → 對應蓋板」單向對照表
     const catalogMap = new Map<string, Record<string, unknown>>();
+    const bodyToCoverPromise = getBodyToCoverMap(supabase, activeSkus);
     for (let i = 0; i < activeSkus.length; i += 200) {
       const chunk = activeSkus.slice(i, i + 200);
       const { data: catRows, error: catErr } = await supabase
@@ -423,6 +424,7 @@ export async function GET(req: NextRequest) {
         catalogMap.set(c.sku, c);
       }
     }
+    const bodyToCoverMap = await bodyToCoverPromise;
 
     const balBySku = new Map<string, InventoryBalanceRow[]>();
     const legacyKitQtyBySkuSite = new Map<string, Record<string, number>>();
@@ -613,6 +615,7 @@ export async function GET(req: NextRequest) {
         sched_order_count: schedCountBySku.get(sku) ?? 0,
         po_order_count: poCountBySku.get(sku) ?? 0,
         reserved_order_count: resCountBySku.get(sku) ?? 0,
+        ...(bodyToCoverMap.has(sku) ? { paired_cover_skus: bodyToCoverMap.get(sku) } : {}),
         total_on_hand: totalOnHand,
         safety_stock: safety,
         reserved_qty: reservedQty,
