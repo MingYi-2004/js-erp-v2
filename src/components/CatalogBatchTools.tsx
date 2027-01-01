@@ -72,19 +72,15 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
     setFeedback(null);
     setExportProgress("正在讀取產編...");
     try {
-      const allRows: Array<Record<string, unknown>> = [];
-      let page = 0;
-      let total = 0;
-
-      while (true) {
+      const PAGE_SIZE = 1000;
+      const fetchExportPage = async (pageNum: number) => {
         const params = new URLSearchParams({
-          page: String(page),
-          pageSize: "3000",
+          page: String(pageNum),
+          pageSize: String(PAGE_SIZE),
           includeDisabled: exportIncludeDisabled ? "true" : "false",
         });
         if (exportNature) params.set("nature", exportNature);
         if (exportMaterial) params.set("material", exportMaterial);
-
         const res = await fetch(`/api/admin/sku/batch?${params.toString()}`, { cache: "no-store" });
         const json = (await res.json()) as {
           rows?: Array<Record<string, unknown>>;
@@ -93,19 +89,47 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
           error?: string;
         };
         if (!res.ok) {
-          setFeedback({ kind: "err", text: json.error || "匯出產編失敗" });
-          return;
+          throw new Error(json.error || "匯出產編失敗");
         }
-        if (page === 0 && typeof json.total === "number") total = json.total;
-        const batch = json.rows ?? [];
-        allRows.push(...batch);
-        setExportProgress(
-          total > 0
-            ? `讀取中 ${allRows.length.toLocaleString()} / ${total.toLocaleString()} 筆...`
-            : `已讀取 ${allRows.length.toLocaleString()} 筆...`
-        );
-        if (!json.hasMore || batch.length === 0) break;
-        page += 1;
+        return json;
+      };
+
+      const allRows: Array<Record<string, unknown>> = [];
+      const firstJson = await fetchExportPage(0);
+      const total = typeof firstJson.total === "number" ? firstJson.total : 0;
+      allRows.push(...(firstJson.rows ?? []));
+      setExportProgress(
+        total > 0
+          ? `讀取中 ${allRows.length.toLocaleString()} / ${total.toLocaleString()} 筆...`
+          : `已讀取 ${allRows.length.toLocaleString()} 筆...`
+      );
+
+      if (total > allRows.length) {
+        const totalPages = Math.ceil(total / PAGE_SIZE);
+        const CONCURRENCY = 4;
+        for (let start = 1; start < totalPages; start += CONCURRENCY) {
+          const batchPages = Array.from(
+            { length: Math.min(CONCURRENCY, totalPages - start) },
+            (_, k) => start + k
+          );
+          const batchResults = await Promise.all(batchPages.map((p) => fetchExportPage(p)));
+          for (const br of batchResults) {
+            allRows.push(...(br.rows ?? []));
+          }
+          setExportProgress(
+            `讀取中 ${Math.min(allRows.length, total).toLocaleString()} / ${total.toLocaleString()} 筆...`
+          );
+        }
+      } else if (firstJson.hasMore) {
+        let page = 1;
+        while (true) {
+          const nextJson = await fetchExportPage(page);
+          const batch = nextJson.rows ?? [];
+          allRows.push(...batch);
+          setExportProgress(`已讀取 ${allRows.length.toLocaleString()} 筆...`);
+          if (!nextJson.hasMore || batch.length === 0) break;
+          page += 1;
+        }
       }
 
       if (allRows.length === 0) {

@@ -357,6 +357,7 @@ export async function POST(req: NextRequest) {
       can_schedule?: boolean;
       can_confirm_mo?: boolean;
       can_order_supplier?: boolean;
+      can_prepare_material?: boolean;
       can_approve_audit?: boolean;
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
@@ -412,16 +413,27 @@ export async function POST(req: NextRequest) {
     const displayName = (body.display_name || "").trim();
     if (!displayName) return NextResponse.json({ error: "請填寫同事姓名" }, { status: 400 });
 
-    const [{ data: dupStaff }, { data: dupSup }] = await Promise.all([
+    const [{ data: dupStaff }, supLookupRes] = await Promise.all([
       supabase.from("staff_members").select("id").eq("display_name", displayName).maybeSingle(),
-      supabase.from("suppliers").select("id").eq("name", displayName).maybeSingle(),
+      supabase.from("suppliers").select("id, name, contact_name, login_id"),
     ]);
+    const allSups = supLookupRes.error
+      ? (await supabase.from("suppliers").select("id, name, contact_name")).data ?? []
+      : supLookupRes.data ?? [];
     if (dupStaff) {
       return NextResponse.json({ error: `同事姓名「${displayName}」已存在` }, { status: 409 });
     }
-    if (dupSup) {
+    const conflictSup = allSups.find((s) => {
+      const supLogin =
+        String((s as { login_id?: string }).login_id || "").trim() ||
+        String(s.contact_name || "").trim();
+      return supLogin === displayName;
+    });
+    if (conflictSup) {
       return NextResponse.json(
-        { error: `「${displayName}」與協力廠名稱重複，請使用不同名稱以避免登入混淆` },
+        {
+          error: `「${displayName}」與協力廠「${conflictSup.name}」登入聯絡人同名，請先至協力廠名單為該廠設定防撞名登入帳號`,
+        },
         { status: 409 }
       );
     }
@@ -436,6 +448,7 @@ export async function POST(req: NextRequest) {
       can_schedule: Boolean(body.can_schedule),
       can_confirm_mo: Boolean(body.can_confirm_mo),
       can_order_supplier: Boolean(body.can_order_supplier),
+      can_prepare_material: Boolean(body.can_prepare_material),
       can_approve_audit: Boolean(body.can_approve_audit),
       can_reverse_tx: Boolean(body.can_reverse_tx),
       can_void_docs: Boolean(body.can_void_docs),
@@ -478,10 +491,13 @@ export async function POST(req: NextRequest) {
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
         error.message.includes("can_export_stocktake") ||
+        error.message.includes("can_prepare_material") ||
         error.message.includes("can_unship") ||
         error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_export_stocktake")) {
+      if (error.message.includes("can_prepare_material")) {
+        delete insertRow.can_prepare_material;
+      } else if (error.message.includes("can_export_stocktake")) {
         delete insertRow.can_export_stocktake;
       } else if (error.message.includes("can_announce")) {
         delete insertRow.can_announce;
@@ -567,6 +583,7 @@ export async function PATCH(req: NextRequest) {
       can_schedule?: boolean;
       can_confirm_mo?: boolean;
       can_order_supplier?: boolean;
+      can_prepare_material?: boolean;
       can_approve_audit?: boolean;
       can_reverse_tx?: boolean;
       can_void_docs?: boolean;
@@ -700,21 +717,32 @@ export async function PATCH(req: NextRequest) {
     if (body.display_name !== undefined) {
       const nextName = body.display_name.trim();
       if (!nextName) return NextResponse.json({ error: "同事姓名不可為空" }, { status: 400 });
-      const [{ data: dupStaff }, { data: dupSup }] = await Promise.all([
+      const [{ data: dupStaff }, supLookupRes] = await Promise.all([
         supabase
           .from("staff_members")
           .select("id")
           .eq("display_name", nextName)
           .neq("id", body.id)
           .maybeSingle(),
-        supabase.from("suppliers").select("id").eq("name", nextName).maybeSingle(),
+        supabase.from("suppliers").select("id, name, contact_name, login_id"),
       ]);
+      const allSups = supLookupRes.error
+        ? (await supabase.from("suppliers").select("id, name, contact_name")).data ?? []
+        : supLookupRes.data ?? [];
       if (dupStaff) {
         return NextResponse.json({ error: `同事姓名「${nextName}」已存在` }, { status: 409 });
       }
-      if (dupSup) {
+      const conflictSup = allSups.find((s) => {
+        const supLogin =
+          String((s as { login_id?: string }).login_id || "").trim() ||
+          String(s.contact_name || "").trim();
+        return supLogin === nextName;
+      });
+      if (conflictSup) {
         return NextResponse.json(
-          { error: `「${nextName}」與協力廠名稱重複，請使用不同名稱` },
+          {
+            error: `「${nextName}」與協力廠「${conflictSup.name}」登入聯絡人同名，請先至協力廠名單為該廠設定防撞名登入帳號`,
+          },
           { status: 409 }
         );
       }
@@ -728,6 +756,7 @@ export async function PATCH(req: NextRequest) {
     if (body.can_schedule !== undefined) patch.can_schedule = Boolean(body.can_schedule);
     if (body.can_confirm_mo !== undefined) patch.can_confirm_mo = Boolean(body.can_confirm_mo);
     if (body.can_order_supplier !== undefined) patch.can_order_supplier = Boolean(body.can_order_supplier);
+    if (body.can_prepare_material !== undefined) patch.can_prepare_material = Boolean(body.can_prepare_material);
     if (body.can_approve_audit !== undefined) patch.can_approve_audit = Boolean(body.can_approve_audit);
     if (body.can_reverse_tx !== undefined) patch.can_reverse_tx = Boolean(body.can_reverse_tx);
     if (body.can_void_docs !== undefined) patch.can_void_docs = Boolean(body.can_void_docs);
@@ -780,10 +809,13 @@ export async function PATCH(req: NextRequest) {
         error.message.includes("can_manage_carriers") ||
         error.message.includes("can_export_carrier_photos") ||
         error.message.includes("can_export_stocktake") ||
+        error.message.includes("can_prepare_material") ||
         error.message.includes("can_unship") ||
         error.message.includes("can_announce"))
     ) {
-      if (error.message.includes("can_export_stocktake")) {
+      if (error.message.includes("can_prepare_material")) {
+        delete patch.can_prepare_material;
+      } else if (error.message.includes("can_export_stocktake")) {
         delete patch.can_export_stocktake;
       } else if (error.message.includes("can_announce")) {
         delete patch.can_announce;

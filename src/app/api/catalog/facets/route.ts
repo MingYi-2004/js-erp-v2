@@ -3,7 +3,7 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { requireStaff } from "@/lib/serverAuth";
 
 const MATERIAL_ORDER = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他", "-"];
-const ATTR_ORDER = ["直式主體", "彎頭", "另件", "配件", "其他", "-"];
+const ATTR_ORDER = ["直式主體", "彎頭", "另件", "配件", "板料", "其他", "-"];
 const FORM_ORDER = [
   "直式",
   "水平L型",
@@ -161,7 +161,7 @@ export async function GET(req: NextRequest) {
   if (!isSupabaseConfigured()) {
     return NextResponse.json({
       dynamic: false,
-      attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
+      attributes: ["直式主體", "彎頭", "另件", "配件", "板料", "其他"],
       materials: ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
       w1List: [],
       hList: [],
@@ -257,7 +257,7 @@ export async function GET(req: NextRequest) {
   } catch {
     return NextResponse.json({
       dynamic: false,
-      attributes: ["直式主體", "彎頭", "另件", "配件", "其他"],
+      attributes: ["直式主體", "彎頭", "另件", "配件", "板料", "其他"],
       materials: ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "其他"],
       w1List: [],
       hList: [],

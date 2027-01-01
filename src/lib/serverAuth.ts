@@ -121,14 +121,33 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
     const supabase = getSupabaseServerClient();
 
     if (cookieSession.kind === "supplier") {
-      const [{ data: sup }, revokedAt] = await Promise.all([
-        supabase
+      let supQuery = await supabase
+        .from("suppliers")
+        .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active")
+        .eq("id", cookieSession.id)
+        .maybeSingle();
+      if (
+        supQuery.error &&
+        (supQuery.error.message.includes("login_id") ||
+          supQuery.error.message.includes("can_confirm_material_pickup"))
+      ) {
+        const fb = await supabase
           .from("suppliers")
-          .select("id, name, is_active")
+          .select("id, name, contact_name, is_active")
           .eq("id", cookieSession.id)
-          .maybeSingle(),
-        getStaffForceLogoutAt(supabase),
-      ]);
+          .maybeSingle();
+        supQuery = {
+          ...fb,
+          data: fb.data
+            ? {
+                ...fb.data,
+                login_id: "",
+                can_confirm_material_pickup: true,
+              }
+            : null,
+        } as typeof supQuery;
+      }
+      const [sup, revokedAt] = [supQuery.data, await getStaffForceLogoutAt(supabase)];
 
       if (!sup || !sup.is_active) {
         liveSessionCache.set(cacheKey, { session: null, expiresAt: now + SESSION_CACHE_TTL_MS });
@@ -139,15 +158,18 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         return null;
       }
 
+      const displayLabel = String(sup.contact_name || "").trim() || sup.name;
       const resolved: SessionPayload = {
         ...cookieSession,
         kind: "supplier",
-        display_name: sup.name,
+        display_name: displayLabel,
         supplier_name: sup.name,
+        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
         is_admin: false,
         can_schedule: false,
         can_confirm_mo: false,
         can_order_supplier: false,
+        can_prepare_material: false,
         can_approve_audit: false,
         can_reverse_tx: false,
         can_void_docs: false,
@@ -211,6 +233,7 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
       can_schedule: isAdmin || Boolean(member.can_schedule),
       can_confirm_mo: Boolean(member.can_confirm_mo),
       can_order_supplier: isAdmin || Boolean(member.can_order_supplier),
+      can_prepare_material: isAdmin || Boolean(member.can_prepare_material),
       can_approve_audit: isAdmin || Boolean(member.can_approve_audit),
       can_reverse_tx: isAdmin || Boolean(member.can_reverse_tx),
       can_void_docs: isAdmin || Boolean(member.can_void_docs),

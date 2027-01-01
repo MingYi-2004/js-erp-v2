@@ -47,7 +47,8 @@ export async function GET(req: NextRequest) {
   const material = (searchParams.get("material") || "").trim();
   const includeDisabled = searchParams.get("includeDisabled") === "true";
   const page = Math.max(0, parseInt(searchParams.get("page") || "0", 10) || 0);
-  const pageSize = Math.min(5000, Math.max(500, parseInt(searchParams.get("pageSize") || "3000", 10) || 3000));
+  // Supabase PostgREST 單次查詢上限為 1,000 筆，超過會靜默截斷導致漏頁
+  const pageSize = Math.min(1000, Math.max(200, parseInt(searchParams.get("pageSize") || "1000", 10) || 1000));
 
   try {
     const supabase = getSupabaseServerClient();
@@ -61,6 +62,7 @@ export async function GET(req: NextRequest) {
         { count: page === 0 ? "exact" : undefined }
       )
       .order("sku", { ascending: true })
+      .order("id", { ascending: true })
       .range(from, to);
 
     if (!includeDisabled) query = query.eq("is_disabled", false);
@@ -78,12 +80,15 @@ export async function GET(req: NextRequest) {
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
 
     const rows = data ?? [];
+    const totalCount = typeof count === "number" ? count : undefined;
+    const hasMore =
+      totalCount !== undefined ? from + rows.length < totalCount : rows.length === pageSize;
     return NextResponse.json({
       rows,
       page,
       pageSize,
-      total: typeof count === "number" ? count : undefined,
-      hasMore: rows.length === pageSize,
+      total: totalCount,
+      hasMore,
     });
   } catch (err) {
     return NextResponse.json(

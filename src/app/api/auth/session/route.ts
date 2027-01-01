@@ -41,11 +41,29 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
 
     if (session.kind === "supplier") {
-      const { data: sup } = await supabase
+      let supRes = await supabase
         .from("suppliers")
-        .select("id, name, is_active, password_hash")
+        .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active, password_hash")
         .eq("id", session.id)
         .maybeSingle();
+      if (
+        supRes.error &&
+        (supRes.error.message.includes("login_id") ||
+          supRes.error.message.includes("can_confirm_material_pickup"))
+      ) {
+        const fb = await supabase
+          .from("suppliers")
+          .select("id, name, contact_name, is_active, password_hash")
+          .eq("id", session.id)
+          .maybeSingle();
+        supRes = {
+          ...fb,
+          data: fb.data
+            ? { ...fb.data, login_id: "", can_confirm_material_pickup: true }
+            : null,
+        } as typeof supRes;
+      }
+      const sup = supRes.data;
 
       if (!sup || !sup.is_active) {
         const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
@@ -74,7 +92,12 @@ export async function GET(req: NextRequest) {
 
       return NextResponse.json({
         authenticated: true,
-        user: { ...session, display_name: sup.name, supplier_name: sup.name },
+        user: {
+          ...session,
+          display_name: String(sup.contact_name || "").trim() || sup.name,
+          supplier_name: sup.name,
+          can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
+        },
         hasPassword: Boolean(sup.password_hash),
       });
     }
@@ -137,6 +160,7 @@ export async function GET(req: NextRequest) {
       can_schedule: isAdmin || Boolean(liveMember.can_schedule),
       can_confirm_mo: Boolean(liveMember.can_confirm_mo),
       can_order_supplier: isAdmin || Boolean(liveMember.can_order_supplier),
+      can_prepare_material: isAdmin || Boolean(liveMember.can_prepare_material),
       can_approve_audit: isAdmin || Boolean(liveMember.can_approve_audit),
       can_reverse_tx: isAdmin || Boolean(liveMember.can_reverse_tx),
       can_void_docs: isAdmin || Boolean(liveMember.can_void_docs),
@@ -232,8 +256,11 @@ export async function POST(req: NextRequest) {
     const exp = nowMs + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
     let payload: SessionPayload | null = null;
 
-    // 單一入口自動判別：優先比對內部同仁，未命中再比對協力廠名單（不對外區分入口）
-    const [{ data: member }, { data: sup }] = await Promise.all([
+    // 單一入口自動判別：
+    // 1. 優先比對內部同仁 display_name
+    // 2. 未命中再比對協力廠「登入識別帳號 login_id」或（未填 login_id 時的）「聯絡人姓名 contact_name」
+    //    不再以協力廠公司名稱登入，兼顧識別與資安
+    const [{ data: member }, supRowsRes] = await Promise.all([
       supabase
         .from("staff_members")
         .select("*")
@@ -243,10 +270,16 @@ export async function POST(req: NextRequest) {
       supabase
         .from("suppliers")
         .select("*")
-        .eq("name", name)
-        .eq("is_active", true)
-        .maybeSingle(),
+        .eq("is_active", true),
     ]);
+
+    const activeSuppliers = (supRowsRes.data ?? []) as Array<Record<string, unknown>>;
+    const sup =
+      activeSuppliers.find((s) => String(s.login_id || "").trim() === name) ??
+      activeSuppliers.find(
+        (s) => !String(s.login_id || "").trim() && String(s.contact_name || "").trim() === name
+      ) ??
+      null;
 
     if (member && verifyPassword(password, member.password_hash)) {
       let deptName = "未分配";
@@ -275,6 +308,7 @@ export async function POST(req: NextRequest) {
         can_schedule: isAdmin || Boolean(member.can_schedule),
         can_confirm_mo: Boolean(member.can_confirm_mo),
         can_order_supplier: isAdmin || Boolean(member.can_order_supplier),
+        can_prepare_material: isAdmin || Boolean(member.can_prepare_material),
         can_approve_audit: isAdmin || Boolean(member.can_approve_audit),
         can_reverse_tx: isAdmin || Boolean(member.can_reverse_tx),
         can_void_docs: isAdmin || Boolean(member.can_void_docs),
@@ -302,16 +336,20 @@ export async function POST(req: NextRequest) {
         iat: nowMs,
         exp,
       };
-    } else if (sup && verifyPassword(password, sup.password_hash)) {
+    } else if (sup && verifyPassword(password, (sup.password_hash as string | null | undefined) ?? null)) {
+      const supName = String(sup.name || "");
+      const supContact = String(sup.contact_name || "").trim();
       payload = {
         kind: "supplier",
-        id: sup.id,
-        display_name: sup.name,
-        supplier_name: sup.name,
+        id: String(sup.id),
+        display_name: supContact || supName,
+        supplier_name: supName,
+        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
         is_admin: false,
         can_schedule: false,
         can_confirm_mo: false,
         can_order_supplier: false,
+        can_prepare_material: false,
         can_approve_audit: false,
         can_reverse_tx: false,
         can_void_docs: false,

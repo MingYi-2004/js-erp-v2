@@ -16,7 +16,10 @@ import {
   KeyRound,
   LogOut,
   X,
+  Package,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
+import { MaterialPickupPanel } from "@/components/MaterialPickupPanel";
 import { getRestDayInfo } from "@/lib/twHolidays";
 import { formatMmDd, getTodayIso } from "@/lib/taiwanTime";
 import { YearMonthPopover } from "@/components/YearMonthPopover";
@@ -24,9 +27,10 @@ import {
   groupPurchaseOrders,
   type GroupedPurchaseOrder,
 } from "@/lib/orderGrouping";
-import type { PurchaseOrderItem, SupplierItem } from "@/types/erp";
+import type { PurchaseOrderItem, SiteItem, SupplierItem } from "@/types/erp";
 
-type PortalMenu = "orders" | "calendar";
+type PortalMenu = "orders" | "materials" | "calendar";
+type OpenOrderTypeTab = "all" | "urgent" | "stock";
 
 const WEEK_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -47,7 +51,10 @@ function formatOrderTypeLabel(orderType?: string | null): string {
 
 interface SupplierPortalShellProps {
   supplierName: string;
+  contactDisplayName?: string;
+  canConfirmMaterialPickup?: boolean;
   suppliers: SupplierItem[];
+  sites?: SiteItem[];
   todayText: string;
   isOnline: boolean;
   isAdminPreview: boolean;
@@ -60,7 +67,10 @@ interface SupplierPortalShellProps {
 
 export function SupplierPortalShell({
   supplierName,
+  contactDisplayName,
+  canConfirmMaterialPickup = true,
   suppliers,
+  sites,
   todayText,
   isOnline,
   isAdminPreview,
@@ -72,6 +82,9 @@ export function SupplierPortalShell({
 }: SupplierPortalShellProps) {
   const [menu, setMenu] = useState<PortalMenu>("orders");
   const [orderTab, setOrderTab] = useState<"open" | "closed">("open");
+  const [openTypeTab, setOpenTypeTab] = useState<OpenOrderTypeTab>("all");
+  const [materialReadyCount, setMaterialReadyCount] = useState(0);
+  const [materialRefresh, setMaterialRefresh] = useState(0);
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
@@ -144,6 +157,22 @@ export function SupplierPortalShell({
     () => allGroups.filter((g) => !g.is_all_voided && !g.is_all_closed),
     [allGroups]
   );
+  const urgentOpenGroups = useMemo(
+    () => openGroups.filter((g) => g.order_type === "急件下訂"),
+    [openGroups]
+  );
+  const stockOpenGroups = useMemo(
+    () => openGroups.filter((g) => g.order_type !== "急件下訂"),
+    [openGroups]
+  );
+  const openTypeFolderTabs = useMemo<FolderTabItem<OpenOrderTypeTab>[]>(
+    () => [
+      { id: "all", label: "全部" },
+      { id: "urgent", label: "急件", count: urgentOpenGroups.length, dotClass: "bg-[var(--error)]" },
+      { id: "stock", label: "庫存", count: stockOpenGroups.length, dotClass: "bg-[#2563EB]" },
+    ],
+    [urgentOpenGroups.length, stockOpenGroups.length]
+  );
   const closedGroups = useMemo(
     () => allGroups.filter((g) => g.is_all_voided || g.is_all_closed),
     [allGroups]
@@ -191,7 +220,13 @@ export function SupplierPortalShell({
   }, [allGroups]);
 
   const selectedDateGroups = groupsByDate.get(selectedDate) ?? [];
-  const visibleGroups = orderTab === "open" ? openGroups : closedGroups;
+  const filteredOpenGroups =
+    openTypeTab === "urgent"
+      ? urgentOpenGroups
+      : openTypeTab === "stock"
+      ? stockOpenGroups
+      : openGroups;
+  const visibleGroups = orderTab === "open" ? filteredOpenGroups : closedGroups;
 
   const prevMonth = () => {
     if (monthIndex === 0) {
@@ -269,7 +304,11 @@ export function SupplierPortalShell({
           <div className="flex items-center justify-between gap-1.5">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] min-w-0">
               <Building2 className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
-              <span className="truncate">{supplierName}</span>
+              <span className="truncate">
+                {contactDisplayName && contactDisplayName !== supplierName
+                  ? `${contactDisplayName}（${supplierName}）`
+                  : supplierName}
+              </span>
             </div>
             <span
               className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
@@ -310,6 +349,32 @@ export function SupplierPortalShell({
                 }`}
               >
                 {pendingConfirmCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMenu("materials")}
+            className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2.5 text-left text-xs font-medium transition-colors ${
+              menu === "materials"
+                ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                : "text-[var(--foreground)] hover:bg-[var(--secondary)]"
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Package className="h-4 w-4 shrink-0" />
+              <span>待載原料</span>
+            </span>
+            {materialReadyCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                  menu === "materials"
+                    ? "bg-white/20 text-white"
+                    : "bg-emerald-600 text-white"
+                }`}
+              >
+                {materialReadyCount}
               </span>
             )}
           </button>
@@ -370,7 +435,11 @@ export function SupplierPortalShell({
         <header className="shrink-0 md:sticky md:top-0 z-30 flex h-12 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-3 md:px-4">
           <div className="flex items-center gap-2 min-w-0">
             <h1 className="truncate text-sm font-bold text-[var(--foreground)]">
-              {menu === "orders" ? "訂單清單" : "交付月曆"}
+              {menu === "orders"
+                ? "訂單清單"
+                : menu === "materials"
+                ? "待載原料"
+                : "交付月曆"}
             </h1>
             <span className="shrink-0 rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] font-semibold text-[var(--secondary-foreground)]">
               {supplierName}
@@ -435,7 +504,10 @@ export function SupplierPortalShell({
 
             <button
               type="button"
-              onClick={() => void loadSupplierOrders()}
+              onClick={() => {
+                void loadSupplierOrders();
+                setMaterialRefresh((n) => n + 1);
+              }}
               aria-label="重新整理"
               title="重新整理"
               className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -479,147 +551,196 @@ export function SupplierPortalShell({
                 </div>
               </div>
 
-              {loading ? (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  載入中...
-                </div>
-              ) : visibleGroups.length === 0 ? (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-                  <Truck className="h-7 w-7 opacity-40" />
-                  <span>
-                    {orderTab === "open" ? "目前無待交貨訂單" : "尚無交貨完成或已取消訂單"}
-                  </span>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {visibleGroups.map((grp) => {
-                    const isOverdue =
-                      !grp.is_all_voided && !grp.is_all_closed && grp.due_date < todayIso;
-                    const isDelivered = grp.is_all_closed && !grp.is_all_voided;
-                    const typeLabel = formatOrderTypeLabel(grp.order_type);
-                    const activeList = grp.items.filter((x) => !x.is_voided);
-                    const listItems = activeList.length > 0 ? activeList : grp.items;
+              {(() => {
+                const emptyText =
+                  orderTab === "open"
+                    ? openTypeTab === "urgent"
+                      ? "目前無急件待交貨訂單"
+                      : openTypeTab === "stock"
+                      ? "目前無庫存待交貨訂單"
+                      : "目前無待交貨訂單"
+                    : "尚無交貨完成或已取消訂單";
 
-                    return (
-                      <div
-                        key={grp.groupKey}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => setDetailGroupKey(grp.groupKey)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setDetailGroupKey(grp.groupKey);
-                          }
-                        }}
-                        className="w-full cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/40 p-3 text-left transition-all space-y-2"
-                      >
-                        <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div
-                              className={`flex items-center gap-1.5 min-w-0 flex-1 ${
-                                grp.is_all_voided ? "doc-voided" : ""
-                              }`}
-                            >
-                              <span className="shrink-0 text-[10px] text-[var(--muted-foreground)]">
-                                訂單編號
-                              </span>
-                              <span className="font-mono text-xs font-bold text-[var(--foreground)] truncate">
-                                {grp.display_po_no}
-                              </span>
-                              {listItems.length > 1 && (
-                                <span className="shrink-0 rounded border border-[var(--primary)]/30 bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
-                                  共 {listItems.length} 項
-                                </span>
-                              )}
-                            </div>
-                            <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-                              {!grp.is_all_voided && (
-                                <span
-                                  className={`text-[10px] font-bold ${
-                                    grp.order_type === "急件下訂"
-                                      ? "text-[var(--error)]"
-                                      : "text-[var(--muted-foreground)]"
-                                  }`}
-                                >
-                                  {typeLabel}
-                                </span>
-                              )}
-                              {renderStatusOrConfirmBtn(grp, true)}
-                            </div>
-                          </div>
+                const orderBody = loading ? (
+                  <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    載入中...
+                  </div>
+                ) : visibleGroups.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+                    <Truck className="h-7 w-7 opacity-40" />
+                    <span>{emptyText}</span>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {visibleGroups.map((grp) => {
+                      const isOverdue =
+                        !grp.is_all_voided && !grp.is_all_closed && grp.due_date < todayIso;
+                      const isDelivered = grp.is_all_closed && !grp.is_all_voided;
+                      const typeLabel = formatOrderTypeLabel(grp.order_type);
+                      const activeList = grp.items.filter((x) => !x.is_voided);
+                      const listItems = activeList.length > 0 ? activeList : grp.items;
 
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-                            <div className="min-w-0 truncate">
-                              <span className="font-mono">訂 {formatMmDd(grp.created_at)}</span>
-                              {grp.supplier_note && <span> · 備註：{grp.supplier_note}</span>}
-                            </div>
-                            <div className="shrink-0 whitespace-nowrap font-mono">
-                              {isDelivered ? (
-                                <span className="font-bold text-[var(--success)]">
-                                  交 {formatMmDd(grp.delivered_at || grp.due_date)}
-                                </span>
-                              ) : (
-                                <span
-                                  className={
-                                    isOverdue
-                                      ? "font-bold text-[var(--error)]"
-                                      : "font-semibold text-[var(--foreground)]"
-                                  }
-                                >
-                                  預 {formatMmDd(grp.due_date)}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1">
-                          {listItems.slice(0, 3).map((po) => {
-                            const unitLabel = po.unit || "支";
-                            const itemDone =
-                              !po.is_voided && (po.is_closed || po.received_qty >= po.ordered_qty);
-                            return (
+                      return (
+                        <div
+                          key={grp.groupKey}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => setDetailGroupKey(grp.groupKey)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setDetailGroupKey(grp.groupKey);
+                            }
+                          }}
+                          className={`w-full cursor-pointer rounded-xl border border-[var(--border)] p-3 text-left transition-all space-y-2 ${
+                            orderTab === "open"
+                              ? "bg-[var(--background)] hover:bg-[var(--secondary)]/50"
+                              : "bg-[var(--card)] hover:bg-[var(--secondary)]/40"
+                          }`}
+                        >
+                          <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
+                            <div className="flex items-center justify-between gap-2">
                               <div
-                                key={po.id}
-                                className={`flex items-center justify-between gap-2 text-[11px] ${
-                                  po.is_voided ? "doc-voided opacity-65" : ""
+                                className={`flex items-center gap-1.5 min-w-0 flex-1 ${
+                                  grp.is_all_voided ? "doc-voided" : ""
                                 }`}
                               >
-                                <span className="font-semibold text-[var(--foreground)] truncate">
-                                  {po.spec_summary || po.sku}
+                                <span className="shrink-0 text-[10px] text-[var(--muted-foreground)]">
+                                  訂單編號
                                 </span>
-                                <span className="shrink-0 font-mono whitespace-nowrap">
+                                <span className="font-mono text-xs font-bold text-[var(--foreground)] truncate">
+                                  {grp.display_po_no}
+                                </span>
+                                {listItems.length > 1 && (
+                                  <span className="shrink-0 rounded border border-[var(--primary)]/30 bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                                    共 {listItems.length} 項
+                                  </span>
+                                )}
+                              </div>
+                              <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                                {!grp.is_all_voided && (
+                                  <span
+                                    className={`text-[10px] font-bold ${
+                                      grp.order_type === "急件下訂"
+                                        ? "text-[var(--error)]"
+                                        : "text-[var(--muted-foreground)]"
+                                    }`}
+                                  >
+                                    {typeLabel}
+                                  </span>
+                                )}
+                                {renderStatusOrConfirmBtn(grp, true)}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+                              <div className="min-w-0 truncate">
+                                <span className="font-mono">訂 {formatMmDd(grp.created_at)}</span>
+                                {grp.supplier_note && <span> · 備註：{grp.supplier_note}</span>}
+                              </div>
+                              <div className="shrink-0 whitespace-nowrap font-mono">
+                                {isDelivered ? (
+                                  <span className="font-bold text-[var(--success)]">
+                                    交 {formatMmDd(grp.delivered_at || grp.due_date)}
+                                  </span>
+                                ) : (
                                   <span
                                     className={
-                                      itemDone
-                                        ? "font-bold text-[var(--success)]"
-                                        : "font-bold text-[var(--foreground)]"
+                                      isOverdue
+                                        ? "font-bold text-[var(--error)]"
+                                        : "font-semibold text-[var(--foreground)]"
                                     }
                                   >
-                                    交 {po.received_qty}
+                                    預 {formatMmDd(grp.due_date)}
                                   </span>
-                                  <span className="text-[var(--muted-foreground)]">
-                                    {" "}
-                                    / 總 {po.ordered_qty} {unitLabel}
-                                  </span>
-                                </span>
+                                )}
                               </div>
-                            );
-                          })}
-                          {listItems.length > 3 && (
-                            <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
-                              … 還有 {listItems.length - 3} 項品項，點擊檢視全部
                             </div>
-                          )}
+                          </div>
+
+                          <div className="space-y-1">
+                            {listItems.slice(0, 3).map((po) => {
+                              const unitLabel = po.unit || "支";
+                              const itemDone =
+                                !po.is_voided && (po.is_closed || po.received_qty >= po.ordered_qty);
+                              return (
+                                <div
+                                  key={po.id}
+                                  className={`flex items-center justify-between gap-2 text-[11px] ${
+                                    po.is_voided ? "doc-voided opacity-65" : ""
+                                  }`}
+                                >
+                                  <span className="font-semibold text-[var(--foreground)] truncate">
+                                    {po.spec_summary || po.sku}
+                                  </span>
+                                  <span className="shrink-0 font-mono whitespace-nowrap">
+                                    <span
+                                      className={
+                                        itemDone
+                                          ? "font-bold text-[var(--success)]"
+                                          : "font-bold text-[var(--foreground)]"
+                                      }
+                                    >
+                                      交 {po.received_qty}
+                                    </span>
+                                    <span className="text-[var(--muted-foreground)]">
+                                      {" "}
+                                      / 總 {po.ordered_qty} {unitLabel}
+                                    </span>
+                                  </span>
+                                </div>
+                              );
+                            })}
+                            {listItems.length > 3 && (
+                              <div className="pt-0.5 text-[10px] font-semibold text-[var(--primary)]">
+                                … 還有 {listItems.length - 3} 項品項，點擊檢視全部
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                      );
+                    })}
+                  </div>
+                );
+
+                if (orderTab === "open") {
+                  return (
+                    <FolderTabsBar
+                      tabs={openTypeFolderTabs}
+                      activeTab={openTypeTab}
+                      onSelect={setOpenTypeTab}
+                    >
+                      {orderBody}
+                    </FolderTabsBar>
+                  );
+                }
+
+                return (
+                  <div className={visibleGroups.length === 0 || loading ? "rounded-xl border border-[var(--border)] bg-[var(--card)]" : ""}>
+                    {orderBody}
+                  </div>
+                );
+              })()}
             </>
+          ) : menu === "materials" ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 md:p-4">
+              <MaterialPickupPanel
+                mode="supplier"
+                supplierName={supplierName}
+                sites={sites}
+                isOnline={isOnline}
+                isAdminPreview={isAdminPreview}
+                canConfirmPickup={canConfirmMaterialPickup}
+                refreshSignal={materialRefresh}
+                onCountChange={(_a, ready) => setMaterialReadyCount(ready)}
+                onChanged={() => {
+                  onOrderConfirmed();
+                  void loadSupplierOrders();
+                }}
+                onUnauthorized={onLogout}
+              />
+            </div>
           ) : (
             /* 協力廠專屬交付月曆（只看得到該協力廠交期與台灣假日） */
             <>
@@ -794,6 +915,22 @@ export function SupplierPortalShell({
                 )}
               </div>
             </>
+          )}
+          {/* 非待載原料分頁時靜默同步「已備妥待載」角標數字 */}
+          {menu !== "materials" && (
+            <div className="hidden">
+              <MaterialPickupPanel
+                mode="supplier"
+                supplierName={supplierName}
+                sites={sites}
+                isOnline={isOnline}
+                isAdminPreview={isAdminPreview}
+                canConfirmPickup={canConfirmMaterialPickup}
+                refreshSignal={materialRefresh}
+                onCountChange={(_a, ready) => setMaterialReadyCount(ready)}
+                onUnauthorized={onLogout}
+              />
+            </div>
           )}
         </main>
       </div>
@@ -998,8 +1135,8 @@ export function SupplierPortalShell({
         </div>
       )}
 
-      {/* 手機端極簡 2 格底部導覽 */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-2 border-t border-[var(--border)] bg-[var(--card)]">
+      {/* 手機端極簡 3 格底部導覽（訂單清單 / 待載原料 / 交付月曆） */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-3 border-t border-[var(--border)] bg-[var(--card)]">
         <button
           type="button"
           onClick={() => setMenu("orders")}
@@ -1009,6 +1146,23 @@ export function SupplierPortalShell({
         >
           <Truck className="h-4 w-4" />
           <span>訂單清單</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMenu("materials")}
+          className={`relative flex flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium ${
+            menu === "materials"
+              ? "text-[var(--primary)] font-bold"
+              : "text-[var(--muted-foreground)]"
+          }`}
+        >
+          <Package className="h-4 w-4" />
+          <span>待載原料</span>
+          {materialReadyCount > 0 && (
+            <span className="absolute right-4 top-1 rounded-full bg-emerald-600 px-1.5 py-0 font-mono text-[9.5px] font-bold text-white">
+              {materialReadyCount}
+            </span>
+          )}
         </button>
         <button
           type="button"

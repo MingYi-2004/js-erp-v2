@@ -366,6 +366,7 @@ export function ErpAppShell() {
   const canSchedule = Boolean(sessionUser?.is_admin || sessionUser?.can_schedule);
   const canConfirmMo = Boolean(sessionUser?.can_confirm_mo);
   const canOrderSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_order_supplier);
+  const canPrepareMaterial = Boolean(sessionUser?.is_admin || sessionUser?.can_prepare_material);
   const canApproveAudit = Boolean(sessionUser?.is_admin || sessionUser?.can_approve_audit);
   const canReverseTx = Boolean(sessionUser?.is_admin || sessionUser?.can_reverse_tx);
   const canStockTx = Boolean(sessionUser?.is_admin || sessionUser?.can_stock_tx);
@@ -4766,7 +4767,10 @@ export function ErpAppShell() {
       <>
         <SupplierPortalShell
           supplierName={sessionUser.supplier_name || sessionUser.display_name}
+          contactDisplayName={sessionUser.display_name}
+          canConfirmMaterialPickup={sessionUser.can_confirm_material_pickup !== false}
           suppliers={[]}
+          sites={activeSites}
           todayText={todayText}
           isOnline={isOnline}
           isAdminPreview={false}
@@ -4793,6 +4797,7 @@ export function ErpAppShell() {
       <SupplierPortalShell
         supplierName={supplierPortalName}
         suppliers={suppliers.map((s) => ({ ...s, is_active: true }))}
+        sites={activeSites}
         todayText={todayText}
         isOnline={isOnline}
         isAdminPreview
@@ -5572,8 +5577,11 @@ export function ErpAppShell() {
                   setSelectedPoGroup(groupItems && groupItems.length > 0 ? groupItems : po ? [po] : []);
                   if (po) setMobileSheetOpen(true);
                 }}
+                sites={activeSites}
                 isOnline={isOnline}
                 canOrderSupplier={canOrderSupplier}
+                canPrepareMaterial={canPrepareMaterial}
+                canVoidDocs={canVoidDocs}
                 operatorName={currentUserName}
                 refreshSignal={supplierRefreshSignal}
                 onChanged={() => {

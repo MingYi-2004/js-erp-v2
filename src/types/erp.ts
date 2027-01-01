@@ -442,10 +442,57 @@ export interface SupplierItem {
   name: string;
   supplier_type: string;
   contact_name?: string;
+  login_id?: string;
+  can_confirm_material_pickup?: boolean;
   phone?: string;
   note?: string;
   is_active: boolean;
   has_password?: boolean;
+}
+
+export type MaterialPickupStatus = "備料中" | "已備妥待載" | "已載走結案";
+
+export interface MaterialPickupLineItem {
+  sku: string;
+  spec_summary: string;
+  unit: string;
+  is_sheet: boolean;
+  cut_w?: number | null;
+  cut_l?: number | null;
+  qty: number;
+  deduct_stock: boolean;
+  stock_deducted?: boolean;
+  target_sku?: string;
+  target_spec?: string;
+  target_unit?: string;
+  target_qty?: number | null;
+  linked_po_id?: string | null;
+  linked_po_no?: string | null;
+}
+
+export interface SupplierMaterialPickupItem {
+  id: string;
+  pickup_no: string;
+  supplier_id: string | null;
+  supplier_name: string;
+  site_code: SiteCode;
+  due_date: string;
+  status: MaterialPickupStatus;
+  items: MaterialPickupLineItem[];
+  linked_po_no: string;
+  note: string;
+  internal_note: string;
+  prepared_at: string | null;
+  prepared_by: string | null;
+  picked_up_at: string | null;
+  picked_up_by: string | null;
+  is_voided: boolean;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at?: string;
 }
 
 export interface PurchaseOrderItem {
@@ -510,6 +557,7 @@ export interface StaffMemberItem {
   can_schedule: boolean;
   can_confirm_mo: boolean;
   can_order_supplier: boolean;
+  can_prepare_material?: boolean;
   can_approve_audit: boolean;
   can_reverse_tx: boolean;
   can_void_docs: boolean;

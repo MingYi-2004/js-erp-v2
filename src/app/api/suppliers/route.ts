@@ -32,7 +32,39 @@ async function cascadeSupplierRename(
       .from("staff_members")
       .update({ supplier_name: nextName })
       .eq("supplier_name", oldName),
+    supabase
+      .from("supplier_material_pickups")
+      .update({ supplier_name: nextName })
+      .eq("supplier_name", oldName),
   ]);
+}
+
+async function checkSupplierLoginIdConflict(
+  supabase: SupabaseClient,
+  effectiveLoginId: string,
+  excludeSupplierId?: string
+): Promise<string | null> {
+  const idStr = effectiveLoginId.trim();
+  if (!idStr) return null;
+  const [{ data: dupStaff }, supListRes] = await Promise.all([
+    supabase.from("staff_members").select("id").eq("display_name", idStr).maybeSingle(),
+    supabase.from("suppliers").select("id, name, contact_name, login_id"),
+  ]);
+  const allSups = supListRes.error
+    ? (await supabase.from("suppliers").select("id, name, contact_name")).data ?? []
+    : supListRes.data ?? [];
+  if (dupStaff) {
+    return `登入識別「${idStr}」與內部同事姓名重複，請於「防撞名登入帳號」填入區分代號（例：廠商簡稱-${idStr}）`;
+  }
+  const conflictSup = allSups.find((s) => {
+    if (excludeSupplierId && s.id === excludeSupplierId) return false;
+    const otherLogin = String((s as { login_id?: string }).login_id || "").trim() || String(s.contact_name || "").trim();
+    return otherLogin === idStr;
+  });
+  if (conflictSup) {
+    return `登入識別「${idStr}」與協力廠「${conflictSup.name}」的聯絡人撞名，請於「防撞名登入帳號」填入區分代號`;
+  }
+  return null;
 }
 
 export async function GET(req: NextRequest) {
@@ -49,7 +81,9 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
     let query = supabase
       .from("suppliers")
-      .select("id, name, supplier_type, contact_name, phone, note, is_active, password_hash")
+      .select(
+        "id, name, supplier_type, contact_name, login_id, can_confirm_material_pickup, phone, note, is_active, password_hash"
+      )
       .order("name", { ascending: true });
 
     if (!includeInactive) {
@@ -58,8 +92,12 @@ export async function GET(req: NextRequest) {
 
     const { data, error } = await query;
     if (error) {
-      // 若尚未建立 password_hash 欄位則降級查詢
-      if (error.message.includes("password_hash")) {
+      // 若尚未建立 023 或 005 欄位則自動降級查詢
+      if (
+        error.message.includes("password_hash") ||
+        error.message.includes("login_id") ||
+        error.message.includes("can_confirm_material_pickup")
+      ) {
         let fb = supabase
           .from("suppliers")
           .select("id, name, supplier_type, contact_name, phone, note, is_active")
@@ -70,7 +108,12 @@ export async function GET(req: NextRequest) {
           return NextResponse.json({ error: fbRes.error.message, suppliers: [] }, { status: 500 });
         }
         return NextResponse.json({
-          suppliers: (fbRes.data ?? []).map((row) => ({ ...row, has_password: false })),
+          suppliers: (fbRes.data ?? []).map((row) => ({
+            ...row,
+            login_id: "",
+            can_confirm_material_pickup: true,
+            has_password: false,
+          })),
         });
       }
       return NextResponse.json({ error: error.message, suppliers: [] }, { status: 500 });
@@ -83,12 +126,19 @@ export async function GET(req: NextRequest) {
     );
     const safeSuppliers = (data ?? []).map(({ password_hash, ...rest }) =>
       canViewDetails
-        ? { ...rest, has_password: Boolean(password_hash) }
+        ? {
+            ...rest,
+            login_id: String(rest.login_id || ""),
+            can_confirm_material_pickup: rest.can_confirm_material_pickup !== false,
+            has_password: Boolean(password_hash),
+          }
         : {
             id: rest.id,
             name: rest.name,
             supplier_type: rest.supplier_type,
             contact_name: "",
+            login_id: "",
+            can_confirm_material_pickup: true,
             phone: "",
             note: "",
             is_active: rest.is_active,
@@ -116,43 +166,63 @@ export async function POST(req: NextRequest) {
       name?: string;
       supplier_type?: string;
       contact_name?: string;
+      login_id?: string;
+      can_confirm_material_pickup?: boolean;
       phone?: string;
       note?: string;
     };
     const name = (body.name || "").trim();
     const supplierType = (body.supplier_type || "配件廠").trim();
+    const contactName = (body.contact_name || "").trim();
+    const loginId = (body.login_id || "").trim();
     if (!name) {
       return NextResponse.json({ error: "請填寫協力廠名稱" }, { status: 400 });
     }
     const supabase = getSupabaseServerClient();
 
-    // 單一入口登入防撞名：不可與既有協力廠或內部同事姓名重複
-    const [{ data: dupSup }, { data: dupStaff }] = await Promise.all([
-      supabase.from("suppliers").select("id").eq("name", name).maybeSingle(),
-      supabase.from("staff_members").select("id").eq("display_name", name).maybeSingle(),
-    ]);
+    const { data: dupSup } = await supabase
+      .from("suppliers")
+      .select("id")
+      .eq("name", name)
+      .maybeSingle();
     if (dupSup) {
       return NextResponse.json({ error: `協力廠「${name}」已存在` }, { status: 409 });
     }
-    if (dupStaff) {
-      return NextResponse.json(
-        { error: `「${name}」與內部同事姓名重複，請使用不同名稱以避免登入混淆` },
-        { status: 409 }
-      );
+
+    const effectiveLoginId = loginId || contactName;
+    const conflictErr = await checkSupplierLoginIdConflict(supabase, effectiveLoginId);
+    if (conflictErr) {
+      return NextResponse.json({ error: conflictErr }, { status: 409 });
     }
 
-    const { data, error } = await supabase
+    const insertRow: Record<string, unknown> = {
+      name,
+      supplier_type: supplierType,
+      contact_name: contactName,
+      login_id: loginId,
+      can_confirm_material_pickup: body.can_confirm_material_pickup !== false,
+      phone: (body.phone || "").trim(),
+      note: (body.note || "").trim(),
+      is_active: true,
+    };
+
+    let { data, error } = await supabase
       .from("suppliers")
-      .insert({
-        name,
-        supplier_type: supplierType,
-        contact_name: (body.contact_name || "").trim(),
-        phone: (body.phone || "").trim(),
-        note: (body.note || "").trim(),
-        is_active: true,
-      })
+      .insert(insertRow)
       .select()
       .single();
+
+    if (
+      error &&
+      (error.message.includes("login_id") ||
+        error.message.includes("can_confirm_material_pickup"))
+    ) {
+      delete insertRow.login_id;
+      delete insertRow.can_confirm_material_pickup;
+      const retry = await supabase.from("suppliers").insert(insertRow).select().single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -180,6 +250,8 @@ export async function PATCH(req: NextRequest) {
       name?: string;
       supplier_type?: string;
       contact_name?: string;
+      login_id?: string;
+      can_confirm_material_pickup?: boolean;
       phone?: string;
       note?: string;
       is_active?: boolean;
@@ -188,11 +260,23 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: "缺少協力廠 ID" }, { status: 400 });
     }
     const supabase = getSupabaseServerClient();
-    const { data: existingSup } = await supabase
+    let existingSupRes = await supabase
       .from("suppliers")
-      .select("id, name, is_active")
+      .select("id, name, contact_name, login_id, is_active")
       .eq("id", body.id)
       .maybeSingle();
+    if (existingSupRes.error && existingSupRes.error.message.includes("login_id")) {
+      const fb = await supabase
+        .from("suppliers")
+        .select("id, name, contact_name, is_active")
+        .eq("id", body.id)
+        .maybeSingle();
+      existingSupRes = {
+        ...fb,
+        data: fb.data ? { ...fb.data, login_id: "" } : null,
+      } as typeof existingSupRes;
+    }
+    const existingSup = existingSupRes.data;
 
     const patch: Record<string, unknown> = {};
     let renamedFrom = "";
@@ -200,18 +284,14 @@ export async function PATCH(req: NextRequest) {
     if (body.name !== undefined) {
       const nextName = body.name.trim();
       if (!nextName) return NextResponse.json({ error: "協力廠名稱不可為空" }, { status: 400 });
-      const [{ data: dupSup }, { data: dupStaff }] = await Promise.all([
-        supabase.from("suppliers").select("id").eq("name", nextName).neq("id", body.id).maybeSingle(),
-        supabase.from("staff_members").select("id").eq("display_name", nextName).maybeSingle(),
-      ]);
+      const { data: dupSup } = await supabase
+        .from("suppliers")
+        .select("id")
+        .eq("name", nextName)
+        .neq("id", body.id)
+        .maybeSingle();
       if (dupSup) {
         return NextResponse.json({ error: `協力廠「${nextName}」已存在` }, { status: 409 });
-      }
-      if (dupStaff) {
-        return NextResponse.json(
-          { error: `「${nextName}」與內部同事姓名重複，請使用不同名稱` },
-          { status: 409 }
-        );
       }
       patch.name = nextName;
       if (existingSup?.name && existingSup.name !== nextName) {
@@ -221,16 +301,56 @@ export async function PATCH(req: NextRequest) {
     }
     if (body.supplier_type !== undefined) patch.supplier_type = body.supplier_type.trim();
     if (body.contact_name !== undefined) patch.contact_name = body.contact_name.trim();
+    if (body.login_id !== undefined) patch.login_id = body.login_id.trim();
+    if (body.can_confirm_material_pickup !== undefined) {
+      patch.can_confirm_material_pickup = Boolean(body.can_confirm_material_pickup);
+    }
     if (body.phone !== undefined) patch.phone = body.phone.trim();
     if (body.note !== undefined) patch.note = body.note.trim();
     if (body.is_active !== undefined) patch.is_active = Boolean(body.is_active);
 
-    const { data, error } = await supabase
+    if (body.contact_name !== undefined || body.login_id !== undefined) {
+      const nextContact =
+        body.contact_name !== undefined
+          ? body.contact_name.trim()
+          : String(existingSup?.contact_name || "").trim();
+      const nextLogin =
+        body.login_id !== undefined
+          ? body.login_id.trim()
+          : String(existingSup?.login_id || "").trim();
+      const conflictErr = await checkSupplierLoginIdConflict(
+        supabase,
+        nextLogin || nextContact,
+        body.id
+      );
+      if (conflictErr) {
+        return NextResponse.json({ error: conflictErr }, { status: 409 });
+      }
+    }
+
+    let { data, error } = await supabase
       .from("suppliers")
       .update(patch)
       .eq("id", body.id)
       .select()
       .single();
+
+    if (
+      error &&
+      (error.message.includes("login_id") ||
+        error.message.includes("can_confirm_material_pickup"))
+    ) {
+      delete patch.login_id;
+      delete patch.can_confirm_material_pickup;
+      const retry = await supabase
+        .from("suppliers")
+        .update(patch)
+        .eq("id", body.id)
+        .select()
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });

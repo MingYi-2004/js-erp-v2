@@ -135,6 +135,9 @@ function getStaffDisplayBadges(
         badges.push({ key: "perm_export_carrier_photos", label: "外車照片下載", highlight: true });
       }
     }
+    if (cfg.id === "suppliers" && m.can_prepare_material) {
+      badges.push({ key: "perm_prepare_material", label: "待載原料備料", highlight: true });
+    }
     if (cfg.id === "comms" && m.can_announce) {
       badges.push({ key: "perm_announce", label: "群組/@all公告", highlight: true });
     }
@@ -221,6 +224,8 @@ export function AdminPanel({
   const [supName, setSupName] = useState("");
   const [supType, setSupType] = useState<string>("配件廠");
   const [supContact, setSupContact] = useState("");
+  const [supLoginId, setSupLoginId] = useState("");
+  const [supCanConfirmPickup, setSupCanConfirmPickup] = useState(true);
   const [supPhone, setSupPhone] = useState("");
   const [supNote, setSupNote] = useState("");
   const [supSaving, setSupSaving] = useState(false);
@@ -272,7 +277,7 @@ export function AdminPanel({
 
   // 產編單筆修正
   const SKU_NATURE_OPTIONS = ["線架", "線槽", "燈槽", "通用", "原料", "地板插座", "其他"];
-  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "其他"];
+  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "板料", "其他"];
   const SKU_UNIT_OPTIONS = ["支", "只", "片", "組", "捲", "包"];
   const [skuQuery, setSkuQuery] = useState("");
   const [skuResults, setSkuResults] = useState<CatalogItem[]>([]);
@@ -462,12 +467,16 @@ export function AdminPanel({
     const nextName = sup?.name || "";
     const nextType = sup?.supplier_type || "配件廠";
     const nextContact = sup?.contact_name || "";
+    const nextLoginId = sup?.login_id || "";
+    const nextCanConfirmPickup = sup?.can_confirm_material_pickup !== false;
     const nextPhone = sup?.phone || "";
     const nextNote = sup?.note || "";
     setEditingSup(sup ?? null);
     setSupName(nextName);
     setSupType(nextType);
     setSupContact(nextContact);
+    setSupLoginId(nextLoginId);
+    setSupCanConfirmPickup(nextCanConfirmPickup);
     setSupPhone(nextPhone);
     setSupNote(nextNote);
     setSupInitialSnap(
@@ -475,6 +484,8 @@ export function AdminPanel({
         name: nextName.trim(),
         type: nextType,
         contact: nextContact.trim(),
+        loginId: nextLoginId.trim(),
+        canConfirmPickup: nextCanConfirmPickup,
         phone: nextPhone.trim(),
         note: nextNote.trim(),
       })
@@ -565,6 +576,8 @@ export function AdminPanel({
                 name: supName.trim(),
                 supplier_type: supType,
                 contact_name: supContact.trim(),
+                login_id: supLoginId.trim(),
+                can_confirm_material_pickup: supCanConfirmPickup,
                 phone: supPhone.trim(),
                 note: supNote.trim(),
               }
@@ -572,6 +585,8 @@ export function AdminPanel({
                 name: supName.trim(),
                 supplier_type: supType,
                 contact_name: supContact.trim(),
+                login_id: supLoginId.trim(),
+                can_confirm_material_pickup: supCanConfirmPickup,
                 phone: supPhone.trim(),
                 note: supNote.trim(),
               }
@@ -722,6 +737,7 @@ export function AdminPanel({
       can_schedule: Boolean(m?.can_schedule),
       can_confirm_mo: Boolean(m?.can_confirm_mo),
       can_order_supplier: Boolean(m?.can_order_supplier),
+      can_prepare_material: Boolean(m?.can_prepare_material),
       can_approve_audit: Boolean(m?.can_approve_audit),
       can_reverse_tx: Boolean(m?.can_reverse_tx),
       can_void_docs: Boolean(m?.can_void_docs),
@@ -798,11 +814,23 @@ export function AdminPanel({
       name: supName.trim(),
       type: supType,
       contact: supContact.trim(),
+      loginId: supLoginId.trim(),
+      canConfirmPickup: supCanConfirmPickup,
       phone: supPhone.trim(),
       note: supNote.trim(),
     });
     return cur !== supInitialSnap;
-  }, [supModalOpen, supName, supType, supContact, supPhone, supNote, supInitialSnap]);
+  }, [
+    supModalOpen,
+    supName,
+    supType,
+    supContact,
+    supLoginId,
+    supCanConfirmPickup,
+    supPhone,
+    supNote,
+    supInitialSnap,
+  ]);
 
   const isSiteDirty = useMemo(() => {
     if (!siteModalOpen) return false;
@@ -837,6 +865,9 @@ export function AdminPanel({
             cleanedPerms.can_view_carriers = false;
             cleanedPerms.can_manage_carriers = false;
             cleanedPerms.can_export_carrier_photos = false;
+          }
+          if (cfg.id === "suppliers") {
+            cleanedPerms.can_prepare_material = false;
           }
           if (cfg.id === "comms") {
             cleanedPerms.can_announce = false;
@@ -2906,6 +2937,7 @@ export function AdminPanel({
                           can_export_stocktake: false,
                           can_announce: false,
                           can_order_supplier: false,
+                          can_prepare_material: false,
                           can_approve_audit: false,
                           can_reverse_tx: false,
                           can_void_docs: false,
@@ -2929,6 +2961,7 @@ export function AdminPanel({
                           can_reserve: false,
                           can_ship_kiosk: false,
                           can_order_supplier: false,
+                          can_prepare_material: false,
                         }));
                       }}
                       className="font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -2978,6 +3011,9 @@ export function AdminPanel({
                             can_manage_carriers: false,
                             can_export_carrier_photos: false,
                           }));
+                        }
+                        if (cfg.id === "suppliers") {
+                          setStPerms((prev) => ({ ...prev, can_prepare_material: false }));
                         }
                         if (cfg.id === "comms") {
                           setStPerms((prev) => ({ ...prev, can_announce: false }));
@@ -3097,6 +3133,21 @@ export function AdminPanel({
                                 }
                               />
                               <span>匯出盤點報表</span>
+                            </label>
+                          )}
+                          {cfg.id === "suppliers" && isVisible && (
+                            <label className="inline-flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[10px] whitespace-nowrap cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(stPerms.can_prepare_material)}
+                                onChange={(e) =>
+                                  setStPerms((prev) => ({
+                                    ...prev,
+                                    can_prepare_material: e.target.checked,
+                                  }))
+                                }
+                              />
+                              <span>待載原料備料完成</span>
                             </label>
                           )}
                           {cfg.id === "comms" && isVisible && (
@@ -3288,10 +3339,10 @@ export function AdminPanel({
               <div className="hidden md:block overflow-x-auto">
                 <table className="w-full table-fixed text-left text-xs">
                   <colgroup>
-                    <col className="w-[140px]" />
-                    <col className="w-[100px]" />
-                    <col className="w-[100px]" />
                     <col className="w-[130px]" />
+                    <col className="w-[90px]" />
+                    <col className="w-[155px]" />
+                    <col className="w-[125px]" />
                     <col />
                     <col className="w-[190px]" />
                   </colgroup>
@@ -3299,9 +3350,9 @@ export function AdminPanel({
                     <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
                       <th className="px-3 py-2 font-semibold">協力廠名稱</th>
                       <th className="px-3 py-2 font-semibold">類別</th>
-                      <th className="px-3 py-2 font-semibold">聯絡人</th>
+                      <th className="px-3 py-2 font-semibold">聯絡人（登入ID）</th>
                       <th className="px-3 py-2 font-semibold">電話</th>
-                      <th className="px-3 py-2 font-semibold">備註</th>
+                      <th className="px-3 py-2 font-semibold">備註 / 權限</th>
                       <th className="px-2 py-2 text-center font-semibold">操作</th>
                     </tr>
                   </thead>
@@ -3314,14 +3365,28 @@ export function AdminPanel({
                         <td className="px-3 py-2.5 text-[var(--secondary-foreground)]">
                           {s.supplier_type}
                         </td>
-                        <td className="px-3 py-2.5 text-[var(--foreground)] truncate">
-                          {s.contact_name || "-"}
+                        <td className="px-3 py-2.5 text-[var(--foreground)]">
+                          <div className="truncate font-medium">
+                            {s.contact_name || <span className="text-[var(--error)]">未設定</span>}
+                          </div>
+                          {s.login_id && (
+                            <div className="truncate font-mono text-[10px] text-[var(--primary)]">
+                              登入ID：{s.login_id}
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 font-mono text-[var(--foreground)] truncate">
                           {s.phone || "-"}
                         </td>
-                        <td className="px-3 py-2.5 text-[var(--muted-foreground)] truncate">
-                          {s.note || "-"}
+                        <td className="px-3 py-2.5 text-[var(--muted-foreground)]">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {s.can_confirm_material_pickup !== false && (
+                              <span className="shrink-0 rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--site-jsh-text)]">
+                                可確認載料結案
+                              </span>
+                            )}
+                            <span className="truncate">{s.note || "-"}</span>
+                          </div>
                         </td>
                         <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
                           {isAdmin && onEnterSupplierPortal && s.is_active && (
@@ -3465,12 +3530,12 @@ export function AdminPanel({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="mb-1 block text-[var(--muted-foreground)]">聯絡人（選填）</label>
+              <label className="mb-1 block font-semibold">聯絡人姓名（登入帳號）</label>
               <input
                 type="text"
                 value={supContact}
                 onChange={(e) => setSupContact(e.target.value)}
-                placeholder="輸入聯絡人"
+                placeholder="例：楊荃凱（以此姓名登入專區）"
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
               />
             </div>
@@ -3485,6 +3550,36 @@ export function AdminPanel({
               />
             </div>
           </div>
+
+          <div>
+            <label className="mb-1 block text-[var(--muted-foreground)]">
+              防撞名登入識別帳號（選填，平時留空直接以聯絡人姓名登入）
+            </label>
+            <input
+              type="text"
+              value={supLoginId}
+              onChange={(e) => setSupLoginId(e.target.value)}
+              placeholder="僅與內部同事或其他廠商撞名時填寫（例：昌龍-陳大明）"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+            />
+          </div>
+
+          <label className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={supCanConfirmPickup}
+              onChange={(e) => setSupCanConfirmPickup(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
+            />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-[var(--foreground)]">
+                允許確認「待載原料已載走結案」（含退回上一步）
+              </div>
+              <div className="text-[10.5px] text-[var(--muted-foreground)]">
+                開啟後，協力廠端於「待載原料」看到已備妥原料時，可點擊確認載走結案（誤按可退回）
+              </div>
+            </div>
+          </label>
 
           <div>
             <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>

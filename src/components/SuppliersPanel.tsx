@@ -14,6 +14,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { RecurringPoPanel } from "@/components/RecurringPoPanel";
+import { MaterialPickupPanel } from "@/components/MaterialPickupPanel";
 import { formatMmDd, getTodayIso } from "@/lib/taiwanTime";
 import {
   createDefaultHistoryPeriod,
@@ -26,9 +27,9 @@ import {
   type GroupedPurchaseOrder,
 } from "@/lib/orderGrouping";
 import { getRestDayInfo } from "@/lib/twHolidays";
-import type { CatalogItem, PurchaseOrderItem, SupplierItem } from "@/types/erp";
+import type { CatalogItem, PurchaseOrderItem, SiteItem, SupplierItem } from "@/types/erp";
 
-type SupplierSubTab = "active" | "completed" | "voided" | "recurring";
+type SupplierSubTab = "active" | "materials" | "completed" | "voided" | "recurring";
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
 const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
 
@@ -72,8 +73,11 @@ function createEmptyPoLine(): PoProductLine {
 interface SuppliersPanelProps {
   selectedPoId: string | null;
   onSelectPo: (po: PurchaseOrderItem | null, groupItems?: PurchaseOrderItem[]) => void;
+  sites?: SiteItem[];
   isOnline: boolean;
   canOrderSupplier?: boolean;
+  canPrepareMaterial?: boolean;
+  canVoidDocs?: boolean;
   operatorName?: string;
   refreshSignal: number;
   onChanged: () => void;
@@ -93,8 +97,11 @@ interface SuppliersPanelProps {
 export function SuppliersPanel({
   selectedPoId,
   onSelectPo,
+  sites,
   isOnline,
   canOrderSupplier = true,
+  canPrepareMaterial = false,
+  canVoidDocs = false,
   operatorName = "",
   refreshSignal,
   onChanged,
@@ -106,6 +113,9 @@ export function SuppliersPanel({
 }: SuppliersPanelProps) {
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
   const [recurringDueCount, setRecurringDueCount] = useState(0);
+  const [materialActiveCount, setMaterialActiveCount] = useState(0);
+  const [materialModalOpen, setMaterialModalOpen] = useState(false);
+  const [materialRefreshSignal, setMaterialRefreshSignal] = useState(0);
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierItem[]>([]);
@@ -231,6 +241,12 @@ export function SuppliersPanel({
   const supplierFolderTabs = useMemo<FolderTabItem<SupplierSubTab>[]>(
     () => [
       { id: "active", label: "進行中訂單", count: activeGroups.length, dotClass: "bg-[#2563EB]" },
+      {
+        id: "materials",
+        label: "待載原料",
+        count: materialActiveCount,
+        dotClass: "bg-[#D97706]",
+      },
       { id: "completed", label: "交貨完成", count: completedGroupsAll.length, dotClass: "bg-[#22C55E]" },
       { id: "voided", label: "已作廢", count: voidedGroupsAll.length, dotClass: "bg-[#A39E93]" },
       {
@@ -241,7 +257,13 @@ export function SuppliersPanel({
         badgeAlert: true,
       },
     ],
-    [activeGroups.length, completedGroupsAll.length, voidedGroupsAll.length, recurringDueCount]
+    [
+      activeGroups.length,
+      materialActiveCount,
+      completedGroupsAll.length,
+      voidedGroupsAll.length,
+      recurringDueCount,
+    ]
   );
 
   const closeCreatePo = () => {
@@ -604,11 +626,17 @@ export function SuppliersPanel({
           {canOrderSupplier && (
             <button
               type="button"
-              onClick={() => openCreatePo()}
+              onClick={() => {
+                if (subTab === "materials") {
+                  setMaterialModalOpen(true);
+                } else {
+                  openCreatePo();
+                }
+              }}
               className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
             >
               <Plus className="h-3.5 w-3.5" />
-              新增下訂
+              {subTab === "materials" ? "新增待載原料" : "新增下訂"}
             </button>
           )}
         </div>
@@ -620,13 +648,35 @@ export function SuppliersPanel({
         </div>
       )}
 
-      {/* 頁籤式清單（進行中訂單 / 交貨完成 / 已作廢 / 定期下訂） */}
+      {/* 頁籤式清單（進行中訂單 / 待載原料 / 交貨完成 / 已作廢 / 定期下訂） */}
       <FolderTabsBar
         tabs={supplierFolderTabs}
         activeTab={subTab}
         onSelect={setSubTab}
       >
-        {subTab === "recurring" ? (
+        {subTab === "materials" ? (
+          <MaterialPickupPanel
+            mode="staff"
+            supplierFilter={supplierFilter}
+            searchQuery={q}
+            suppliers={suppliers}
+            sites={sites}
+            isOnline={isOnline}
+            canCreate={canOrderSupplier}
+            canPrepareMaterial={canPrepareMaterial}
+            canConfirmPickup={canPrepareMaterial || canOrderSupplier}
+            canVoidDocs={canVoidDocs}
+            createOpen={materialModalOpen}
+            onCloseCreate={() => setMaterialModalOpen(false)}
+            refreshSignal={refreshSignal + materialRefreshSignal}
+            onCountChange={(activeCnt) => setMaterialActiveCount(activeCnt)}
+            onChanged={() => {
+              onChanged();
+              void loadData();
+              setMaterialRefreshSignal((n) => n + 1);
+            }}
+          />
+        ) : subTab === "recurring" ? (
           <RecurringPoPanel
             suppliers={suppliers}
             canOrderSupplier={canOrderSupplier}
@@ -925,15 +975,38 @@ export function SuppliersPanel({
           )}
         </div>
       </SafeFormModal>
-      {/* 手機端左下角懸浮「新增下訂」按鈕 */}
+      {/* 非待載原料頁籤時靜默同步頁籤角標數 */}
+      {!modalOnly && subTab !== "materials" && (
+        <div className="hidden">
+          <MaterialPickupPanel
+            mode="staff"
+            supplierFilter={supplierFilter}
+            searchQuery={q}
+            suppliers={suppliers}
+            sites={sites}
+            isOnline={isOnline}
+            canCreate={false}
+            refreshSignal={refreshSignal + materialRefreshSignal}
+            onCountChange={(activeCnt) => setMaterialActiveCount(activeCnt)}
+          />
+        </div>
+      )}
+
+      {/* 手機端左下角懸浮按鈕（依目前頁籤自動切換為「新增待載原料」或「新增下訂」） */}
       {!modalOnly && canOrderSupplier && (
         <button
           type="button"
-          onClick={() => openCreatePo()}
+          onClick={() => {
+            if (subTab === "materials") {
+              setMaterialModalOpen(true);
+            } else {
+              openCreatePo();
+            }
+          }}
           className="md:hidden fixed left-3 mobile-fab-bottom z-30 inline-flex items-center gap-1.5 rounded-full bg-[var(--primary)] px-4 py-3 text-xs font-bold text-[var(--primary-foreground)] shadow-lg active:scale-95 transition-transform"
         >
           <Plus className="h-4 w-4" />
-          新增下訂
+          {subTab === "materials" ? "新增待載原料" : "新增下訂"}
         </button>
       )}
     </div>

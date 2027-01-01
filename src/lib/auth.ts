@@ -14,9 +14,11 @@ export interface SessionPayload {
   factory_scope?: string;
   line_scope?: "ALL" | "線槽" | "線架" | "燈槽" | "配件";
   supplier_name?: string;
+  can_confirm_material_pickup?: boolean;
   can_schedule: boolean;
   can_confirm_mo: boolean;
   can_order_supplier: boolean;
+  can_prepare_material?: boolean;
   can_approve_audit: boolean;
   can_reverse_tx: boolean;
   can_void_docs: boolean;
