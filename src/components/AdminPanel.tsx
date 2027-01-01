@@ -23,6 +23,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CatalogBatchTools } from "@/components/CatalogBatchTools";
 import { DataManagementPanel } from "@/components/DataManagementPanel";
+import { TestResetPanel } from "@/components/TestResetPanel";
 import {
   ALL_PRODUCTION_LINES,
   DEFAULT_SITES,
@@ -41,7 +42,7 @@ import {
   type SupplierItem,
 } from "@/types/erp";
 
-type AdminTab = "org" | "staff" | "suppliers" | "sku" | "data";
+type AdminTab = "org" | "staff" | "suppliers" | "sku" | "data" | "test_reset";
 
 const SUPPLIER_TYPES = ["配件廠", "折彎廠", "表面處理", "原物料廠", "沖孔廠", "其他"] as const;
 const DISPATCH_LINES: DispatchLineType[] = ["線槽", "線架", "燈槽", "配件"];
@@ -160,6 +161,7 @@ interface AdminPanelProps {
   isAdmin?: boolean;
   onEnterSupplierPortal?: (supplierName: string) => void;
   onOrgChanged: () => void;
+  onTestResetDone?: () => void;
 }
 
 export function AdminPanel({
@@ -167,6 +169,7 @@ export function AdminPanel({
   isAdmin = false,
   onEnterSupplierPortal,
   onOrgChanged,
+  onTestResetDone,
 }: AdminPanelProps) {
   const [subTab, setSubTab] = useState<AdminTab>("staff");
   const [oldDataCount, setOldDataCount] = useState(0);
@@ -1413,6 +1416,19 @@ export function AdminPanel({
               </span>
             )}
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setSubTab("test_reset")}
+              className={`whitespace-nowrap shrink-0 inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
+                subTab === "test_reset"
+                  ? "bg-[var(--error)] text-white"
+                  : "text-[var(--error)]/80 hover:bg-red-50 hover:text-[var(--error)]"
+              }`}
+            >
+              測試清理
+            </button>
+          )}
         </div>
       </div>
       </div>
@@ -2710,6 +2726,17 @@ export function AdminPanel({
         <DataManagementPanel
           refreshSignal={refreshSignal}
           onOldCountLoaded={setOldDataCount}
+        />
+      )}
+
+      {/* 分頁 6：測試資料清理（僅最高管理者陳明義可見，不觸碰主檔、設定與半年度盤點） */}
+      {subTab === "test_reset" && isAdmin && (
+        <TestResetPanel
+          refreshSignal={refreshSignal}
+          onResetDone={() => {
+            onOrgChanged();
+            onTestResetDone?.();
+          }}
         />
       )}
 

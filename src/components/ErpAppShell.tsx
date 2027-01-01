@@ -5626,6 +5626,21 @@ export function ErpAppShell() {
                   setCatalogRefreshSignal((n) => n + 1);
                   setSupplierRefreshSignal((n) => n + 1);
                 }}
+                onTestResetDone={() => {
+                  clearSelections();
+                  setInventoryRefreshSignal((n) => n + 1);
+                  setScheduleRefreshSignal((n) => n + 1);
+                  setStockPlanRefreshSignal((n) => n + 1);
+                  setReservationRefreshSignal((n) => n + 1);
+                  setKioskRefreshSignal((n) => n + 1);
+                  setDriverRefreshSignal((n) => n + 1);
+                  setCarrierRefreshSignal((n) => n + 1);
+                  setSupplierRefreshSignal((n) => n + 1);
+                  setCommsRefreshSignal((n) => n + 1);
+                  setAuditLogsRefreshSignal((n) => n + 1);
+                  setCalendarRefreshSignal((n) => n + 1);
+                  refreshSummaryCounts();
+                }}
               />
             )}
           </main>
