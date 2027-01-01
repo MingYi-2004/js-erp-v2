@@ -25,6 +25,43 @@ function compareCatalogBySurface(a: CatalogItem, b: CatalogItem): number {
   return a.sku.localeCompare(b.sku);
 }
 
+/**
+ * 4 層產編精準錨定權重（僅於搜尋詞為產編格式如 AX1008A / DB1 時啟用）：
+ * 0 = 產編完全相符（精準錨定第 1 筆）
+ * 1 = 產編前綴開頭相符（如 AX1008A-1）
+ * 2 = 產編中段／尾端包含（如 AAX1008A）
+ * 3 = 僅品名規格文字命中
+ */
+function getCodeMatchTier(sku: string, upperCode: string): number {
+  const u = (sku || "").toUpperCase();
+  if (u === upperCode) return 0;
+  if (u.startsWith(upperCode)) return 1;
+  if (u.includes(upperCode)) return 2;
+  return 3;
+}
+
+function compareCatalogForQuery(
+  a: CatalogItem,
+  b: CatalogItem,
+  upperCode: string | null,
+  natureRankMap?: Map<string, number>
+): number {
+  if (upperCode) {
+    const ta = getCodeMatchTier(a.sku, upperCode);
+    const tb = getCodeMatchTier(b.sku, upperCode);
+    if (ta !== tb) return ta - tb;
+    if (ta === 1 && a.sku.length !== b.sku.length) {
+      return a.sku.length - b.sku.length;
+    }
+  }
+  if (natureRankMap) {
+    const na = natureRankMap.get(a.nature) ?? 999;
+    const nb = natureRankMap.get(b.nature) ?? 999;
+    if (na !== nb) return na - nb;
+  }
+  return compareCatalogBySurface(a, b);
+}
+
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
   if (!auth.ok) return auth.response;
@@ -70,48 +107,75 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = getSupabaseServerClient();
+    const firstToken = q ? q.split(/\s+/)[0] || "" : "";
+    const isCodeLike = Boolean(firstToken && /^[A-Za-z0-9\-+]+$/.test(firstToken));
+    const upperCode = isCodeLike ? firstToken.toUpperCase() : null;
+    const escapedCode = isCodeLike ? firstToken.replace(/[%_]/g, "\\$&") : "";
 
-    // 智慧前綴模式（供預扣單／入出庫／排程品項下拉搜尋）：先撈編號開頭完全相符的料號，再補模糊結果
-    // 排序規則：陽極處理／原色優先，其餘無烤漆次之，粉體烤漆排最後
+    // 智慧前綴模式（供預扣單／入出庫／排程／盤點／協力廠等所有下拉搜尋）：
+    // 4 層精準錨定：1. 產編完全相符置頂 → 2. 產編開頭相符（短碼＋陽極優先）→ 3. 產編中段包含 → 4. 規格文字命中
     if (smartPrefix && q) {
       const bomParentSet = excludeBomKits ? await getAllBomParentSkuSet(supabase) : null;
-      const firstToken = q.split(/\s+/)[0] || "";
-      const isCodeLike = /^[A-Za-z0-9\-+]+$/.test(firstToken);
       const fetchPool = Math.max(pageSize * 5, 250);
       const merged: CatalogItem[] = [];
       const seen = new Set<string>();
 
-      if (isCodeLike) {
-        const escapedPrefix = firstToken.replace(/[%_]/g, "\\$&");
-        let prefixQ = supabase
-          .from("product_catalog")
-          .select(SELECT_COLUMNS)
-          .eq("is_disabled", false)
-          .ilike("sku", `${escapedPrefix}%`)
-          .order("sku", { ascending: true })
-          .limit(fetchPool);
-
-        if (stockableOnly) prefixQ = prefixQ.eq("is_stockable", true);
-        if (nature && nature !== "ALL") prefixQ = prefixQ.eq("nature", nature);
-        if (attribute && attribute !== "ALL") prefixQ = prefixQ.eq("attribute", attribute);
-
-        const extraTokens = q.split(/\s+/).slice(1).filter(Boolean);
-        for (const tok of extraTokens) {
-          const escapedTok = tok.replace(/[%_]/g, "\\$&");
-          prefixQ = prefixQ.ilike("search_text", `%${escapedTok}%`);
-        }
-
-        const { data: prefixRows } = await prefixQ;
-        const sortedPrefix = [...((prefixRows ?? []) as CatalogItem[])].sort(
-          compareCatalogBySurface
-        );
-        for (const row of sortedPrefix) {
+      const pushItems = (rows: CatalogItem[]) => {
+        for (const row of rows) {
           if (bomParentSet?.has(row.sku)) continue;
           if (!seen.has(row.sku) && merged.length < pageSize) {
             seen.add(row.sku);
             merged.push(row);
           }
         }
+      };
+
+      if (isCodeLike) {
+        const extraTokens = q.split(/\s+/).slice(1).filter(Boolean);
+
+        // 1. 獨立精準錨定查詢（保證完全相符的產編永遠鎖定第 1 筆，不受 limit 截斷）
+        let exactQ = supabase
+          .from("product_catalog")
+          .select(SELECT_COLUMNS)
+          .eq("is_disabled", false)
+          .ilike("sku", escapedCode)
+          .limit(10);
+
+        // 2. 前綴開頭命中查詢
+        let prefixQ = supabase
+          .from("product_catalog")
+          .select(SELECT_COLUMNS)
+          .eq("is_disabled", false)
+          .ilike("sku", `${escapedCode}%`)
+          .order("sku", { ascending: true })
+          .limit(fetchPool);
+
+        if (stockableOnly) {
+          exactQ = exactQ.eq("is_stockable", true);
+          prefixQ = prefixQ.eq("is_stockable", true);
+        }
+        if (nature && nature !== "ALL") {
+          exactQ = exactQ.eq("nature", nature);
+          prefixQ = prefixQ.eq("nature", nature);
+        }
+        if (attribute && attribute !== "ALL") {
+          exactQ = exactQ.eq("attribute", attribute);
+          prefixQ = prefixQ.eq("attribute", attribute);
+        }
+        for (const tok of extraTokens) {
+          const escapedTok = tok.replace(/[%_]/g, "\\$&");
+          exactQ = exactQ.ilike("search_text", `%${escapedTok}%`);
+          prefixQ = prefixQ.ilike("search_text", `%${escapedTok}%`);
+        }
+
+        const [{ data: exactRows }, { data: prefixRows }] = await Promise.all([exactQ, prefixQ]);
+        const sortedExact = [...((exactRows ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+        pushItems(sortedExact);
+
+        const sortedPrefix = [...((prefixRows ?? []) as CatalogItem[])].sort((a, b) =>
+          compareCatalogForQuery(a, b, upperCode)
+        );
+        pushItems(sortedPrefix);
       }
 
       if (merged.length < pageSize) {
@@ -131,16 +195,10 @@ export async function GET(req: NextRequest) {
         }
 
         const { data: fuzzyRows } = await fuzzyQ;
-        const sortedFuzzy = [...((fuzzyRows ?? []) as CatalogItem[])].sort(
-          compareCatalogBySurface
+        const sortedFuzzy = [...((fuzzyRows ?? []) as CatalogItem[])].sort((a, b) =>
+          compareCatalogForQuery(a, b, upperCode)
         );
-        for (const row of sortedFuzzy) {
-          if (bomParentSet?.has(row.sku)) continue;
-          if (!seen.has(row.sku) && merged.length < pageSize) {
-            seen.add(row.sku);
-            merged.push(row);
-          }
-        }
+        pushItems(sortedFuzzy);
       }
 
       return NextResponse.json({
@@ -257,7 +315,9 @@ export async function GET(req: NextRequest) {
             );
           }
 
-          const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+          const sorted = [...((data ?? []) as CatalogItem[])].sort((a, b) =>
+            compareCatalogForQuery(a, b, upperCode)
+          );
           return NextResponse.json({
             configured: true,
             items: sorted.slice(from, to + 1),
@@ -291,7 +351,25 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      const sorted = [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
+      let sorted = [...((data ?? []) as CatalogItem[])].sort((a, b) =>
+        compareCatalogForQuery(a, b, upperCode)
+      );
+      if (page === 1 && upperCode) {
+        const { data: exactHit } = await applyCommonFilters(
+          supabase.from("product_catalog").select(SELECT_COLUMNS)
+        )
+          .eq("nature", nature)
+          .ilike("sku", escapedCode)
+          .limit(5);
+        if (exactHit && exactHit.length > 0) {
+          const exactItems = exactHit as CatalogItem[];
+          const exactSkus = new Set(exactItems.map((x) => x.sku));
+          sorted = [...exactItems, ...sorted.filter((x) => !exactSkus.has(x.sku))].slice(
+            0,
+            pageSize
+          );
+        }
+      }
       return NextResponse.json({
         configured: true,
         items: sorted,
@@ -322,7 +400,10 @@ export async function GET(req: NextRequest) {
     const total = countResults.reduce((acc, c) => acc + c.count, 0);
     const globalOffset = (page - 1) * pageSize;
 
-    // 有輸入關鍵字或產編且總筆數適中時，跨頁統一將陽極處理／原色排前、粉體烤漆排最後
+    // 有輸入關鍵字或產編且總筆數適中時，跨頁統一排序：
+    // 若輸入為產編格式（如 AX1008A），優先以 4 層精準錨定排序（完全相符 → 前綴開頭 → 中段包含 → 規格命中），
+    // 同層內仍維持性質順序與表面處理（陽極／原色優先、粉體烤漆排最後）
+    const natureRankMap = new Map(orderedNatures.map((n, idx) => [n, idx]));
     if (q && total > 0 && total <= 800) {
       const allBuckets = await Promise.all(
         countResults
@@ -338,7 +419,11 @@ export async function GET(req: NextRequest) {
             return [...((data ?? []) as CatalogItem[])].sort(compareCatalogBySurface);
           })
       );
-      const combined = allBuckets.flat();
+      const combined = upperCode
+        ? allBuckets
+            .flat()
+            .sort((a, b) => compareCatalogForQuery(a, b, upperCode, natureRankMap))
+        : allBuckets.flat();
       return NextResponse.json({
         configured: true,
         items: combined.slice(globalOffset, globalOffset + pageSize),
@@ -383,9 +468,28 @@ export async function GET(req: NextRequest) {
       })
     );
 
+    let pagedItems = sliceResults.flat();
+    if (page === 1 && upperCode) {
+      const { data: exactHit } = await applyCommonFilters(
+        supabase.from("product_catalog").select(SELECT_COLUMNS)
+      )
+        .ilike("sku", escapedCode)
+        .limit(5);
+      const visibleExact = ((exactHit ?? []) as CatalogItem[]).filter(
+        (x) => !hiddenSet.has(x.nature)
+      );
+      if (visibleExact.length > 0) {
+        const exactSkus = new Set(visibleExact.map((x) => x.sku));
+        pagedItems = [...visibleExact, ...pagedItems.filter((x) => !exactSkus.has(x.sku))].slice(
+          0,
+          pageSize
+        );
+      }
+    }
+
     return NextResponse.json({
       configured: true,
-      items: sliceResults.flat(),
+      items: pagedItems,
       total,
       page,
       pageSize,

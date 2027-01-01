@@ -233,7 +233,7 @@ export function StockActionModal({
       setSearchingSku(true);
       try {
         const res = await fetch(
-          `/api/catalog?q=${encodeURIComponent(skuQuery.trim())}&pageSize=12&stockableOnly=true`,
+          `/api/catalog?q=${encodeURIComponent(skuQuery.trim())}&pageSize=12&stockableOnly=true&smartPrefix=true`,
           { cache: "no-store" }
         );
         const json = (await res.json()) as { items?: CatalogItem[] };
