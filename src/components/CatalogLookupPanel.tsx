@@ -95,6 +95,7 @@ export function CatalogLookupPanel({
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CatalogSearchResponse | null>(null);
   const lastQuerySigRef = useRef("");
+  const lastFacetRefreshSignalRef = useRef(refreshSignal);
 
   useEffect(() => {
     try {
@@ -155,6 +156,11 @@ export function CatalogLookupPanel({
     const params = new URLSearchParams({
       stockableOnly: String(stockableOnly),
     });
+    const shouldForceRefresh = refreshSignal !== lastFacetRefreshSignalRef.current;
+    if (shouldForceRefresh) {
+      lastFacetRefreshSignalRef.current = refreshSignal;
+      params.set("refresh", "true");
+    }
     if (nature) params.set("nature", nature);
     if (!nature && naturePrefs.hidden.length > 0) {
       params.set("hiddenNatures", naturePrefs.hidden.join(","));
@@ -207,6 +213,7 @@ export function CatalogLookupPanel({
     surface,
     rungSpacing,
     stockableOnly,
+    refreshSignal,
   ]);
 
   const fetchCatalog = useCallback(async () => {

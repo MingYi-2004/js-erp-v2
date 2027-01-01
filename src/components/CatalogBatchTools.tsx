@@ -18,6 +18,8 @@ interface BatchSkuDiffItem {
   new_sku: string;
   changes: string[];
   conflict?: string;
+  nature?: string;
+  attribute?: string;
   spec_summary?: string;
   unit?: string;
   default_supplier?: string | null;
@@ -157,7 +159,7 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
 
       const guideRows = [
         { 說明項目: "1. 改產編", 填寫方式: "保留「原始產編」不動，將新編碼填在「更正產編」欄位；系統會自動連動庫存、預扣、排程、訂單與 BOM。" },
-        { 說明項目: "2. 改規格／單位／協力廠", 填寫方式: "直接修改該列的「規格摘要」、「單位」或「預設協力廠」，空白表示不修改。" },
+        { 說明項目: "2. 改性質／屬性／規格／單位／協力廠", 填寫方式: "直接修改該列的「性質」、「屬性」、「規格摘要」、「單位」或「預設協力廠」，空白表示不修改。" },
         { 說明項目: "3. 停用／恢復", 填寫方式: "「是否停用」填入「是」停用、填入「否」恢復啟用。" },
         { 說明項目: "4. 上傳方式", 填寫方式: "直接整份上傳即可，系統會於瀏覽器端自動比對並只送出有變更的列，安全不逾時。" },
       ];
@@ -206,6 +208,8 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
         .map((r, idx) => {
           const currentSku = pickCol(r, ["原始產編", "產編", "產品編號", "sku", "SKU"]) || "";
           const newSku = pickCol(r, ["更正產編", "新產編", "新產品編號", "new_sku"]);
+          const nature = pickCol(r, ["性質", "nature"]);
+          const attribute = pickCol(r, ["屬性", "attribute"]);
           const spec = pickCol(r, ["規格摘要", "規格", "spec_summary"]);
           const unit = pickCol(r, ["單位", "unit"]);
           const hasSupplierCol = "預設協力廠" in r || "協力廠" in r || "default_supplier" in r;
@@ -221,6 +225,8 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
             rowNum: idx + 2,
             current_sku: currentSku,
             new_sku: newSku,
+            nature,
+            attribute,
             spec_summary: spec,
             unit,
             default_supplier: supplier,
@@ -321,6 +327,8 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
             rows: chunk.map((d) => ({
               current_sku: d.current_sku,
               new_sku: d.new_sku,
+              nature: d.nature,
+              attribute: d.attribute,
               spec_summary: d.spec_summary,
               unit: d.unit,
               default_supplier: d.default_supplier,

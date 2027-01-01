@@ -271,11 +271,16 @@ export function AdminPanel({
   const [staffInitialSnap, setStaffInitialSnap] = useState("");
 
   // 產編單筆修正
+  const SKU_NATURE_OPTIONS = ["線架", "線槽", "燈槽", "通用", "原料", "地板插座", "其他"];
+  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "其他"];
+  const SKU_UNIT_OPTIONS = ["支", "只", "片", "組", "捲", "包"];
   const [skuQuery, setSkuQuery] = useState("");
   const [skuResults, setSkuResults] = useState<CatalogItem[]>([]);
   const [skuSearching, setSkuSearching] = useState(false);
   const [pickedSku, setPickedSku] = useState<CatalogItem | null>(null);
   const [editSkuCode, setEditSkuCode] = useState("");
+  const [editSkuNature, setEditSkuNature] = useState("其他");
+  const [editSkuAttribute, setEditSkuAttribute] = useState("其他");
   const [editSkuSpec, setEditSkuSpec] = useState("");
   const [editSkuUnit, setEditSkuUnit] = useState("支");
   const [editSkuDisabled, setEditSkuDisabled] = useState(false);
@@ -1239,6 +1244,8 @@ export function AdminPanel({
         body: JSON.stringify({
           current_sku: pickedSku.sku,
           new_sku: editSkuCode.trim(),
+          nature: editSkuNature.trim(),
+          attribute: editSkuAttribute.trim(),
           spec_summary: editSkuSpec.trim(),
           unit: editSkuUnit.trim(),
           is_disabled: editSkuDisabled,
@@ -1249,9 +1256,14 @@ export function AdminPanel({
         setSkuFeedback(`修改失敗：${json.error || "未知錯誤"}`);
         return;
       }
-      setSkuFeedback(`已更新產編：${json.item?.sku || editSkuCode}（關聯單據已自動同步）`);
+      setSkuFeedback(
+        `已更新產編：${json.item?.sku || editSkuCode}（${json.item?.nature || editSkuNature} / ${
+          json.item?.attribute || editSkuAttribute
+        }，關聯單據與查詢已同步）`
+      );
       setPickedSku(null);
       setSkuResults([]);
+      onOrgChanged();
     } catch {
       setSkuFeedback("連線失敗");
     } finally {
@@ -2524,6 +2536,8 @@ export function AdminPanel({
                   onClick={() => {
                     setPickedSku(item);
                     setEditSkuCode(item.sku);
+                    setEditSkuNature(item.nature || "其他");
+                    setEditSkuAttribute(item.attribute || "其他");
                     setEditSkuSpec(item.spec_summary);
                     setEditSkuUnit(item.unit || "支");
                     setEditSkuDisabled(item.is_disabled);
@@ -2531,7 +2545,15 @@ export function AdminPanel({
                   className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[var(--secondary)]/60"
                 >
                   <div className="min-w-0">
-                    <div className="font-mono font-bold">{item.sku}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold">{item.sku}</span>
+                      <span className="rounded border border-[var(--border)] bg-[var(--background)] px-1.5 py-0 text-[10px] font-medium text-[var(--foreground)]">
+                        {item.nature || "其他"}
+                      </span>
+                      <span className="text-[10.5px] text-[var(--muted-foreground)]">
+                        {item.attribute || "其他"}
+                      </span>
+                    </div>
                     <div className="truncate text-[11px] text-[var(--muted-foreground)]">
                       {item.spec_summary}
                     </div>
@@ -2556,8 +2578,8 @@ export function AdminPanel({
                   重選
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="col-span-2 sm:col-span-1">
                   <label className="mb-1 block font-semibold">產品編號</label>
                   <input
                     type="text"
@@ -2567,28 +2589,55 @@ export function AdminPanel({
                   />
                 </div>
                 <div>
+                  <label className="mb-1 block font-semibold">性質</label>
+                  <select
+                    value={editSkuNature}
+                    onChange={(e) => setEditSkuNature(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs"
+                  >
+                    {SKU_NATURE_OPTIONS.map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                    {editSkuNature && !SKU_NATURE_OPTIONS.includes(editSkuNature) && (
+                      <option value={editSkuNature}>{editSkuNature}</option>
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">屬性</label>
+                  <select
+                    value={editSkuAttribute}
+                    onChange={(e) => setEditSkuAttribute(e.target.value)}
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs"
+                  >
+                    {SKU_ATTRIBUTE_OPTIONS.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                    {editSkuAttribute && !SKU_ATTRIBUTE_OPTIONS.includes(editSkuAttribute) && (
+                      <option value={editSkuAttribute}>{editSkuAttribute}</option>
+                    )}
+                  </select>
+                </div>
+                <div>
                   <label className="mb-1 block font-semibold">單位</label>
                   <select
                     value={editSkuUnit}
                     onChange={(e) => setEditSkuUnit(e.target.value)}
                     className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs"
                   >
-                    {["支", "只", "片", "組", "捲", "包"].map((u) => (
+                    {SKU_UNIT_OPTIONS.map((u) => (
                       <option key={u} value={u}>
                         {u}
                       </option>
                     ))}
+                    {editSkuUnit && !SKU_UNIT_OPTIONS.includes(editSkuUnit) && (
+                      <option value={editSkuUnit}>{editSkuUnit}</option>
+                    )}
                   </select>
-                </div>
-                <div className="flex items-end">
-                  <label className="inline-flex items-center gap-2 py-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editSkuDisabled}
-                      onChange={(e) => setEditSkuDisabled(e.target.checked)}
-                    />
-                    <span>停用此料號</span>
-                  </label>
                 </div>
               </div>
               <div>
@@ -2600,7 +2649,15 @@ export function AdminPanel({
                   className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs"
                 />
               </div>
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 py-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editSkuDisabled}
+                    onChange={(e) => setEditSkuDisabled(e.target.checked)}
+                  />
+                  <span>停用此料號</span>
+                </label>
                 <button
                   type="button"
                   disabled={skuSaving}
@@ -3714,7 +3771,7 @@ export function AdminPanel({
         open={skuConfirmOpen}
         mode="confirm"
         title="貼心提醒"
-        message={`確定要將「${pickedSku?.sku}」更新為「${editSkuCode}」（單位：${editSkuUnit}）嗎？所有關聯的庫存與單據會自動連動更新。`}
+        message={`確定要將「${pickedSku?.sku}」更新為「${editSkuCode}」（性質：${editSkuNature} / 屬性：${editSkuAttribute} / 單位：${editSkuUnit}）嗎？所有關聯的庫存與單據會自動連動更新。`}
         confirmText="確認更新"
         cancelText="取消"
         onConfirm={() => {

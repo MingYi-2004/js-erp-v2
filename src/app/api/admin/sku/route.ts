@@ -20,6 +20,8 @@ export async function PATCH(req: NextRequest) {
     const body = (await req.json()) as {
       current_sku?: string;
       new_sku?: string;
+      nature?: string;
+      attribute?: string;
       unit?: string;
       spec_summary?: string;
       default_supplier?: string | null;
@@ -34,7 +36,7 @@ export async function PATCH(req: NextRequest) {
     const supabase = getSupabaseServerClient();
     const { data: existing, error: findErr } = await supabase
       .from("product_catalog")
-      .select("sku, spec_summary, unit, default_supplier, is_disabled")
+      .select("sku, nature, attribute, spec_summary, unit, default_supplier, is_disabled")
       .eq("sku", currentSku)
       .maybeSingle();
 
@@ -57,6 +59,18 @@ export async function PATCH(req: NextRequest) {
       }
       patch.sku = newSku;
       changes.push(`產編 ${currentSku}→${newSku}`);
+    }
+    if (body.nature !== undefined && body.nature.trim()) {
+      patch.nature = body.nature.trim();
+      if (patch.nature !== existing.nature) {
+        changes.push(`性質 ${existing.nature || "-"}→${patch.nature}`);
+      }
+    }
+    if (body.attribute !== undefined && body.attribute.trim()) {
+      patch.attribute = body.attribute.trim();
+      if (patch.attribute !== existing.attribute) {
+        changes.push(`屬性 ${existing.attribute || "-"}→${patch.attribute}`);
+      }
     }
     if (body.unit !== undefined && body.unit.trim()) {
       patch.unit = body.unit.trim();
@@ -94,7 +108,7 @@ export async function PATCH(req: NextRequest) {
       .from("product_catalog")
       .update(patch)
       .eq("sku", currentSku)
-      .select("id, sku, spec_summary, unit, default_supplier, is_disabled")
+      .select("id, sku, nature, attribute, spec_summary, unit, default_supplier, is_disabled")
       .single();
 
     if (error) {

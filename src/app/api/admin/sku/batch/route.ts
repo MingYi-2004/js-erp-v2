@@ -8,6 +8,8 @@ export interface BatchSkuInputRow {
   rowNum?: number;
   current_sku: string;
   new_sku?: string;
+  nature?: string;
+  attribute?: string;
   spec_summary?: string;
   unit?: string;
   default_supplier?: string | null;
@@ -20,6 +22,8 @@ export interface BatchSkuDiffItem {
   new_sku: string;
   changes: string[];
   conflict?: string;
+  nature?: string;
+  attribute?: string;
   spec_summary?: string;
   unit?: string;
   default_supplier?: string | null;
@@ -139,6 +143,8 @@ export async function POST(req: NextRequest) {
         string,
         {
           sku: string;
+          nature: string;
+          attribute: string;
           spec_summary: string;
           unit: string;
           default_supplier: string | null;
@@ -151,11 +157,13 @@ export async function POST(req: NextRequest) {
         const chunk = currentSkus.slice(i, i + 400);
         const { data } = await supabase
           .from("product_catalog")
-          .select("sku, spec_summary, unit, default_supplier, is_disabled")
+          .select("sku, nature, attribute, spec_summary, unit, default_supplier, is_disabled")
           .in("sku", chunk);
         for (const row of data ?? []) {
           existingMap.set(row.sku, {
             sku: row.sku,
+            nature: row.nature || "其他",
+            attribute: row.attribute || "其他",
             spec_summary: row.spec_summary || "",
             unit: row.unit || "支",
             default_supplier: row.default_supplier || null,
@@ -203,6 +211,18 @@ export async function POST(req: NextRequest) {
             conflict = `更正產編「${nextSku}」已存在`;
           }
         }
+        if (r.nature !== undefined) {
+          const nextNature = String(r.nature).trim();
+          if (nextNature && nextNature !== dbRow.nature) {
+            changes.push(`性質 ${dbRow.nature} → ${nextNature}`);
+          }
+        }
+        if (r.attribute !== undefined) {
+          const nextAttr = String(r.attribute).trim();
+          if (nextAttr && nextAttr !== dbRow.attribute) {
+            changes.push(`屬性 ${dbRow.attribute} → ${nextAttr}`);
+          }
+        }
         if (r.spec_summary !== undefined) {
           const nextSpec = String(r.spec_summary).trim();
           if (nextSpec && nextSpec !== dbRow.spec_summary) {
@@ -232,6 +252,8 @@ export async function POST(req: NextRequest) {
             new_sku: nextSku,
             changes,
             conflict,
+            nature: r.nature !== undefined ? String(r.nature).trim() : undefined,
+            attribute: r.attribute !== undefined ? String(r.attribute).trim() : undefined,
             spec_summary: r.spec_summary !== undefined ? String(r.spec_summary).trim() : undefined,
             unit: r.unit !== undefined ? String(r.unit).trim() : undefined,
             default_supplier: r.default_supplier,
@@ -287,6 +309,12 @@ export async function POST(req: NextRequest) {
 
         const patch: Record<string, unknown> = {};
         if (newSku !== currentSku) patch.sku = newSku;
+        if (r.nature !== undefined && String(r.nature).trim()) {
+          patch.nature = String(r.nature).trim();
+        }
+        if (r.attribute !== undefined && String(r.attribute).trim()) {
+          patch.attribute = String(r.attribute).trim();
+        }
         if (r.spec_summary !== undefined && String(r.spec_summary).trim()) {
           patch.spec_summary = String(r.spec_summary).trim();
         }
