@@ -1,8 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
-import { Loader2, KeyRound, LogOut, Lock } from "lucide-react";
+import { Loader2, KeyRound, LogOut, Lock, AlertTriangle } from "lucide-react";
 import { SafeFormModal } from "@/components/SafeFormModal";
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_POLICY_HINT,
+  validateStrongPassword,
+} from "@/lib/passwordPolicy";
 
 interface PasswordModalProps {
   open: boolean;
@@ -44,11 +49,13 @@ export function PasswordModal({
   const handleSave = async () => {
     setErrorMsg("");
     setSuccessMsg("");
-    if (!newPassword.trim()) {
-      setErrorMsg("請輸入新密碼");
+    const trimmed = newPassword.trim();
+    const policyErr = validateStrongPassword(trimmed);
+    if (policyErr) {
+      setErrorMsg(policyErr);
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (trimmed !== confirmPassword.trim()) {
       setErrorMsg("兩次輸入的新密碼不一致");
       return;
     }
@@ -61,7 +68,7 @@ export function PasswordModal({
         body: JSON.stringify({
           mode: "self",
           current_password: currentPassword,
-          new_password: newPassword.trim(),
+          new_password: trimmed,
           clear_password: false,
         }),
       });
@@ -70,7 +77,9 @@ export function PasswordModal({
         setErrorMsg(json.error || "更新失敗");
         return;
       }
-      setSuccessMsg("個人密碼已更新");
+      setSuccessMsg(
+        hasPassword ? "個人密碼已更新" : "個人密碼已設定完成，已自動啟用 30 天保持登入！"
+      );
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -107,6 +116,15 @@ export function PasswordModal({
 
           {!isPublicLocked ? (
             <div className="flex items-center gap-2">
+              {!hasPassword && (
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  稍後再設
+                </button>
+              )}
               <button
                 type="button"
                 disabled={saving || !newPassword.trim()}
@@ -145,6 +163,18 @@ export function PasswordModal({
         </div>
       ) : (
       <div className="space-y-3 text-xs">
+        {!hasPassword && (
+          <div className="rounded-xl border border-amber-400 bg-amber-50/90 p-3 flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+            <div className="space-y-1 text-[11.5px] leading-relaxed text-amber-950">
+              <div className="font-bold">請立即設定您的個人登入密碼</div>
+              <div>
+                目前帳號為免密碼狀態，系統<strong>不會保留登入狀態</strong>（下次重開 APP 需重新輸入姓名並再次提醒）。設定 <strong>{PASSWORD_POLICY_HINT}</strong> 後即可自動保持登入 30 天。
+              </div>
+            </div>
+          </div>
+        )}
+
         {hasPassword && (
           <div>
             <label className="mb-1 block font-semibold">目前密碼</label>
@@ -164,17 +194,22 @@ export function PasswordModal({
           </label>
           <input
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="輸入新密碼"
+            placeholder={`輸入 ${PASSWORD_POLICY_HINT}`}
             className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs"
           />
+          <p className="mt-1 text-[10.5px] text-[var(--muted-foreground)]">
+            規則：{PASSWORD_POLICY_HINT}，不可含空白
+          </p>
         </div>
 
         <div>
           <label className="mb-1 block font-semibold">再次確認新密碼</label>
           <input
             type="password"
+            maxLength={PASSWORD_MAX_LENGTH}
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
             placeholder="再輸入一次新密碼"

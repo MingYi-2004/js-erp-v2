@@ -814,7 +814,7 @@ export async function PATCH(req: NextRequest) {
                 .eq("is_disabled", false)
                 .maybeSingle(),
               supabase
-                .from("product_bom")
+                .from("sku_bom_components")
                 .select("parent_sku")
                 .eq("parent_sku", requestedSku)
                 .limit(1),

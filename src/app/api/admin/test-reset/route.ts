@@ -121,7 +121,7 @@ export async function GET(req: NextRequest) {
       safeCount(supabase, "recurring_po_rules"),
       safeCount(supabase, "internal_messages"),
       safeCount(supabase, "team_memos", true),
-      safeCount(supabase, "audit_logs"),
+      safeCount(supabase, "document_audit_logs"),
     ]);
 
     return NextResponse.json({
@@ -261,7 +261,7 @@ export async function POST(req: NextRequest) {
 
     // 7. 系統稽核紀錄
     if (targets.includes("audit_logs")) {
-      cleared.audit_logs = await deleteAllRows(supabase, "audit_logs");
+      cleared.audit_logs = await deleteAllRows(supabase, "document_audit_logs");
     } else {
       const summaryParts = Object.entries(cleared).map(([k, v]) => `${k}:${v}`);
       await recordAuditLog(supabase, {

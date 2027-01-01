@@ -110,6 +110,9 @@ function isSupplierAllowedApi(pathname: string): boolean {
   if (pathname === "/api/purchase-orders" || pathname.startsWith("/api/purchase-orders/")) {
     return true;
   }
+  if (pathname === "/api/supplier-materials" || pathname.startsWith("/api/supplier-materials/")) {
+    return true;
+  }
   return false;
 }
 

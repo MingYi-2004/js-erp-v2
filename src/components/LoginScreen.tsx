@@ -5,7 +5,7 @@ import { LogIn, Loader2, KeyRound, User } from "lucide-react";
 import type { SessionPayload } from "@/lib/auth";
 
 interface LoginScreenProps {
-  onLoggedIn: (user: SessionPayload) => void;
+  onLoggedIn: (user: SessionPayload, hasPassword?: boolean) => void;
 }
 
 export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
@@ -36,13 +36,14 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
       const json = (await res.json()) as {
         ok?: boolean;
         user?: SessionPayload;
+        hasPassword?: boolean;
         error?: string;
       };
       if (!res.ok || !json.ok || !json.user) {
         setErrorMsg(json.error || "帳號或密碼錯誤");
         return;
       }
-      onLoggedIn(json.user);
+      onLoggedIn(json.user, Boolean(json.hasPassword));
     } catch {
       setErrorMsg("連線失敗，請稍後重試");
     } finally {
@@ -98,15 +99,17 @@ export function LoginScreen({ onLoggedIn }: LoginScreenProps) {
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--secondary-foreground)]">
-            <input
-              type="checkbox"
-              checked={remember}
-              onChange={(e) => setRemember(e.target.checked)}
-              className="rounded border-[var(--border)]"
-            />
-            <span>保持登入 30 天</span>
-          </label>
+          <div className="space-y-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer text-[var(--secondary-foreground)]">
+              <input
+                type="checkbox"
+                checked={remember}
+                onChange={(e) => setRemember(e.target.checked)}
+                className="rounded border-[var(--border)]"
+              />
+              <span>保持登入 30 天（須已設定個人密碼）</span>
+            </label>
+          </div>
 
           {errorMsg && (
             <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs font-semibold text-[var(--error)]">

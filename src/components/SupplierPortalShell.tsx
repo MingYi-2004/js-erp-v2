@@ -86,6 +86,7 @@ export function SupplierPortalShell({
   const [orderTab, setOrderTab] = useState<"open" | "closed">("open");
   const [openTypeTab, setOpenTypeTab] = useState<OpenOrderTypeTab>("all");
   const [materialReadyCount, setMaterialReadyCount] = useState(0);
+  const [livePortalSites, setLivePortalSites] = useState<SiteItem[] | null>(null);
   const [materialRefresh, setMaterialRefresh] = useState(0);
   const [orders, setOrders] = useState<PurchaseOrderItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -105,19 +106,39 @@ export function SupplierPortalShell({
   const loadSupplierOrders = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(
-        `/api/purchase-orders?pendingOnly=false&includeVoided=true&supplier=${encodeURIComponent(
-          supplierName
-        )}`,
-        { cache: "no-store" }
-      );
-      if (res.status === 401) {
+      const [poRes, matRes] = await Promise.all([
+        fetch(
+          `/api/purchase-orders?pendingOnly=false&includeVoided=true&supplier=${encodeURIComponent(
+            supplierName
+          )}`,
+          { cache: "no-store" }
+        ),
+        fetch(
+          `/api/supplier-materials?supplier=${encodeURIComponent(supplierName)}`,
+          { cache: "no-store" }
+        ).catch(() => null),
+      ]);
+      if (poRes.status === 401 || matRes?.status === 401) {
         onLogout?.();
         return;
       }
-      if (!res.ok) return;
-      const json = (await res.json()) as { items?: PurchaseOrderItem[] };
-      setOrders(json.items ?? []);
+      if (poRes.ok) {
+        const json = (await poRes.json()) as { items?: PurchaseOrderItem[] };
+        setOrders(json.items ?? []);
+      }
+      if (matRes && matRes.ok) {
+        const matJson = (await matRes.json()) as {
+          items?: Array<{ status: string; is_voided: boolean }>;
+          sites?: SiteItem[];
+        };
+        const readyCnt = (matJson.items ?? []).filter(
+          (p) => !p.is_voided && p.status === "已備妥待載"
+        ).length;
+        setMaterialReadyCount(readyCnt);
+        if (Array.isArray(matJson.sites) && matJson.sites.length > 0) {
+          setLivePortalSites(matJson.sites);
+        }
+      }
     } finally {
       setLoading(false);
     }
@@ -746,7 +767,7 @@ export function SupplierPortalShell({
               <MaterialPickupPanel
                 mode="supplier"
                 supplierName={supplierName}
-                sites={sites}
+                sites={livePortalSites && livePortalSites.length > 0 ? livePortalSites : sites}
                 isOnline={isOnline}
                 isAdminPreview={isAdminPreview}
                 canConfirmPickup={canConfirmMaterialPickup}
@@ -942,7 +963,7 @@ export function SupplierPortalShell({
               <MaterialPickupPanel
                 mode="supplier"
                 supplierName={supplierName}
-                sites={sites}
+                sites={livePortalSites && livePortalSites.length > 0 ? livePortalSites : sites}
                 isOnline={isOnline}
                 isAdminPreview={isAdminPreview}
                 canConfirmPickup={canConfirmMaterialPickup}

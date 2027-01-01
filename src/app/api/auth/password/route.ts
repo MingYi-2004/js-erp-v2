@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
-import { hashPassword, verifyPassword } from "@/lib/auth";
+import {
+  hashPassword,
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  signSessionToken,
+  verifyPassword,
+} from "@/lib/auth";
+import { validateStrongPassword } from "@/lib/passwordPolicy";
 import { requireAnySession } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
 
@@ -44,10 +51,18 @@ export async function POST(req: NextRequest) {
       const targetRecord = targetRow as Record<string, unknown> | null;
       const targetLabel = String(targetRecord?.[nameCol] || targetId);
 
+      const adminNewPwd = body.new_password?.trim() || "";
+      if (!body.clear_password && adminNewPwd) {
+        const policyErr = validateStrongPassword(adminNewPwd);
+        if (policyErr) {
+          return NextResponse.json({ error: policyErr }, { status: 400 });
+        }
+      }
+
       const nextHash = body.clear_password
         ? null
-        : body.new_password?.trim()
-        ? hashPassword(body.new_password.trim())
+        : adminNewPwd
+        ? hashPassword(adminNewPwd)
         : null;
 
       const { error } = await supabase
@@ -112,6 +127,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const policyErr = validateStrongPassword(trimmedNewPassword);
+    if (policyErr) {
+      return NextResponse.json({ error: policyErr }, { status: 400 });
+    }
+
     if (row.password_hash && !verifyPassword(String(body.current_password ?? ""), row.password_hash)) {
       return NextResponse.json({ error: "目前密碼不正確" }, { status: 401 });
     }
@@ -135,7 +155,22 @@ export async function POST(req: NextRequest) {
       operator_name: session.display_name,
     });
 
-    return NextResponse.json({ ok: true });
+    // 設好密碼後立即升級並續簽 30 天保持登入 Cookie，不須重新登入即可生效
+    const nowMs = Date.now();
+    const upgradedToken = signSessionToken({
+      ...session,
+      iat: nowMs,
+      exp: nowMs + SESSION_MAX_AGE_SECONDS * 1000,
+    });
+    const res = NextResponse.json({ ok: true });
+    res.cookies.set(SESSION_COOKIE_NAME, upgradedToken, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      path: "/",
+      maxAge: SESSION_MAX_AGE_SECONDS,
+    });
+    return res;
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "密碼更新失敗" },

@@ -68,10 +68,23 @@ export async function GET(req: NextRequest) {
     if (supplier) q = q.eq("supplier_name", supplier);
     if (!includeVoided || isSupplier) q = q.eq("is_voided", false);
 
-    const { data, error } = await q;
+    const [pickupRes, sitesRes] = await Promise.all([
+      q,
+      supabase
+        .from("sites")
+        .select("code, name, site_type, color_theme, sort_order, is_active, production_lines, is_default_accessory")
+        .eq("is_active", true)
+        .order("sort_order", { ascending: true }),
+    ]);
+
+    const { data, error } = pickupRes;
     if (error) {
       if (isMissingTableError(error.message)) {
-        return NextResponse.json({ items: [], migrationRequired: true });
+        return NextResponse.json({
+          items: [],
+          sites: sitesRes.data ?? [],
+          migrationRequired: true,
+        });
       }
       return NextResponse.json({ error: error.message, items: [] }, { status: 500 });
     }
@@ -82,7 +95,11 @@ export async function GET(req: NextRequest) {
       internal_note: isSupplier ? "" : String(row.internal_note || ""),
     }));
 
-    return NextResponse.json({ items, migrationRequired: false });
+    return NextResponse.json({
+      items,
+      sites: sitesRes.data ?? [],
+      migrationRequired: false,
+    });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "讀取待載原料失敗", items: [] },
@@ -545,9 +562,14 @@ export async function PATCH(req: NextRequest) {
           updated_at: nowIso,
         })
         .eq("id", id)
+        .eq("status", "備料中")
+        .eq("is_voided", false)
         .select("*")
-        .single();
+        .maybeSingle();
       if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+      if (!updated) {
+        return NextResponse.json({ error: "狀態已被其他操作更新，請重新整理" }, { status: 409 });
+      }
 
       await recordAuditLog(supabase, {
         ref_type: "po",
@@ -575,9 +597,14 @@ export async function PATCH(req: NextRequest) {
           updated_at: nowIso,
         })
         .eq("id", id)
+        .eq("status", "已備妥待載")
+        .eq("is_voided", false)
         .select("*")
-        .single();
+        .maybeSingle();
       if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
+      if (!updated) {
+        return NextResponse.json({ error: "狀態已被其他操作更新，請重新整理" }, { status: 409 });
+      }
 
       await recordAuditLog(supabase, {
         ref_type: "po",
@@ -597,13 +624,35 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: `目前狀態為「${pickup.status}」，須先備妥才可載走結案` }, { status: 409 });
       }
 
-      // 針對勾選扣庫存的非板料原料／另件，執行原子扣除廠房庫存並記錄異動
+      // CAS 原子樂觀鎖：先搶占「已備妥待載 → 已載走結案」狀態，徹底杜絕雙人同時按或連點重複扣庫存
+      const { data: claimed, error: claimErr } = await supabase
+        .from("supplier_material_pickups")
+        .update({
+          status: "已載走結案",
+          picked_up_at: nowIso,
+          picked_up_by: actorName,
+          updated_at: nowIso,
+        })
+        .eq("id", id)
+        .eq("status", "已備妥待載")
+        .eq("is_voided", false)
+        .select("*")
+        .maybeSingle();
+      if (claimErr) return NextResponse.json({ error: claimErr.message }, { status: 500 });
+      if (!claimed) {
+        return NextResponse.json(
+          { error: "此待載原料單已由他人完成結案或狀態已變更，請重新整理" },
+          { status: 409 }
+        );
+      }
+
+      // 針對勾選扣庫存的非板料原料／另件，執行原子扣除廠房庫存並記錄異動（失敗時自動回補已扣項目並還原狀態）
       const nextLines: StoredPickupLine[] = [];
+      const deductedDone: Array<{ sku: string; qty: number; cond: string; color: string; idx: number }> = [];
       const deductedLogs: string[] = [];
       for (let idx = 0; idx < storedLines.length; idx++) {
         const line = { ...storedLines[idx] };
         if (!line.is_sheet && line.deduct_stock && !line.stock_deducted) {
-          // 優先扣除該廠現有正庫存對應之狀態／色號，無則預設「成品 / 無」
           const { data: balRows } = await supabase
             .from("inventory_balances")
             .select("stock_condition, color_code, on_hand_qty")
@@ -627,17 +676,42 @@ export async function PATCH(req: NextRequest) {
             p_ref_type: "MANUAL",
             p_ref_id: pickup.id,
             p_note: `待載原料載走扣帳（${pickup.pickup_no} · ${pickup.supplier_name}）`,
-            p_idempotency_key: `mp_deduct_${pickup.id}_${idx}_${Date.now()}`,
+            p_idempotency_key: `mp_deduct_${pickup.id}_${idx}_${nowIso}`,
           });
           if (rpcRes.error) {
+            for (const prevDone of deductedDone) {
+              await supabase.rpc("exec_stock_movement", {
+                p_sku: prevDone.sku,
+                p_site_code: pickup.site_code,
+                p_action: "入庫",
+                p_delta_qty: Math.abs(prevDone.qty),
+                p_operator_name: actorName,
+                p_stock_condition: prevDone.cond,
+                p_color_code: prevDone.color,
+                p_ref_type: "MANUAL",
+                p_ref_id: pickup.id,
+                p_note: `待載原料扣帳失敗自動回補（${pickup.pickup_no}）`,
+                p_idempotency_key: `mp_deduct_rb_${pickup.id}_${prevDone.idx}_${nowIso}`,
+              });
+            }
+            await supabase
+              .from("supplier_material_pickups")
+              .update({
+                status: "已備妥待載",
+                picked_up_at: null,
+                picked_up_by: null,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", id);
             return NextResponse.json(
-              { error: `扣除「${line.sku}」庫存失敗：${rpcRes.error.message}` },
+              { error: `扣除「${line.sku}」庫存失敗（已自動回滾）：${rpcRes.error.message}` },
               { status: 500 }
             );
           }
           line.stock_deducted = true;
           line.deducted_condition = cond;
           line.deducted_color = color;
+          deductedDone.push({ sku: line.sku, qty: line.qty, cond, color, idx });
           deductedLogs.push(`${line.sku} -${line.qty} ${line.unit}`);
         }
         nextLines.push(line);
@@ -646,10 +720,7 @@ export async function PATCH(req: NextRequest) {
       const { data: updated, error: updErr } = await supabase
         .from("supplier_material_pickups")
         .update({
-          status: "已載走結案",
           items: nextLines,
-          picked_up_at: nowIso,
-          picked_up_by: actorName,
           updated_at: nowIso,
         })
         .eq("id", id)
@@ -679,8 +750,31 @@ export async function PATCH(req: NextRequest) {
         return NextResponse.json({ error: `目前狀態為「${pickup.status}」，無法退回待載狀態` }, { status: 409 });
       }
 
-      // 若原先載走結案時有扣除庫存，退回時自動原量回補
+      // CAS 原子樂觀鎖：先搶占「已載走結案 → 已備妥待載」，杜絕併發退回重複補庫存
+      const { data: claimed, error: claimErr } = await supabase
+        .from("supplier_material_pickups")
+        .update({
+          status: "已備妥待載",
+          picked_up_at: null,
+          picked_up_by: null,
+          updated_at: nowIso,
+        })
+        .eq("id", id)
+        .eq("status", "已載走結案")
+        .eq("is_voided", false)
+        .select("*")
+        .maybeSingle();
+      if (claimErr) return NextResponse.json({ error: claimErr.message }, { status: 500 });
+      if (!claimed) {
+        return NextResponse.json(
+          { error: "此單已被他人退回或狀態已變更，請重新整理" },
+          { status: 409 }
+        );
+      }
+
+      // 若原先載走結案時有扣除庫存，退回時自動原量回補（失敗時自動還原已補項目與結案狀態）
       const nextLines: StoredPickupLine[] = [];
+      const restoredDone: Array<{ sku: string; qty: number; cond: string; color: string; idx: number }> = [];
       const restoredLogs: string[] = [];
       for (let idx = 0; idx < storedLines.length; idx++) {
         const line = { ...storedLines[idx] };
@@ -698,15 +792,40 @@ export async function PATCH(req: NextRequest) {
             p_ref_type: "MANUAL",
             p_ref_id: pickup.id,
             p_note: `待載原料退回上一步回補（${pickup.pickup_no} · ${pickup.supplier_name}）`,
-            p_idempotency_key: `mp_restore_${pickup.id}_${idx}_${Date.now()}`,
+            p_idempotency_key: `mp_restore_${pickup.id}_${idx}_${nowIso}`,
           });
           if (rpcRes.error) {
+            for (const prevDone of restoredDone) {
+              await supabase.rpc("exec_stock_movement", {
+                p_sku: prevDone.sku,
+                p_site_code: pickup.site_code,
+                p_action: "出貨",
+                p_delta_qty: -Math.abs(prevDone.qty),
+                p_operator_name: actorName,
+                p_stock_condition: prevDone.cond,
+                p_color_code: prevDone.color,
+                p_ref_type: "MANUAL",
+                p_ref_id: pickup.id,
+                p_note: `待載原料退回失敗自動還原（${pickup.pickup_no}）`,
+                p_idempotency_key: `mp_restore_rb_${pickup.id}_${prevDone.idx}_${nowIso}`,
+              });
+            }
+            await supabase
+              .from("supplier_material_pickups")
+              .update({
+                status: "已載走結案",
+                picked_up_at: pickup.picked_up_at,
+                picked_up_by: pickup.picked_up_by,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", id);
             return NextResponse.json(
-              { error: `回補「${line.sku}」庫存失敗：${rpcRes.error.message}` },
+              { error: `回補「${line.sku}」庫存失敗（已自動還原）：${rpcRes.error.message}` },
               { status: 500 }
             );
           }
           line.stock_deducted = false;
+          restoredDone.push({ sku: line.sku, qty: line.qty, cond, color, idx });
           restoredLogs.push(`${line.sku} +${line.qty} ${line.unit}`);
         }
         nextLines.push(line);
@@ -715,10 +834,7 @@ export async function PATCH(req: NextRequest) {
       const { data: updated, error: updErr } = await supabase
         .from("supplier_material_pickups")
         .update({
-          status: "已備妥待載",
           items: nextLines,
-          picked_up_at: null,
-          picked_up_by: null,
           updated_at: nowIso,
         })
         .eq("id", id)

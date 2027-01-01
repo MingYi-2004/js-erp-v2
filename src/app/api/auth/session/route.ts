@@ -90,16 +90,33 @@ export async function GET(req: NextRequest) {
         return res;
       }
 
-      return NextResponse.json({
+      const supplierHasPassword = Boolean(sup.password_hash);
+      const supplierUser: SessionPayload = {
+        ...session,
+        display_name: String(sup.contact_name || "").trim() || sup.name,
+        supplier_name: sup.name,
+        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
+      };
+      const res = NextResponse.json({
         authenticated: true,
-        user: {
-          ...session,
-          display_name: String(sup.contact_name || "").trim() || sup.name,
-          supplier_name: sup.name,
-          can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
-        },
-        hasPassword: Boolean(sup.password_hash),
+        user: supplierUser,
+        hasPassword: supplierHasPassword,
       });
+      // 若協力廠尚未設密碼卻持有舊版 30 天長效 Cookie，立即降級為單次工作階段 Cookie
+      if (!supplierHasPassword && session.exp - (session.iat ?? 0) > 14 * 60 * 60 * 1000) {
+        const nowMs = Date.now();
+        res.cookies.set(
+          SESSION_COOKIE_NAME,
+          signSessionToken({ ...supplierUser, iat: nowMs, exp: nowMs + 12 * 60 * 60 * 1000 }),
+          {
+            httpOnly: true,
+            sameSite: "lax",
+            secure: process.env.NODE_ENV === "production",
+            path: "/",
+          }
+        );
+      }
+      return res;
     }
 
     const { data: liveMember } = await supabase
@@ -187,20 +204,40 @@ export async function GET(req: NextRequest) {
         : ["catalog", "calendar", "comms"],
     };
 
+    const staffHasPassword = Boolean(liveMember.password_hash);
+    const isPublicKiosk = String(liveMember.display_name || "").trim() === "靖聖金屬";
+    const needsDowngradeSessionOnly =
+      !staffHasPassword &&
+      !isPublicKiosk &&
+      session.exp - (session.iat ?? 0) > 14 * 60 * 60 * 1000;
+
     const res = NextResponse.json({
       authenticated: true,
       user: refreshedUser,
-      hasPassword: Boolean(liveMember.password_hash),
+      hasPassword: staffHasPassword,
     });
-    // 若 is_admin 狀態與舊 Cookie 不同，自動同步最新簽章 Cookie
-    if (Boolean(session.is_admin) !== isAdmin) {
+    // 若尚未設密碼卻持有舊版 30 天長效 Cookie，立即降級為單次工作階段 Cookie（下次重開須重登）
+    if (needsDowngradeSessionOnly) {
+      const nowMs = Date.now();
+      res.cookies.set(
+        SESSION_COOKIE_NAME,
+        signSessionToken({ ...refreshedUser, iat: nowMs, exp: nowMs + 12 * 60 * 60 * 1000 }),
+        {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          path: "/",
+        }
+      );
+    } else if (Boolean(session.is_admin) !== isAdmin) {
+      // 若 is_admin 狀態與舊 Cookie 不同，自動同步最新簽章 Cookie
       const remainingSec = Math.max(60, Math.floor((session.exp - Date.now()) / 1000));
       res.cookies.set(SESSION_COOKIE_NAME, signSessionToken(refreshedUser), {
         httpOnly: true,
         sameSite: "lax",
         secure: process.env.NODE_ENV === "production",
         path: "/",
-        maxAge: remainingSec,
+        ...(staffHasPassword || isPublicKiosk ? { maxAge: remainingSec } : {}),
       });
     }
     return res;
@@ -238,8 +275,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "請輸入姓名或帳號" }, { status: 400 });
     }
 
+    const supabase = getSupabaseServerClient();
     const clientIp = getClientIp(req);
-    const lockCheck = checkLoginLock(clientIp, name);
+    const lockCheck = await checkLoginLock(supabase, clientIp, name);
     if (lockCheck.locked) {
       const mins = Math.max(1, Math.ceil(lockCheck.retryAfterSec / 60));
       return NextResponse.json(
@@ -251,10 +289,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = getSupabaseServerClient();
     const nowMs = Date.now();
-    const exp = nowMs + (remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
     let payload: SessionPayload | null = null;
+    let accountHasPassword = false;
 
     // 單一入口自動判別：
     // 1. 優先比對內部同仁 display_name
@@ -282,6 +319,10 @@ export async function POST(req: NextRequest) {
       null;
 
     if (member && verifyPassword(password, member.password_hash)) {
+      accountHasPassword = Boolean(member.password_hash);
+      const isPublicKiosk = String(member.display_name || "").trim() === "靖聖金屬";
+      const canPersist30d = remember && (accountHasPassword || isPublicKiosk);
+      const exp = nowMs + (canPersist30d ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
       let deptName = "未分配";
       if (member.department_id) {
         const { data: dept } = await supabase
@@ -337,6 +378,9 @@ export async function POST(req: NextRequest) {
         exp,
       };
     } else if (sup && verifyPassword(password, (sup.password_hash as string | null | undefined) ?? null)) {
+      accountHasPassword = Boolean(sup.password_hash);
+      const canPersist30d = remember && accountHasPassword;
+      const exp = nowMs + (canPersist30d ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
       const supName = String(sup.name || "");
       const supContact = String(sup.contact_name || "").trim();
       payload = {
@@ -375,7 +419,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (!payload) {
-      const fail = recordLoginFailure(clientIp, name);
+      const fail = await recordLoginFailure(supabase, clientIp, name);
       if (fail.newlyLocked) {
         await recordAuditLog(supabase, {
           ref_type: "system",
@@ -393,16 +437,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "帳號或密碼錯誤" }, { status: 401 });
     }
 
-    clearLoginFailures(clientIp, name);
+    await clearLoginFailures(supabase, clientIp, name);
+
+    const isPublicKiosk = payload.display_name.trim() === "靖聖金屬";
+    // 尚未設定個人密碼的帳號不予寫入 30 天持久 Cookie，改發瀏覽器工作階段 Cookie（關閉 APP／瀏覽器後下次重開自動跳回登入畫面）
+    const shouldPersist = remember && (accountHasPassword || isPublicKiosk);
 
     const token = signSessionToken(payload);
-    const res = NextResponse.json({ ok: true, user: payload });
+    const res = NextResponse.json({
+      ok: true,
+      user: payload,
+      hasPassword: accountHasPassword,
+    });
     res.cookies.set(SESSION_COOKIE_NAME, token, {
       httpOnly: true,
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: remember ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60,
+      ...(shouldPersist ? { maxAge: SESSION_MAX_AGE_SECONDS } : {}),
     });
     return res;
   } catch (err) {

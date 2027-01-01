@@ -150,10 +150,13 @@ export function MaterialPickupPanel({
   onChanged,
   onUnauthorized,
 }: MaterialPickupPanelProps) {
-  const activeSites = useMemo(
-    () => (sites && sites.length > 0 ? sites.filter((s) => s.is_active) : DEFAULT_SITES),
-    [sites]
-  );
+  const [fetchedSites, setFetchedSites] = useState<SiteItem[] | null>(null);
+  const activeSites = useMemo(() => {
+    if (fetchedSites && fetchedSites.length > 0) {
+      return fetchedSites.filter((s) => s.is_active);
+    }
+    return sites && sites.length > 0 ? sites.filter((s) => s.is_active) : DEFAULT_SITES;
+  }, [fetchedSites, sites]);
   const activeSuppliers = useMemo(
     () => suppliers.filter((s) => s.is_active),
     [suppliers]
@@ -209,6 +212,7 @@ export function MaterialPickupPanel({
       }
       const json = (await res.json()) as {
         items?: SupplierMaterialPickupItem[];
+        sites?: SiteItem[];
         migrationRequired?: boolean;
         error?: string;
       };
@@ -217,6 +221,9 @@ export function MaterialPickupPanel({
       }
       const list = json.items ?? [];
       setItems(list);
+      if (Array.isArray(json.sites) && json.sites.length > 0) {
+        setFetchedSites(json.sites);
+      }
       setMigrationRequired(Boolean(json.migrationRequired));
       hasLoadedRef.current = true;
     } catch (err) {

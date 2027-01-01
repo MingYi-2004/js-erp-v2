@@ -117,7 +117,10 @@ export function SuppliersPanel({
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
   const [activeTypeTab, setActiveTypeTab] = useState<ActiveOrderTypeTab>("all");
   const [recurringDueCount, setRecurringDueCount] = useState(0);
-  const [materialActiveCount, setMaterialActiveCount] = useState(0);
+  const [materialSummaryItems, setMaterialSummaryItems] = useState<
+    Array<{ supplier_name: string; status: string; is_voided: boolean }>
+  >([]);
+  const [materialActiveCountOverride, setMaterialActiveCountOverride] = useState<number | null>(null);
   const [materialModalOpen, setMaterialModalOpen] = useState(false);
   const [materialRefreshSignal, setMaterialRefreshSignal] = useState(0);
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
@@ -165,10 +168,11 @@ export function SuppliersPanel({
       const poUrl = historyMonthParam
         ? `/api/purchase-orders?pendingOnly=false&includeVoided=true&month=${encodeURIComponent(historyMonthParam)}`
         : "/api/purchase-orders?pendingOnly=false&includeVoided=true";
-      const [poRes, supRes, recRes] = await Promise.all([
+      const [poRes, supRes, recRes, matRes] = await Promise.all([
         fetch(poUrl, { cache: "no-store" }),
         fetch("/api/suppliers?includeInactive=true", { cache: "no-store" }),
         fetch("/api/recurring-po", { cache: "no-store" }).catch(() => null),
+        fetch("/api/supplier-materials", { cache: "no-store" }).catch(() => null),
       ]);
       const poJson = (await poRes.json()) as { items?: PurchaseOrderItem[]; error?: string };
       const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
@@ -178,6 +182,13 @@ export function SuppliersPanel({
       if (recRes && recRes.ok) {
         const recJson = (await recRes.json()) as { dueCount?: number };
         setRecurringDueCount(recJson.dueCount ?? 0);
+      }
+      if (matRes && matRes.ok) {
+        const matJson = (await matRes.json()) as {
+          items?: Array<{ supplier_name: string; status: string; is_voided: boolean }>;
+        };
+        setMaterialSummaryItems(matJson.items ?? []);
+        setMaterialActiveCountOverride(null);
       }
       hasLoadedRef.current = true;
     } catch (err) {
@@ -278,6 +289,17 @@ export function SuppliersPanel({
       ),
     [voidedGroupsAll, historyPeriod]
   );
+
+  const materialActiveCount = useMemo(() => {
+    if (subTab === "materials" && materialActiveCountOverride !== null) {
+      return materialActiveCountOverride;
+    }
+    return materialSummaryItems.filter((p) => {
+      if (p.is_voided || p.status === "已載走結案") return false;
+      if (supplierFilter && p.supplier_name !== supplierFilter) return false;
+      return true;
+    }).length;
+  }, [subTab, materialActiveCountOverride, materialSummaryItems, supplierFilter]);
 
   const supplierFolderTabs = useMemo<FolderTabItem<SupplierSubTab>[]>(
     () => [
@@ -712,7 +734,7 @@ export function SuppliersPanel({
             createOpen={materialModalOpen}
             onCloseCreate={() => setMaterialModalOpen(false)}
             refreshSignal={refreshSignal + materialRefreshSignal}
-            onCountChange={(activeCnt) => setMaterialActiveCount(activeCnt)}
+            onCountChange={(activeCnt) => setMaterialActiveCountOverride(activeCnt)}
             onChanged={() => {
               onChanged();
               void loadData();
@@ -1046,7 +1068,7 @@ export function SuppliersPanel({
             isOnline={isOnline}
             canCreate={false}
             refreshSignal={refreshSignal + materialRefreshSignal}
-            onCountChange={(activeCnt) => setMaterialActiveCount(activeCnt)}
+            onCountChange={(activeCnt) => setMaterialActiveCountOverride(activeCnt)}
           />
         </div>
       )}

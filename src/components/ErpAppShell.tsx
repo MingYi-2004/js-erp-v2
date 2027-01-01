@@ -331,7 +331,9 @@ export function ErpAppShell() {
   const [authLoading, setAuthLoading] = useState(true);
   const [sessionUser, setSessionUser] = useState<SessionPayload | null>(null);
   const [currentAccountHasPassword, setCurrentAccountHasPassword] = useState(false);
+  const [passwordStatusReady, setPasswordStatusReady] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const promptedNoPwdUserRef = useRef<string | null>(null);
   const isPhoneDevice = useIsPhoneDevice();
 
   // 廠房庫存／產編右側詳情卡片順序（PC／平板可自由拖拉調整並個人記憶；手機維持固定預設順序）
@@ -995,6 +997,7 @@ export function ErpAppShell() {
         JSON.stringify(prev) === JSON.stringify(nextUser) ? prev : nextUser
       );
       setCurrentAccountHasPassword(Boolean(json.hasPassword));
+      setPasswordStatusReady(Boolean(nextUser));
     } catch {
       // ignore
     } finally {
@@ -1005,6 +1008,22 @@ export function ErpAppShell() {
   useEffect(() => {
     void refreshAuthSession();
   }, [refreshAuthSession, orgRefreshSignal]);
+
+  // 尚未設定個人密碼的同事與協力廠（排除公用帳號「靖聖金屬」）：每次上線自動跳出密碼設定提醒
+  useEffect(() => {
+    if (!sessionUser || !passwordStatusReady) return;
+    const displayName = (sessionUser.display_name || "").trim();
+    if (!displayName || displayName === "靖聖金屬") return;
+    if (currentAccountHasPassword) {
+      promptedNoPwdUserRef.current = null;
+      return;
+    }
+    const userKey = `${sessionUser.kind}:${sessionUser.id}`;
+    if (promptedNoPwdUserRef.current !== userKey) {
+      promptedNoPwdUserRef.current = userKey;
+      setPasswordModalOpen(true);
+    }
+  }, [sessionUser, passwordStatusReady, currentAccountHasPassword]);
 
   const sessionUserId = sessionUser?.id ?? null;
   const sessionUserKind = sessionUser?.kind ?? null;
@@ -1023,6 +1042,10 @@ export function ErpAppShell() {
     await fetch("/api/auth/session", { method: "DELETE" });
     setSupplierPortalName(null);
     setSessionUser(null);
+    setCurrentAccountHasPassword(false);
+    setPasswordStatusReady(false);
+    promptedNoPwdUserRef.current = null;
+    setPasswordModalOpen(false);
     setSelectedItem(null);
     setSelectedInvItem(null);
     setSelectedReservation(null);
@@ -4754,8 +4777,13 @@ export function ErpAppShell() {
   if (!sessionUser) {
     return (
       <LoginScreen
-        onLoggedIn={(user) => {
+        onLoggedIn={(user, hasPwd) => {
+          promptedNoPwdUserRef.current = null;
           setSessionUser(user);
+          if (typeof hasPwd === "boolean") {
+            setCurrentAccountHasPassword(hasPwd);
+            setPasswordStatusReady(true);
+          }
           void refreshAuthSession();
         }}
       />
