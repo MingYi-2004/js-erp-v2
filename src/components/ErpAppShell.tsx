@@ -483,6 +483,7 @@ export function ErpAppShell() {
   const [selectedPickup, setSelectedPickup] = useState<PickupSchedule | null>(null);
   const [reservationHistory, setReservationHistory] = useState<TransactionItem[]>([]);
   const [commsInitialTab, setCommsInitialTab] = useState<"messages" | "memos">("messages");
+  const [commsInitialTabNonce, setCommsInitialTabNonce] = useState(0);
   const [liveStaff, setLiveStaff] = useState<StaffMemberItem[]>([]);
   const [dispatchAssignments, setDispatchAssignments] = useState<DispatchAssignmentItem[]>([]);
   const [liveSites, setLiveSites] = useState<SiteItem[]>(DEFAULT_SITES);
@@ -4868,6 +4869,7 @@ export function ErpAppShell() {
               type="button"
               onClick={() => {
                 setCommsInitialTab("messages");
+                setCommsInitialTabNonce((n) => n + 1);
                 setActiveTab("comms");
               }}
               className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] hover:bg-[var(--secondary)]"
@@ -4882,6 +4884,7 @@ export function ErpAppShell() {
               type="button"
               onClick={() => {
                 setCommsInitialTab("memos");
+                setCommsInitialTabNonce((n) => n + 1);
                 setActiveTab("comms");
               }}
               className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] hover:bg-[var(--secondary)]"
@@ -5599,6 +5602,7 @@ export function ErpAppShell() {
                 isAdmin={isAdminAccount}
                 initialStaff={liveStaff}
                 initialSubTab={commsInitialTab}
+                initialSubTabSignal={commsInitialTabNonce}
                 refreshSignal={commsRefreshSignal + orgRefreshSignal}
                 onChanged={() => {
                   refreshSummaryCounts();
@@ -5792,6 +5796,7 @@ export function ErpAppShell() {
                   type="button"
                   onClick={() => {
                     setCommsInitialTab("messages");
+                    setCommsInitialTabNonce((n) => n + 1);
                     setActiveTab("comms");
                     setMobileNavOpen(false);
                     setEditingQuickBar(false);
@@ -5808,6 +5813,7 @@ export function ErpAppShell() {
                   type="button"
                   onClick={() => {
                     setCommsInitialTab("memos");
+                    setCommsInitialTabNonce((n) => n + 1);
                     setActiveTab("comms");
                     setMobileNavOpen(false);
                     setEditingQuickBar(false);

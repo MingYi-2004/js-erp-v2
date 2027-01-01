@@ -19,6 +19,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { DatePickerInput } from "@/components/DatePickerInput";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { CommsRecipientInput } from "@/components/CommsRecipientInput";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { detectIsPcBrowser } from "@/lib/deviceCheck";
 import { formatShortTime } from "@/lib/taiwanTime";
 import {
@@ -44,6 +45,8 @@ import type {
 } from "@/types/erp";
 
 type CommsTab = "messages" | "memos";
+type MsgSubTab = "all" | "inbox" | "sent" | "history";
+type MemoSubTab = "active" | "history";
 
 const TIME_PERIODS = ["不限", "上午", "下午", "指定時間"] as const;
 
@@ -53,6 +56,7 @@ interface CommsPanelProps {
   isAdmin?: boolean;
   initialStaff?: StaffMemberItem[];
   initialSubTab?: CommsTab;
+  initialSubTabSignal?: number;
   refreshSignal: number;
   onChanged: () => void;
 }
@@ -63,6 +67,7 @@ export function CommsPanel({
   isAdmin = false,
   initialStaff,
   initialSubTab = "messages",
+  initialSubTabSignal = 0,
   refreshSignal,
   onChanged,
 }: CommsPanelProps) {
@@ -80,9 +85,14 @@ export function CommsPanel({
 
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
-  const [showDone, setShowDone] = useState(false);
-  const [msgScope, setMsgScope] = useState<"all" | "inbox" | "sent">("all");
-  const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
+  const [msgTab, setMsgTab] = useState<MsgSubTab>("all");
+  const [memoTab, setMemoTab] = useState<MemoSubTab>("active");
+  const [msgHistoryPeriod, setMsgHistoryPeriod] = useState<HistoryPeriodState>(
+    createDefaultHistoryPeriod
+  );
+  const [memoHistoryPeriod, setMemoHistoryPeriod] = useState<HistoryPeriodState>(
+    createDefaultHistoryPeriod
+  );
 
   // 合併彈窗：通聯與備忘可於頂部隨時切換
   const [composerOpen, setComposerOpen] = useState(false);
@@ -111,7 +121,12 @@ export function CommsPanel({
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (initialSubTab === "messages") {
+      setMsgTab("all");
+    } else {
+      setMemoTab("active");
+    }
+  }, [initialSubTab, initialSubTabSignal]);
 
   const hasLoadedRef = useRef(false);
 
@@ -184,58 +199,56 @@ export function CommsPanel({
     if (!detectIsPcBrowser()) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
-      if (subTab !== "messages" || showDone || composerOpen) return;
+      if (subTab !== "messages" || msgTab === "history" || composerOpen) return;
       void loadData();
     }, 2 * 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [loadData, subTab, showDone, composerOpen]);
+  }, [loadData, subTab, msgTab, composerOpen]);
 
   const filteredMessagesAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
+    const isHistory = msgTab === "history";
     return messages.filter((m) => {
       const doneForMe = isMessageDoneForUser(m, operatorName);
-      if (showDone ? !doneForMe : doneForMe) return false;
-      if (!showDone) {
+      if (isHistory ? !doneForMe : doneForMe) return false;
+      if (!isHistory) {
         const isInbox = isMessageInboxForUser(m, operatorName);
-        if (msgScope === "inbox" && !isInbox) return false;
-        if (msgScope === "sent" && isInbox) return false;
+        if (msgTab === "inbox" && !isInbox) return false;
+        if (msgTab === "sent" && isInbox) return false;
       }
       if (!kw) return true;
       const hay = `${m.sender_name} ${m.recipient_name} ${m.content} ${m.ref_label || ""}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [messages, msgScope, operatorName, q, showDone]);
+  }, [messages, msgTab, operatorName, q]);
 
   const filteredMessages = useMemo(
     () =>
-      filteredMessagesAll.filter((m) =>
-        !showDone || isDateInHistoryPeriod(m.created_at, historyPeriod)
+      filteredMessagesAll.filter(
+        (m) => msgTab !== "history" || isDateInHistoryPeriod(m.created_at, msgHistoryPeriod)
       ),
-    [filteredMessagesAll, historyPeriod, showDone]
+    [filteredMessagesAll, msgHistoryPeriod, msgTab]
   );
 
   const filteredMemosAll = useMemo(() => {
     const kw = q.trim().toLowerCase();
+    const isHistory = memoTab === "history";
     return memos.filter((n) => {
-      if (showDone ? !n.is_done : n.is_done) return false;
+      if (isHistory ? !n.is_done : n.is_done) return false;
       if (!kw) return true;
       const hay = `${n.title} ${n.content}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [memos, q, showDone]);
+  }, [memos, memoTab, q]);
 
   const filteredMemos = useMemo(
     () =>
-      filteredMemosAll.filter((n) =>
-        !showDone || isDateInHistoryPeriod(n.created_at, historyPeriod)
+      filteredMemosAll.filter(
+        (n) => memoTab !== "history" || isDateInHistoryPeriod(n.created_at, memoHistoryPeriod)
       ),
-    [filteredMemosAll, historyPeriod, showDone]
+    [filteredMemosAll, memoHistoryPeriod, memoTab]
   );
 
-  const openCountMsgs = useMemo(
-    () => messages.filter((m) => !isMessageDoneForUser(m, operatorName)).length,
-    [messages, operatorName]
-  );
   const inboxOpenCount = useMemo(
     () =>
       messages.filter(
@@ -256,6 +269,42 @@ export function CommsPanel({
     [messages, operatorName]
   );
   const doneCountMemos = useMemo(() => memos.filter((n) => n.is_done).length, [memos]);
+
+  const outerFolderTabs = useMemo<FolderTabItem<CommsTab>[]>(
+    () => [
+      {
+        id: "messages",
+        label: "同事通聯",
+        count: inboxOpenCount,
+        dotClass: "bg-[var(--primary)]",
+      },
+      {
+        id: "memos",
+        label: "個人備忘錄",
+        count: openCountMemos,
+        dotClass: "bg-[#F59E0B]",
+      },
+    ],
+    [inboxOpenCount, openCountMemos]
+  );
+
+  const msgInnerTabs = useMemo<FolderTabItem<MsgSubTab>[]>(
+    () => [
+      { id: "all", label: "全部" },
+      { id: "inbox", label: "接收待辦", count: inboxOpenCount, dotClass: "bg-[var(--error)]" },
+      { id: "sent", label: "通聯追蹤", count: sentOpenCount, dotClass: "bg-[#2563EB]" },
+      { id: "history", label: "歷史紀錄", count: doneCountMsgs, dotClass: "bg-[#94A3B8]" },
+    ],
+    [inboxOpenCount, sentOpenCount, doneCountMsgs]
+  );
+
+  const memoInnerTabs = useMemo<FolderTabItem<MemoSubTab>[]>(
+    () => [
+      { id: "active", label: "備忘錄事件", count: openCountMemos, dotClass: "bg-[#F59E0B]" },
+      { id: "history", label: "歷史紀錄", count: doneCountMemos, dotClass: "bg-[#94A3B8]" },
+    ],
+    [openCountMemos, doneCountMemos]
+  );
 
   const staffOptions = useMemo(
     () =>
@@ -334,6 +383,7 @@ export function CommsPanel({
       }
       setComposerOpen(false);
       setSubTab("messages");
+      setMsgTab((prev) => (prev === "history" || prev === "inbox" ? "all" : prev));
       onChanged();
       void loadData();
     } catch {
@@ -394,6 +444,7 @@ export function CommsPanel({
       }
       setComposerOpen(false);
       setSubTab("memos");
+      setMemoTab("active");
       onChanged();
       void loadData();
     } catch {
@@ -506,11 +557,10 @@ export function CommsPanel({
         </div>
       )}
 
-      {/* 頂部書籤列與搜尋（手機緊貼頂部固定＋實底遮罩；電腦維持單排） */}
+      {/* 頂部工具列：手機單排搜尋欄（下方懸浮新增鈕）；電腦單排搜尋欄 ＋ 新增鈕 */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-        <div className="flex items-center gap-1.5 md:contents">
-          <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-1.5 md:gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
@@ -524,401 +574,338 @@ export function CommsPanel({
           <button
             type="button"
             onClick={() => openComposer(subTab)}
-            className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+            className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
           >
             <Plus className="h-3.5 w-3.5" />
             {subTab === "messages" ? "發送通聯" : "新增備忘"}
           </button>
         </div>
-
-        <div className="flex items-center justify-between gap-1.5 md:contents">
-          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
-            <button
-              type="button"
-              onClick={() => setSubTab("messages")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                subTab === "messages"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">
-                通聯 ({showDone ? doneCountMsgs : inboxOpenCount})
-              </span>
-              <span className="hidden md:inline">
-                {showDone ? `通聯歷史 (${doneCountMsgs})` : `同事通聯 (${inboxOpenCount})`}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("memos")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                subTab === "memos"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">
-                備忘 ({showDone ? doneCountMemos : openCountMemos})
-              </span>
-              <span className="hidden md:inline">
-                {showDone ? `備忘歷史 (${doneCountMemos})` : `個人備忘錄 (${openCountMemos})`}
-              </span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowDone((v) => !v)}
-            className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center rounded-lg border px-2 md:px-2.5 text-xs font-semibold md:order-3 transition-colors ${
-              showDone
-                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
-            }`}
-          >
-            {showDone ? "返回待處理" : "歷史紀錄"}
-          </button>
-        </div>
-      </div>
       </div>
 
-      {/* 待處理通聯子篩選：清楚區分「收到的待辦」與「我發出的追蹤」 */}
-      {subTab === "messages" && !showDone && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setMsgScope("all")}
-            className={`h-7 whitespace-nowrap inline-flex items-center rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-              msgScope === "all"
-                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            全部 ({openCountMsgs})
-          </button>
-          <button
-            type="button"
-            onClick={() => setMsgScope("inbox")}
-            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-              msgScope === "inbox"
-                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            收到的待辦 ({inboxOpenCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setMsgScope("sent")}
-            className={`h-7 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors ${
-              msgScope === "sent"
-                ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
-                : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-            }`}
-          >
-            我發出的追蹤 ({sentOpenCount})
-          </button>
-        </div>
-      )}
-
-      {/* 顯示已完成時：預設顯示近 2 個月已完成紀錄，可切換年月調出舊紀錄 */}
-      {showDone && (
-        <HistoryPeriodFilter
-          value={historyPeriod}
-          onChange={setHistoryPeriod}
-          totalCount={subTab === "messages" ? filteredMessagesAll.length : filteredMemosAll.length}
-          visibleCount={subTab === "messages" ? filteredMessages.length : filteredMemos.length}
-        />
-      )}
-
-      {/* 主內容 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+      {/* 雙層資料夾頁籤：第一層（同事通聯 / 個人備忘錄）→ 第二層子狀態頁籤 */}
+      <FolderTabsBar
+        tabs={outerFolderTabs}
+        activeTab={subTab}
+        onSelect={setSubTab}
+      >
         {loading ? (
           <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             載入中...
           </div>
         ) : subTab === "messages" ? (
-          filteredMessages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-              <MessageSquare className="h-7 w-7 opacity-40" />
-              <span>
-                {showDone
-                  ? "此區間尚無通聯歷史紀錄"
-                  : msgScope === "inbox"
-                  ? "目前無收到的待處理通聯"
-                  : msgScope === "sent"
-                  ? "目前無我發出的未完成追蹤通聯"
-                  : "目前無待處理通聯"}
-              </span>
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--border)]">
-              {filteredMessages.map((m) => {
-                const isInbox = isMessageInboxForUser(m, operatorName);
-                const msgDoneForMe = isMessageDoneForUser(m, operatorName);
-                const isBroadcast = isBroadcastMessage(m);
-                const readBySet = new Set([
-                  ...getStringArrayField(m.read_by),
-                  ...getStringArrayField(m.dismissed_by),
-                ]);
-                const myUnread = !msgDoneForMe && isInbox && !isMessageReadByUser(m, operatorName);
+          <FolderTabsBar
+            tabs={msgInnerTabs}
+            activeTab={msgTab}
+            onSelect={setMsgTab}
+          >
+            {msgTab === "history" && (
+              <HistoryPeriodFilter
+                value={msgHistoryPeriod}
+                onChange={setMsgHistoryPeriod}
+                totalCount={filteredMessagesAll.length}
+                visibleCount={filteredMessages.length}
+              />
+            )}
+            {filteredMessages.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
+                <MessageSquare className="h-7 w-7 opacity-40" />
+                <span>
+                  {msgTab === "history"
+                    ? "此區間尚無通聯歷史紀錄"
+                    : msgTab === "inbox"
+                    ? "目前無接收待辦通聯"
+                    : msgTab === "sent"
+                    ? "目前無通聯追蹤項目"
+                    : "目前無待處理通聯"}
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden divide-y divide-[var(--border)]">
+                {filteredMessages.map((m) => {
+                  const isInbox = isMessageInboxForUser(m, operatorName);
+                  const msgDoneForMe = isMessageDoneForUser(m, operatorName);
+                  const isBroadcast = isBroadcastMessage(m);
+                  const readBySet = new Set([
+                    ...getStringArrayField(m.read_by),
+                    ...getStringArrayField(m.dismissed_by),
+                  ]);
+                  const myUnread = !msgDoneForMe && isInbox && !isMessageReadByUser(m, operatorName);
 
-                // 「我發出的追蹤」單一精簡已讀狀態（與收件列表共用同一個左方小標籤位置，不額外堆疊標籤）
-                let sentReadBadge: React.ReactNode = null;
-                if (!msgDoneForMe && !isInbox) {
-                  if (isBroadcast) {
-                    const readersCount = Array.from(readBySet).filter(
-                      (n) => n !== (m.sender_name || "").trim()
-                    ).length;
-                    sentReadBadge =
-                      readersCount > 0 ? (
-                        <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
-                          已讀 {readersCount} 人
-                        </span>
-                      ) : (
-                        <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--muted-foreground)]">
-                          未讀
-                        </span>
-                      );
-                  } else {
-                    const targets = getMessageRecipientsList(m).filter((n) => n !== "@all");
-                    if (targets.length > 0) {
-                      const readCount = targets.filter((n) => readBySet.has(n)).length;
-                      if (readCount >= targets.length) {
-                        sentReadBadge = (
+                  // 「通聯追蹤」單一精簡已讀狀態（與收件列表共用同一個左方小標籤位置，不額外堆疊標籤）
+                  let sentReadBadge: React.ReactNode = null;
+                  if (!msgDoneForMe && !isInbox) {
+                    if (isBroadcast) {
+                      const readersCount = Array.from(readBySet).filter(
+                        (n) => n !== (m.sender_name || "").trim()
+                      ).length;
+                      sentReadBadge =
+                        readersCount > 0 ? (
                           <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
-                            已讀
+                            已讀 {readersCount} 人
                           </span>
-                        );
-                      } else if (readCount > 0) {
-                        sentReadBadge = (
-                          <span className="rounded-full bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
-                            已讀 {readCount}/{targets.length}
-                          </span>
-                        );
-                      } else {
-                        sentReadBadge = (
+                        ) : (
                           <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--muted-foreground)]">
                             未讀
                           </span>
                         );
+                    } else {
+                      const targets = getMessageRecipientsList(m).filter((n) => n !== "@all");
+                      if (targets.length > 0) {
+                        const readCount = targets.filter((n) => readBySet.has(n)).length;
+                        if (readCount >= targets.length) {
+                          sentReadBadge = (
+                            <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
+                              已讀
+                            </span>
+                          );
+                        } else if (readCount > 0) {
+                          sentReadBadge = (
+                            <span className="rounded-full bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)]">
+                              已讀 {readCount}/{targets.length}
+                            </span>
+                          );
+                        } else {
+                          sentReadBadge = (
+                            <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--muted-foreground)]">
+                              未讀
+                            </span>
+                          );
+                        }
                       }
                     }
                   }
-                }
 
-                const dueLabel = [
-                  m.due_date || "",
-                  m.due_period && m.due_period !== "不限" ? m.due_period : "",
-                  m.due_time || "",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
+                  const dueLabel = [
+                    m.due_date || "",
+                    m.due_period && m.due_period !== "不限" ? m.due_period : "",
+                    m.due_time || "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
 
-                const isLongText =
-                  (m.content || "").length > 90 || (m.content || "").split("\n").length > 3;
+                  const isLongText =
+                    (m.content || "").length > 90 || (m.content || "").split("\n").length > 3;
 
-                return (
-                  <div
-                    key={m.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openMessageDetail(m)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        openMessageDetail(m);
-                      }
-                    }}
-                    className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                      msgDoneForMe ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void toggleMsgDone(m);
+                  return (
+                    <div
+                      key={m.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openMessageDetail(m)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openMessageDetail(m);
+                        }
                       }}
-                      aria-label={msgDoneForMe ? "標記未完成" : "標記完成"}
-                      className="mt-0.5 shrink-0 text-[var(--primary)]"
+                      className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                        msgDoneForMe ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
+                      }`}
                     >
-                      {msgDoneForMe ? (
-                        <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
-                      ) : (
-                        <Circle className="h-4 w-4 text-[var(--muted-foreground)] hover:text-[var(--primary)]" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleMsgDone(m);
+                        }}
+                        aria-label={msgDoneForMe ? "標記未完成" : "標記完成"}
+                        className="mt-0.5 shrink-0 text-[var(--primary)]"
+                      >
+                        {msgDoneForMe ? (
+                          <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
+                        ) : (
+                          <Circle className="h-4 w-4 text-[var(--muted-foreground)] hover:text-[var(--primary)]" />
+                        )}
+                      </button>
 
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {!msgDoneForMe && isInbox ? (
-                            myUnread ? (
-                              <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
-                                未讀
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!msgDoneForMe && isInbox ? (
+                              myUnread ? (
+                                <span className="rounded-full bg-[var(--error)] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                                  未讀
+                                </span>
+                              ) : (
+                                <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
+                                  已讀
+                                </span>
+                              )
+                            ) : (
+                              sentReadBadge
+                            )}
+                            <span className="font-bold text-[var(--foreground)]">
+                              發件人：{m.sender_name || "系統"}
+                            </span>
+                            <span className="text-[var(--muted-foreground)]">→</span>
+                            {isBroadcast ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
+                                <Megaphone className="h-2.5 w-2.5" />
+                                全體公告
                               </span>
                             ) : (
-                              <span className="rounded-full bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--success)]">
-                                已讀
+                              <span className="font-semibold text-[var(--primary)]">
+                                @{m.recipient_name}
                               </span>
-                            )
-                          ) : (
-                            sentReadBadge
-                          )}
-                          <span className="font-bold text-[var(--foreground)]">
-                            發件人：{m.sender_name || "系統"}
-                          </span>
-                          <span className="text-[var(--muted-foreground)]">→</span>
-                          {isBroadcast ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-bold text-[var(--primary-foreground)]">
-                              <Megaphone className="h-2.5 w-2.5" />
-                              全體公告
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-[var(--primary)]">
-                              @{m.recipient_name}
-                            </span>
-                          )}
-                          {m.is_done && m.done_by && (
-                            <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
-                              由 {m.done_by} 完成
-                            </span>
-                          )}
-                          {m.ref_label && (
-                            <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-[10px]">
-                              {m.ref_label}
-                            </span>
+                            )}
+                            {m.is_done && m.done_by && (
+                              <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] text-[var(--muted-foreground)]">
+                                由 {m.done_by} 完成
+                              </span>
+                            )}
+                            {m.ref_label && (
+                              <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-mono text-[10px]">
+                                {m.ref_label}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {dueLabel && (
+                              <span className="inline-flex items-center gap-1 font-bold text-[var(--error)]">
+                                <Clock className="h-3 w-3" />
+                                期限 {dueLabel}
+                              </span>
+                            )}
+                            <span>指派 {formatShortTime(m.created_at)}</span>
+                          </div>
+                        </div>
+                        <div
+                          className={`whitespace-pre-wrap break-words line-clamp-3 text-xs leading-relaxed ${
+                            msgDoneForMe ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
+                          }`}
+                        >
+                          {m.content || (
+                            <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
                           )}
                         </div>
-                        <div className="flex items-center gap-2 font-mono text-[10px] text-[var(--muted-foreground)]">
-                          {dueLabel && (
-                            <span className="inline-flex items-center gap-1 font-bold text-[var(--error)]">
-                              <Clock className="h-3 w-3" />
-                              期限 {dueLabel}
-                            </span>
-                          )}
-                          <span>指派 {formatShortTime(m.created_at)}</span>
-                        </div>
-                      </div>
-                      <div
-                        className={`whitespace-pre-wrap break-words line-clamp-3 text-xs leading-relaxed ${
-                          msgDoneForMe ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
-                        }`}
-                      >
-                        {m.content || (
-                          <span className="italic text-[var(--muted-foreground)]">（無內容）</span>
+                        {isLongText && (
+                          <div className="text-[10.5px] font-semibold text-[var(--primary)]">
+                            點擊檢視完整內容
+                          </div>
                         )}
                       </div>
-                      {isLongText && (
-                        <div className="text-[10.5px] font-semibold text-[var(--primary)]">
-                          點擊檢視完整內容
-                        </div>
-                      )}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )
-        ) : filteredMemos.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-            <StickyNote className="h-7 w-7 opacity-40" />
-            <span>{showDone ? "此區間尚無備忘歷史紀錄" : "目前無待辦備忘錄"}</span>
-          </div>
-        ) : (
-          <div className="divide-y divide-[var(--border)]">
-            {filteredMemos.map((n) => {
-              const isLongText =
-                (n.content || "").length > 90 || (n.content || "").split("\n").length > 3;
-              return (
-              <div
-                key={n.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => setDetailMemo(n)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setDetailMemo(n);
-                  }
-                }}
-                className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
-                  n.is_done ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void toggleMemoPatch(n, { is_done: !n.is_done });
-                  }}
-                  className="mt-0.5 shrink-0"
-                >
-                  {n.is_done ? (
-                    <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
-                  ) : (
-                    <Circle className="h-4 w-4 text-[var(--muted-foreground)] hover:text-[var(--primary)]" />
-                  )}
-                </button>
-
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {n.is_pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--primary)]" />}
-                      <span
-                        className={`font-bold truncate ${
-                          n.is_done ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
-                        }`}
-                      >
-                        {n.title || "個人備忘"}
-                      </span>
-                    </div>
-                    <div
-                      className="flex items-center gap-2 shrink-0"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {n.due_date && (
-                        <span className="font-mono text-[10px] font-semibold text-[var(--primary)]">
-                          {n.due_date}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void toggleMemoPatch(n, { is_pinned: !n.is_pinned })}
-                        title={n.is_pinned ? "取消置頂" : "置頂"}
-                        className={`rounded p-1 hover:bg-[var(--secondary)] ${
-                          n.is_pinned ? "text-[var(--primary)]" : "text-[var(--muted-foreground)]"
-                        }`}
-                      >
-                        <Pin className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteMemoTarget(n)}
-                        title="刪除"
-                        className="rounded p-1 text-[var(--muted-foreground)] hover:text-[var(--error)]"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="whitespace-pre-wrap break-words line-clamp-3 text-xs text-[var(--secondary-foreground)]">
-                    {n.content}
-                  </div>
-                  {isLongText && (
-                    <div className="text-[10.5px] font-semibold text-[var(--primary)]">
-                      點擊檢視完整內容
-                    </div>
-                  )}
-                </div>
+                  );
+                })}
               </div>
-              );
-            })}
-          </div>
+            )}
+          </FolderTabsBar>
+        ) : (
+          <FolderTabsBar
+            tabs={memoInnerTabs}
+            activeTab={memoTab}
+            onSelect={setMemoTab}
+          >
+            {memoTab === "history" && (
+              <HistoryPeriodFilter
+                value={memoHistoryPeriod}
+                onChange={setMemoHistoryPeriod}
+                totalCount={filteredMemosAll.length}
+                visibleCount={filteredMemos.length}
+              />
+            )}
+            {filteredMemos.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
+                <StickyNote className="h-7 w-7 opacity-40" />
+                <span>
+                  {memoTab === "history" ? "此區間尚無備忘歷史紀錄" : "目前無備忘錄事件"}
+                </span>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden divide-y divide-[var(--border)]">
+                {filteredMemos.map((n) => {
+                  const isLongText =
+                    (n.content || "").length > 90 || (n.content || "").split("\n").length > 3;
+                  return (
+                    <div
+                      key={n.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setDetailMemo(n)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setDetailMemo(n);
+                        }
+                      }}
+                      className={`cursor-pointer flex items-start gap-3 px-4 py-3 text-xs transition-colors ${
+                        n.is_done ? "opacity-60 hover:bg-[var(--secondary)]/30" : "hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleMemoPatch(n, { is_done: !n.is_done });
+                        }}
+                        className="mt-0.5 shrink-0"
+                      >
+                        {n.is_done ? (
+                          <CheckCircle2 className="h-4 w-4 text-[var(--success)]" />
+                        ) : (
+                          <Circle className="h-4 w-4 text-[var(--muted-foreground)] hover:text-[var(--primary)]" />
+                        )}
+                      </button>
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {n.is_pinned && <Pin className="h-3 w-3 shrink-0 text-[var(--primary)]" />}
+                            <span
+                              className={`font-bold truncate ${
+                                n.is_done ? "line-through text-[var(--muted-foreground)]" : "text-[var(--foreground)]"
+                              }`}
+                            >
+                              {n.title || "個人備忘"}
+                            </span>
+                          </div>
+                          <div
+                            className="flex items-center gap-2 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {n.due_date && (
+                              <span className="font-mono text-[10px] font-semibold text-[var(--primary)]">
+                                {n.due_date}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void toggleMemoPatch(n, { is_pinned: !n.is_pinned })}
+                              title={n.is_pinned ? "取消置頂" : "置頂"}
+                              className={`rounded p-1 hover:bg-[var(--secondary)] ${
+                                n.is_pinned ? "text-[var(--primary)]" : "text-[var(--muted-foreground)]"
+                              }`}
+                            >
+                              <Pin className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteMemoTarget(n)}
+                              title="刪除"
+                              className="rounded p-1 text-[var(--muted-foreground)] hover:text-[var(--error)]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="whitespace-pre-wrap break-words line-clamp-3 text-xs text-[var(--secondary-foreground)]">
+                          {n.content}
+                        </div>
+                        {isLongText && (
+                          <div className="text-[10.5px] font-semibold text-[var(--primary)]">
+                            點擊檢視完整內容
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </FolderTabsBar>
         )}
-      </div>
+      </FolderTabsBar>
 
       {/* 合併放大版彈窗：頂部可隨時切換「同事通聯 ↔ 個人備忘錄」 */}
       <SafeFormModal

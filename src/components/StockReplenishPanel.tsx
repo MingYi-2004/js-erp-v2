@@ -16,6 +16,7 @@ import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import {
   DEFAULT_SITES,
   getSiteBadgeClass,
@@ -72,7 +73,7 @@ export function StockReplenishPanel({
   const [loading, setLoading] = useState(true);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [q, setQ] = useState("");
-  const [lineFilter, setLineFilter] = useState<"全部" | "線槽" | "線架" | "燈槽">("全部");
+  const [lineFilter, setLineFilter] = useState<"全部" | "線架" | "線槽" | "燈槽">("全部");
   const [shipDate, setShipDate] = useState(getDefaultShipDate);
 
   // 即時勾選與數量／廠區草稿（大小月免改基準即可調整本次補產量）
@@ -149,15 +150,44 @@ export function StockReplenishPanel({
     }
   }, [modalOnly, externalOpen, initialShipDate]);
 
-  const filteredRules = useMemo(() => {
+  const qFilteredRules = useMemo(() => {
     const kw = q.trim().toLowerCase();
+    if (!kw) return rules;
     return rules.filter((r) => {
-      if (lineFilter !== "全部" && r.nature !== lineFilter) return false;
-      if (!kw) return true;
       const hay = `${r.sku} ${r.spec_summary || ""} ${r.note || ""}`.toLowerCase();
       return kw.split(/\s+/).every((t) => hay.includes(t));
     });
-  }, [rules, q, lineFilter]);
+  }, [rules, q]);
+
+  const filteredRules = useMemo(() => {
+    if (lineFilter === "全部") return qFilteredRules;
+    return qFilteredRules.filter((r) => r.nature === lineFilter);
+  }, [qFilteredRules, lineFilter]);
+
+  const lineFolderTabs = useMemo<FolderTabItem<"全部" | "線架" | "線槽" | "燈槽">[]>(
+    () => [
+      { id: "全部", label: "全部" },
+      {
+        id: "線架",
+        label: "線架",
+        count: qFilteredRules.filter((r) => r.nature === "線架").length,
+        dotClass: "bg-[#3B82F6]",
+      },
+      {
+        id: "線槽",
+        label: "線槽",
+        count: qFilteredRules.filter((r) => r.nature === "線槽").length,
+        dotClass: "bg-[#10B981]",
+      },
+      {
+        id: "燈槽",
+        label: "燈槽",
+        count: qFilteredRules.filter((r) => r.nature === "燈槽").length,
+        dotClass: "bg-[#F59E0B]",
+      },
+    ],
+    [qFilteredRules]
+  );
 
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -375,7 +405,7 @@ export function StockReplenishPanel({
             </div>
 
             <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-              {(["全部", "線槽", "線架", "燈槽"] as const).map((ln) => (
+              {(["全部", "線架", "線槽", "燈槽"] as const).map((ln) => (
                 <button
                   key={ln}
                   type="button"
@@ -541,89 +571,48 @@ export function StockReplenishPanel({
 
   return (
     <div className="space-y-2.5 md:space-y-3">
-      {/* 頂部工具列（手機兩排緊湊固定；電腦單排） */}
+      {/* 頂部工具列：手機與電腦皆單排（左搜尋欄 ＋ 右加入備庫品項／送排程） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-          <div className="flex items-center gap-1.5 md:contents">
-            <div className="relative flex-1 min-w-0 md:min-w-[160px]">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-              <input
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="搜尋備庫編號或規格"
-                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
-              />
-            </div>
-
-            {canStockPlan && (
-              <button
-                type="button"
-                onClick={() => openModal()}
-                className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                加入備庫品項
-              </button>
-            )}
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-1.5 md:gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜尋備庫編號或規格"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
           </div>
 
-          <div className="flex items-center justify-between gap-1.5 md:contents">
-            <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-              {(["全部", "線槽", "線架", "燈槽"] as const).map((ln) => (
-                <button
-                  key={ln}
-                  type="button"
-                  onClick={() => setLineFilter(ln)}
-                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
-                    lineFilter === ln
-                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                      : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                  }`}
-                >
-                  {ln}
-                </button>
-              ))}
-            </div>
+          {canStockPlan && (
+            <button
+              type="button"
+              onClick={() => openModal()}
+              className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-2.5 text-xs font-bold text-[var(--site-js1-text)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              加入備庫品項
+            </button>
+          )}
 
-            {canStockPlan && (
-              <button
-                type="button"
-                disabled={submitting || !isOnline || selectedRules.length === 0}
-                onClick={() => setConfirmOpen(true)}
-                className="shrink-0 h-8 md:ml-auto whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
-              >
-                {submitting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" />
-                )}
-                <span>送排程 ({selectedRules.length})</span>
-              </button>
-            )}
-          </div>
+          {canStockPlan && (
+            <button
+              type="button"
+              disabled={submitting || !isOnline || selectedRules.length === 0}
+              onClick={() => setConfirmOpen(true)}
+              className="shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-2.5 md:px-3 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {submitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>送排程 ({selectedRules.length})</span>
+            </button>
+          )}
         </div>
       </div>
-
-      {/* 預計完成日設定與說明列 */}
-      {canStockPlan && rules.length > 0 && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 text-[var(--muted-foreground)]">
-            <Factory className="h-3.5 w-3.5 text-[var(--primary)] shrink-0" />
-            <span>
-              僅顯示已加入的固定常備主體／彎頭，送出後標記「<strong className="text-[var(--foreground)]">廠內備庫</strong>」且組長完工即自動入庫結單。
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] font-semibold text-[var(--foreground)] whitespace-nowrap">
-              預定完成日
-            </span>
-            <div className="w-[144px]">
-              <DatePickerInput value={shipDate} onChange={setShipDate} className="h-7 py-1 text-xs" />
-            </div>
-          </div>
-        </div>
-      )}
 
       {migrationRequired && (
         <div className="rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex items-center gap-2">
@@ -649,8 +638,33 @@ export function StockReplenishPanel({
         </div>
       )}
 
-      {/* 對照清單本體 */}
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+      {/* 分類資料夾頁籤（全部 / 線架 / 線槽 / 燈槽）＋ 備庫清單本體 */}
+      <FolderTabsBar
+        tabs={lineFolderTabs}
+        activeTab={lineFilter}
+        onSelect={setLineFilter}
+      >
+        {/* 預計完成日設定與說明列 */}
+        {canStockPlan && rules.length > 0 && (
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--background)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-[var(--muted-foreground)]">
+              <Factory className="h-3.5 w-3.5 text-[var(--primary)] shrink-0" />
+              <span>
+                僅顯示已加入的固定常備主體／彎頭，送出後標記「<strong className="text-[var(--foreground)]">廠內備庫</strong>」且組長完工即自動入庫結單。
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="text-[11px] font-semibold text-[var(--foreground)] whitespace-nowrap">
+                預定完成日
+              </span>
+              <div className="w-[144px]">
+                <DatePickerInput value={shipDate} onChange={setShipDate} className="h-7 py-1 text-xs" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 對照清單本體 */}
         {loading ? (
           <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -666,7 +680,7 @@ export function StockReplenishPanel({
             </span>
           </div>
         ) : (
-          <>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
             {/* 手機版：緊湊對照卡片 */}
             <div className="md:hidden divide-y divide-[var(--border)]">
               <div className="flex items-center justify-between bg-[var(--secondary)] px-3 py-2 text-[11px]">
@@ -965,9 +979,9 @@ export function StockReplenishPanel({
                 </tbody>
               </table>
             </div>
-          </>
+          </div>
         )}
-      </div>
+      </FolderTabsBar>
 
       {/* 加入／編輯固定備庫品項彈窗 */}
       <SafeFormModal
