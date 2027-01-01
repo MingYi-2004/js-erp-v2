@@ -30,7 +30,7 @@ import {
 import type { PurchaseOrderItem, SiteItem, SupplierItem } from "@/types/erp";
 
 type PortalMenu = "orders" | "materials" | "calendar";
-type OpenOrderTypeTab = "all" | "urgent" | "stock";
+type OpenOrderTypeTab = "all" | "urgent" | "stock" | "recurring";
 
 const WEEK_HEADERS = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -45,8 +45,10 @@ function formatDateYmd(iso?: string | null): string {
   ).padStart(2, "0")}`;
 }
 
-function formatOrderTypeLabel(orderType?: string | null): string {
-  return orderType === "急件下訂" ? "急件下訂" : "一般庫存";
+function formatOrderTypeLabel(orderType?: string | null, isRecurring?: boolean): string {
+  if (orderType === "急件下訂") return "急件下訂";
+  if (isRecurring) return "定期下訂";
+  return "一般庫存";
 }
 
 interface SupplierPortalShellProps {
@@ -161,17 +163,27 @@ export function SupplierPortalShell({
     () => openGroups.filter((g) => g.order_type === "急件下訂"),
     [openGroups]
   );
+  const recurringOpenGroups = useMemo(
+    () => openGroups.filter((g) => g.order_type !== "急件下訂" && g.is_recurring),
+    [openGroups]
+  );
   const stockOpenGroups = useMemo(
-    () => openGroups.filter((g) => g.order_type !== "急件下訂"),
+    () => openGroups.filter((g) => g.order_type !== "急件下訂" && !g.is_recurring),
     [openGroups]
   );
   const openTypeFolderTabs = useMemo<FolderTabItem<OpenOrderTypeTab>[]>(
     () => [
       { id: "all", label: "全部" },
       { id: "urgent", label: "急件", count: urgentOpenGroups.length, dotClass: "bg-[var(--error)]" },
-      { id: "stock", label: "庫存", count: stockOpenGroups.length, dotClass: "bg-[#2563EB]" },
+      { id: "stock", label: "一般庫存", count: stockOpenGroups.length, dotClass: "bg-[#2563EB]" },
+      {
+        id: "recurring",
+        label: "定期下訂",
+        count: recurringOpenGroups.length,
+        dotClass: "bg-[#F59E0B]",
+      },
     ],
-    [urgentOpenGroups.length, stockOpenGroups.length]
+    [urgentOpenGroups.length, stockOpenGroups.length, recurringOpenGroups.length]
   );
   const closedGroups = useMemo(
     () => allGroups.filter((g) => g.is_all_voided || g.is_all_closed),
@@ -225,6 +237,8 @@ export function SupplierPortalShell({
       ? urgentOpenGroups
       : openTypeTab === "stock"
       ? stockOpenGroups
+      : openTypeTab === "recurring"
+      ? recurringOpenGroups
       : openGroups;
   const visibleGroups = orderTab === "open" ? filteredOpenGroups : closedGroups;
 
@@ -557,7 +571,9 @@ export function SupplierPortalShell({
                     ? openTypeTab === "urgent"
                       ? "目前無急件待交貨訂單"
                       : openTypeTab === "stock"
-                      ? "目前無庫存待交貨訂單"
+                      ? "目前無一般庫存待交貨訂單"
+                      : openTypeTab === "recurring"
+                      ? "目前無定期下訂待交貨訂單"
                       : "目前無待交貨訂單"
                     : "尚無交貨完成或已取消訂單";
 
@@ -577,7 +593,7 @@ export function SupplierPortalShell({
                       const isOverdue =
                         !grp.is_all_voided && !grp.is_all_closed && grp.due_date < todayIso;
                       const isDelivered = grp.is_all_closed && !grp.is_all_voided;
-                      const typeLabel = formatOrderTypeLabel(grp.order_type);
+                      const typeLabel = formatOrderTypeLabel(grp.order_type, grp.is_recurring);
                       const activeList = grp.items.filter((x) => !x.is_voided);
                       const listItems = activeList.length > 0 ? activeList : grp.items;
 
@@ -624,6 +640,8 @@ export function SupplierPortalShell({
                                     className={`text-[10px] font-bold ${
                                       grp.order_type === "急件下訂"
                                         ? "text-[var(--error)]"
+                                        : grp.is_recurring
+                                        ? "text-amber-700"
                                         : "text-[var(--muted-foreground)]"
                                     }`}
                                   >
@@ -885,10 +903,12 @@ export function SupplierPortalShell({
                                 className={`text-[10px] font-bold ${
                                   grp.order_type === "急件下訂"
                                     ? "text-[var(--error)]"
+                                    : grp.is_recurring
+                                    ? "text-amber-700"
                                     : "text-[var(--muted-foreground)]"
                                 }`}
                               >
-                                {formatOrderTypeLabel(grp.order_type)}
+                                {formatOrderTypeLabel(grp.order_type, grp.is_recurring)}
                               </span>
                             </div>
                             <div className="truncate text-[11px] text-[var(--secondary-foreground)]">
@@ -1016,10 +1036,12 @@ export function SupplierPortalShell({
                     className={`font-bold ${
                       detailGroup.order_type === "急件下訂"
                         ? "text-[var(--error)]"
+                        : detailGroup.is_recurring
+                        ? "text-amber-700"
                         : "text-[var(--foreground)]"
                     }`}
                   >
-                    {formatOrderTypeLabel(detailGroup.order_type)}
+                    {formatOrderTypeLabel(detailGroup.order_type, detailGroup.is_recurring)}
                   </span>
                   {renderStatusOrConfirmBtn(detailGroup)}
                 </div>

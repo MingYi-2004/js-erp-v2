@@ -273,6 +273,7 @@ export interface GroupedPurchaseOrder {
   display_po_no: string;
   supplier_name: string;
   order_type: "一般庫存下訂" | "急件下訂";
+  is_recurring: boolean;
   order_date: string;
   due_date: string;
   supplier_note: string;
@@ -347,12 +348,19 @@ export function groupPurchaseOrders(list: PurchaseOrderItem[]): GroupedPurchaseO
         : `${baseNos[0]} 等 ${items.length} 項`;
 
     const hasUrgent = activeItems.some((x) => x.order_type === "急件下訂");
+    const isRecurring = items.some(
+      (x) =>
+        /^auto_po_/i.test((x.idempotency_key || "").trim()) ||
+        (x.internal_note || "").includes("每月定期下訂") ||
+        (x.supplier_note || "").includes("每月例行備料")
+    );
 
     groups.push({
       groupKey,
       display_po_no: displayPoNo,
       supplier_name: first.supplier_name,
       order_type: hasUrgent ? "急件下訂" : first.order_type,
+      is_recurring: isRecurring,
       order_date: first.order_date || first.created_at,
       due_date:
         activeItems.reduce(

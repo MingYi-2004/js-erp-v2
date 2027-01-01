@@ -54,6 +54,7 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
   const [exportNature, setExportNature] = useState("");
   const [exportMaterial, setExportMaterial] = useState("");
   const [exportIncludeDisabled, setExportIncludeDisabled] = useState(false);
+  const [exportCompactCols, setExportCompactCols] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState("");
 
@@ -138,47 +139,69 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
       }
 
       setExportProgress("正在產生 Excel 檔案...");
-      const sheetData = allRows.map((r) => ({
-        原始產編: r.sku ?? "",
-        更正產編: "",
-        性質: r.nature ?? "",
-        屬性: r.attribute ?? "",
-        材質: r.material ?? "",
-        主體型式: r.form_type ?? "",
-        "槽體／底板": r.body_structure ?? "",
-        蓋板配置: r.cover_option ?? "",
-        橫桿間距: r.rung_spacing ?? "",
-        寬度: r.w1_label ?? "",
-        高度: r.h_label ?? "",
-        厚度: r.body_thickness ?? "",
-        表面處理: r.surface_treatment ?? "",
-        規格摘要: r.spec_summary ?? "",
-        單位: r.unit ?? "支",
-        預設協力廠: r.default_supplier ?? "",
-        是否停用: r.is_disabled ? "是" : "否",
-      }));
+      const sheetData = exportCompactCols
+        ? allRows.map((r) => ({
+            原始產編: r.sku ?? "",
+            更正產編: "",
+            性質: r.nature ?? "",
+            屬性: r.attribute ?? "",
+            規格摘要: r.spec_summary ?? "",
+            單位: r.unit ?? "支",
+            預設協力廠: r.default_supplier ?? "",
+            是否停用: r.is_disabled ? "是" : "否",
+          }))
+        : allRows.map((r) => ({
+            原始產編: r.sku ?? "",
+            更正產編: "",
+            性質: r.nature ?? "",
+            屬性: r.attribute ?? "",
+            材質: r.material ?? "",
+            主體型式: r.form_type ?? "",
+            "槽體／底板": r.body_structure ?? "",
+            蓋板配置: r.cover_option ?? "",
+            橫桿間距: r.rung_spacing ?? "",
+            寬度: r.w1_label ?? "",
+            高度: r.h_label ?? "",
+            厚度: r.body_thickness ?? "",
+            表面處理: r.surface_treatment ?? "",
+            規格摘要: r.spec_summary ?? "",
+            單位: r.unit ?? "支",
+            預設協力廠: r.default_supplier ?? "",
+            是否停用: r.is_disabled ? "是" : "否",
+          }));
 
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(sheetData);
-      ws["!cols"] = [
-        { wch: 18 },
-        { wch: 18 },
-        { wch: 8 },
-        { wch: 10 },
-        { wch: 10 },
-        { wch: 14 },
-        { wch: 14 },
-        { wch: 10 },
-        { wch: 10 },
-        { wch: 8 },
-        { wch: 8 },
-        { wch: 8 },
-        { wch: 10 },
-        { wch: 44 },
-        { wch: 6 },
-        { wch: 14 },
-        { wch: 10 },
-      ];
+      ws["!cols"] = exportCompactCols
+        ? [
+            { wch: 18 },
+            { wch: 18 },
+            { wch: 8 },
+            { wch: 10 },
+            { wch: 46 },
+            { wch: 6 },
+            { wch: 14 },
+            { wch: 10 },
+          ]
+        : [
+            { wch: 18 },
+            { wch: 18 },
+            { wch: 8 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 14 },
+            { wch: 14 },
+            { wch: 10 },
+            { wch: 10 },
+            { wch: 8 },
+            { wch: 8 },
+            { wch: 8 },
+            { wch: 10 },
+            { wch: 44 },
+            { wch: 6 },
+            { wch: 14 },
+            { wch: 10 },
+          ];
       XLSX.utils.book_append_sheet(wb, ws, "產品編號總表");
 
       const guideRows = [
@@ -195,11 +218,17 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
       const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(
         now.getDate()
       ).padStart(2, "0")}`;
-      const suffix = [exportNature || "全性質", exportMaterial || "全材質"].join("_");
+      const suffix = [
+        exportNature || "全性質",
+        exportMaterial || "全材質",
+        ...(exportCompactCols ? ["精簡"] : []),
+      ].join("_");
       XLSX.writeFile(wb, `靖聖產品編號_${suffix}_${ymd}.xlsx`, { compression: true });
       setFeedback({
         kind: "ok",
-        text: `已成功匯出 ${allRows.length.toLocaleString()} 筆產編 Excel`,
+        text: `已成功匯出 ${allRows.length.toLocaleString()} 筆產編 Excel${
+          exportCompactCols ? "（精簡 8 欄）" : ""
+        }`,
       });
     } catch {
       setFeedback({ kind: "err", text: "匯出過程發生錯誤，請重試" });
@@ -421,6 +450,10 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
             <option value="線槽">線槽</option>
             <option value="燈槽">燈槽</option>
             <option value="配件">配件</option>
+            <option value="原料">原料</option>
+            <option value="通用">通用</option>
+            <option value="地板插座">地板插座</option>
+            <option value="其他">其他</option>
           </select>
           <select
             value={exportMaterial}
@@ -440,6 +473,17 @@ export function CatalogBatchTools({ onUpdated }: CatalogBatchToolsProps) {
               onChange={(e) => setExportIncludeDisabled(e.target.checked)}
             />
             含停用產編
+          </label>
+          <label
+            title="僅匯出可批次修改的核心 8 欄（省略寬高厚等參考欄），檔案體積與試算表格數少約一半"
+            className="inline-flex items-center gap-1.5 text-[11px] text-[var(--secondary-foreground)] cursor-pointer"
+          >
+            <input
+              type="checkbox"
+              checked={exportCompactCols}
+              onChange={(e) => setExportCompactCols(e.target.checked)}
+            />
+            精簡欄位（僅 8 欄）
           </label>
           <button
             type="button"

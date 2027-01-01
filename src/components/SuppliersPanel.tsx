@@ -30,6 +30,7 @@ import { getRestDayInfo } from "@/lib/twHolidays";
 import type { CatalogItem, PurchaseOrderItem, SiteItem, SupplierItem } from "@/types/erp";
 
 type SupplierSubTab = "active" | "materials" | "completed" | "voided" | "recurring";
+type ActiveOrderTypeTab = "all" | "urgent" | "stock" | "recurring";
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
 const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
 
@@ -45,8 +46,10 @@ interface PoProductLine {
   searching: boolean;
 }
 
-function formatOrderTypeLabel(orderType?: string | null): string {
-  return orderType === "急件下訂" ? "急件下訂" : "一般庫存";
+function formatOrderTypeLabel(orderType?: string | null, isRecurring?: boolean): string {
+  if (orderType === "急件下訂") return "急件下訂";
+  if (isRecurring) return "定期下訂";
+  return "一般庫存";
 }
 
 function makeKey(): string {
@@ -112,6 +115,7 @@ export function SuppliersPanel({
   onExternalModalClose,
 }: SuppliersPanelProps) {
   const [subTab, setSubTab] = useState<SupplierSubTab>("active");
+  const [activeTypeTab, setActiveTypeTab] = useState<ActiveOrderTypeTab>("all");
   const [recurringDueCount, setRecurringDueCount] = useState(0);
   const [materialActiveCount, setMaterialActiveCount] = useState(0);
   const [materialModalOpen, setMaterialModalOpen] = useState(false);
@@ -211,6 +215,43 @@ export function SuppliersPanel({
     () => allGroups.filter((g) => !g.is_all_voided && !g.is_all_closed),
     [allGroups]
   );
+
+  const urgentActiveGroups = useMemo(
+    () => activeGroups.filter((g) => g.order_type === "急件下訂"),
+    [activeGroups]
+  );
+
+  const recurringActiveGroups = useMemo(
+    () => activeGroups.filter((g) => g.order_type !== "急件下訂" && g.is_recurring),
+    [activeGroups]
+  );
+
+  const stockActiveGroups = useMemo(
+    () => activeGroups.filter((g) => g.order_type !== "急件下訂" && !g.is_recurring),
+    [activeGroups]
+  );
+
+  const activeOrderTypeTabs = useMemo<FolderTabItem<ActiveOrderTypeTab>[]>(
+    () => [
+      { id: "all", label: "全部" },
+      { id: "urgent", label: "急件", count: urgentActiveGroups.length, dotClass: "bg-[var(--error)]" },
+      { id: "stock", label: "一般庫存", count: stockActiveGroups.length, dotClass: "bg-[#2563EB]" },
+      {
+        id: "recurring",
+        label: "定期下訂",
+        count: recurringActiveGroups.length,
+        dotClass: "bg-[#F59E0B]",
+      },
+    ],
+    [urgentActiveGroups.length, stockActiveGroups.length, recurringActiveGroups.length]
+  );
+
+  const filteredActiveGroups = useMemo(() => {
+    if (activeTypeTab === "urgent") return urgentActiveGroups;
+    if (activeTypeTab === "stock") return stockActiveGroups;
+    if (activeTypeTab === "recurring") return recurringActiveGroups;
+    return activeGroups;
+  }, [activeTypeTab, activeGroups, urgentActiveGroups, stockActiveGroups, recurringActiveGroups]);
 
   const completedGroupsAll = useMemo(
     () => allGroups.filter((g) => !g.is_all_voided && g.is_all_closed),
@@ -446,7 +487,7 @@ export function SuppliersPanel({
           );
           const isOverdue = !grp.is_all_voided && !grp.is_all_closed && grp.due_date < today;
           const isDelivered = grp.is_all_closed && !grp.is_all_voided;
-          const typeLabel = formatOrderTypeLabel(grp.order_type);
+          const typeLabel = formatOrderTypeLabel(grp.order_type, grp.is_recurring);
           const visibleItems = includeVoidedItems
             ? grp.items
             : grp.items.filter((x) => !x.is_voided);
@@ -496,6 +537,8 @@ export function SuppliersPanel({
                         className={`text-[10px] font-bold ${
                           grp.order_type === "急件下訂"
                             ? "text-[var(--error)]"
+                            : grp.is_recurring
+                            ? "text-amber-700"
                             : "text-[var(--muted-foreground)]"
                         }`}
                       >
@@ -694,7 +737,23 @@ export function SuppliersPanel({
             載入中...
           </div>
         ) : subTab === "active" ? (
-          renderPoGroups(activeGroups, "目前無進行中協力廠訂單", false)
+          <FolderTabsBar
+            tabs={activeOrderTypeTabs}
+            activeTab={activeTypeTab}
+            onSelect={setActiveTypeTab}
+          >
+            {renderPoGroups(
+              filteredActiveGroups,
+              activeTypeTab === "urgent"
+                ? "目前無急件進行中訂單"
+                : activeTypeTab === "stock"
+                ? "目前無一般庫存進行中訂單"
+                : activeTypeTab === "recurring"
+                ? "目前無定期下訂進行中訂單"
+                : "目前無進行中協力廠訂單",
+              false
+            )}
+          </FolderTabsBar>
         ) : subTab === "completed" ? (
           <div className="space-y-2.5">
             <HistoryPeriodFilter
