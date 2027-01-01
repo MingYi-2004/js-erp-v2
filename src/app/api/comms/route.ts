@@ -39,10 +39,17 @@ export async function GET(req: NextRequest) {
 
   // 個人備忘錄強制限定只讀本人，防止越權偷看他人私密備忘
   const owner = auth.session.display_name;
+  const { searchParams } = new URL(req.url);
+  const includeAllHistory = searchParams.get("includeHistory") === "true";
+  const includeMsgHistory =
+    includeAllHistory || searchParams.get("includeMsgHistory") === "true";
+  const includeMemoHistory =
+    includeAllHistory || searchParams.get("includeMemoHistory") === "true";
 
   try {
     const supabase = getSupabaseServerClient();
 
+    // 預設僅讀取未完成待辦（節省 Supabase 查詢與傳輸量）；點進「歷史紀錄」頁籤時才按需載入已完成紀錄
     const [openMsgRes, doneMsgRes, openMemoRes, doneMemoRes] = await Promise.all([
       supabase
         .from("internal_messages")
@@ -50,12 +57,14 @@ export async function GET(req: NextRequest) {
         .eq("is_done", false)
         .order("created_at", { ascending: false })
         .limit(500),
-      supabase
-        .from("internal_messages")
-        .select("*")
-        .eq("is_done", true)
-        .order("created_at", { ascending: false })
-        .limit(500),
+      includeMsgHistory
+        ? supabase
+            .from("internal_messages")
+            .select("*")
+            .eq("is_done", true)
+            .order("created_at", { ascending: false })
+            .limit(500)
+        : Promise.resolve({ data: [], error: null }),
       supabase
         .from("team_memos")
         .select("*")
@@ -64,13 +73,15 @@ export async function GET(req: NextRequest) {
         .order("is_pinned", { ascending: false })
         .order("created_at", { ascending: false })
         .limit(300),
-      supabase
-        .from("team_memos")
-        .select("*")
-        .eq("owner_name", owner)
-        .eq("is_done", true)
-        .order("created_at", { ascending: false })
-        .limit(300),
+      includeMemoHistory
+        ? supabase
+            .from("team_memos")
+            .select("*")
+            .eq("owner_name", owner)
+            .eq("is_done", true)
+            .order("created_at", { ascending: false })
+            .limit(300)
+        : Promise.resolve({ data: [], error: null }),
     ]);
 
     const msgErr = openMsgRes.error || doneMsgRes.error;
@@ -120,6 +131,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       messages,
       memos,
+      msgHistoryLoaded: includeMsgHistory,
+      memoHistoryLoaded: includeMemoHistory,
       unreadMessages: messages.filter(
         (m) => !isMessageDoneForUser(m, owner) && isMessageInboxForUser(m, owner)
       ).length,

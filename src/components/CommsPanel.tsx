@@ -84,6 +84,10 @@ export function CommsPanel({
   const effectiveCanAnnounce = Boolean(isAdmin || canAnnounce || serverCanAnnounce);
 
   const [loading, setLoading] = useState(true);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [msgHistoryLoaded, setMsgHistoryLoaded] = useState(false);
+  const [memoHistoryLoaded, setMemoHistoryLoaded] = useState(false);
   const [q, setQ] = useState("");
   const [msgTab, setMsgTab] = useState<MsgSubTab>("all");
   const [memoTab, setMemoTab] = useState<MemoSubTab>("active");
@@ -129,48 +133,102 @@ export function CommsPanel({
   }, [initialSubTab, initialSubTabSignal]);
 
   const hasLoadedRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const subTabRef = useRef<CommsTab>(subTab);
+  subTabRef.current = subTab;
+  const msgTabRef = useRef<MsgSubTab>(msgTab);
+  msgTabRef.current = msgTab;
+  const memoTabRef = useRef<MemoSubTab>(memoTab);
+  memoTabRef.current = memoTab;
 
-  const loadData = useCallback(async (includeOrg = false) => {
-    const isInitial = !hasLoadedRef.current;
-    if (isInitial) setLoading(true);
-    try {
-      const commsPromise = fetch("/api/comms", { cache: "no-store" });
-      const orgPromise = includeOrg
-        ? fetch("/api/admin/org", { cache: "no-store" })
-        : null;
+  const loadData = useCallback(
+    async (opts?: {
+      includeOrg?: boolean;
+      includeMsgHistory?: boolean;
+      includeMemoHistory?: boolean;
+      showHistorySpinner?: boolean;
+    }) => {
+      const includeOrg = Boolean(opts?.includeOrg);
+      const wantMsgHistory =
+        opts?.includeMsgHistory ??
+        (subTabRef.current === "messages" && msgTabRef.current === "history");
+      const wantMemoHistory =
+        opts?.includeMemoHistory ??
+        (subTabRef.current === "memos" && memoTabRef.current === "history");
 
-      const [commsRes, orgRes] = await Promise.all([commsPromise, orgPromise]);
-      const commsJson = (await commsRes.json()) as {
-        messages?: InternalMessageItem[];
-        memos?: TeamMemoItem[];
-        canAnnounce?: boolean;
-        cooldownRemainingSec?: number;
-        migrationRequired?: boolean;
-      };
-      setMessages(commsJson.messages ?? []);
-      setMemos(commsJson.memos ?? []);
-      if (typeof commsJson.canAnnounce === "boolean") {
-        setServerCanAnnounce(commsJson.canAnnounce);
+      const seq = ++loadSeqRef.current;
+      const isInitial = !hasLoadedRef.current;
+      if (isInitial) setLoading(true);
+      if (opts?.showHistorySpinner) {
+        setLoadingHistory(true);
+        setHistoryError("");
       }
-      if (typeof commsJson.cooldownRemainingSec === "number") {
-        setCooldownSec(Math.max(0, Math.floor(commsJson.cooldownRemainingSec)));
-      }
 
-      let orgMigrationRequired = false;
-      if (orgRes) {
-        const orgJson = (await orgRes.json()) as {
-          staff?: StaffMemberItem[];
+      try {
+        const params = new URLSearchParams();
+        if (wantMsgHistory) params.set("includeMsgHistory", "true");
+        if (wantMemoHistory) params.set("includeMemoHistory", "true");
+        const qs = params.toString();
+        const commsPromise = fetch(qs ? `/api/comms?${qs}` : "/api/comms", {
+          cache: "no-store",
+        });
+        const orgPromise = includeOrg
+          ? fetch("/api/admin/org", { cache: "no-store" })
+          : null;
+
+        const [commsRes, orgRes] = await Promise.all([commsPromise, orgPromise]);
+        if (seq !== loadSeqRef.current) return;
+        if (!commsRes.ok) {
+          throw new Error("載入失敗");
+        }
+
+        const commsJson = (await commsRes.json()) as {
+          messages?: InternalMessageItem[];
+          memos?: TeamMemoItem[];
+          msgHistoryLoaded?: boolean;
+          memoHistoryLoaded?: boolean;
+          canAnnounce?: boolean;
+          cooldownRemainingSec?: number;
           migrationRequired?: boolean;
         };
-        setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
-        orgMigrationRequired = Boolean(orgJson.migrationRequired);
+        if (seq !== loadSeqRef.current) return;
+
+        setMessages(commsJson.messages ?? []);
+        setMemos(commsJson.memos ?? []);
+        setMsgHistoryLoaded(Boolean(commsJson.msgHistoryLoaded));
+        setMemoHistoryLoaded(Boolean(commsJson.memoHistoryLoaded));
+        setHistoryError("");
+        if (typeof commsJson.canAnnounce === "boolean") {
+          setServerCanAnnounce(commsJson.canAnnounce);
+        }
+        if (typeof commsJson.cooldownRemainingSec === "number") {
+          setCooldownSec(Math.max(0, Math.floor(commsJson.cooldownRemainingSec)));
+        }
+
+        let orgMigrationRequired = false;
+        if (orgRes) {
+          const orgJson = (await orgRes.json()) as {
+            staff?: StaffMemberItem[];
+            migrationRequired?: boolean;
+          };
+          setStaff((orgJson.staff ?? []).filter((s) => s.is_active));
+          orgMigrationRequired = Boolean(orgJson.migrationRequired);
+        }
+        setMigrationRequired(Boolean(commsJson.migrationRequired || orgMigrationRequired));
+        hasLoadedRef.current = true;
+      } catch {
+        if (seq === loadSeqRef.current && opts?.showHistorySpinner) {
+          setHistoryError("載入歷史紀錄失敗，請檢查連線後重試");
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          if (isInitial) setLoading(false);
+          if (opts?.showHistorySpinner) setLoadingHistory(false);
+        }
       }
-      setMigrationRequired(Boolean(commsJson.migrationRequired || orgMigrationRequired));
-      hasLoadedRef.current = true;
-    } finally {
-      if (isInitial) setLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
     if (initialStaff && initialStaff.length > 0) {
@@ -182,8 +240,31 @@ export function CommsPanel({
   hasInitialStaffRef.current = Boolean(initialStaff && initialStaff.length > 0);
 
   useEffect(() => {
-    void loadData(!hasInitialStaffRef.current);
+    void loadData({ includeOrg: !hasInitialStaffRef.current });
   }, [loadData, refreshSignal]);
+
+  // 切頁時清除前次歷史錯誤訊息
+  useEffect(() => {
+    setHistoryError("");
+  }, [subTab, msgTab, memoTab]);
+
+  // 按需載入歷史紀錄：僅在實際切進「歷史紀錄」頁籤且尚未載入時才向 Supabase 抓取已完成資料
+  useEffect(() => {
+    if (!hasLoadedRef.current || historyError) return;
+    if (subTab === "messages" && msgTab === "history" && !msgHistoryLoaded) {
+      void loadData({
+        includeMsgHistory: true,
+        includeMemoHistory: false,
+        showHistorySpinner: true,
+      });
+    } else if (subTab === "memos" && memoTab === "history" && !memoHistoryLoaded) {
+      void loadData({
+        includeMsgHistory: false,
+        includeMemoHistory: true,
+        showHistorySpinner: true,
+      });
+    }
+  }, [subTab, msgTab, memoTab, msgHistoryLoaded, memoHistoryLoaded, historyError, loadData]);
 
   // 一般員工發送冷卻倒數計時（每秒遞減，僅在冷卻 > 0 時啟動）
   useEffect(() => {
@@ -194,13 +275,13 @@ export function CommsPanel({
     return () => window.clearInterval(timer);
   }, [cooldownSec > 0]);
 
-  // 電腦版（PC）於通聯待處理列表每 2 分鐘靜默更新「對方已點擊查看」狀態；手機與平板不背景輪詢
+  // 電腦版（PC）於通聯待處理列表每 2 分鐘靜默更新「對方已點擊查看」狀態（僅撈待處理、絕不拉歷史紀錄）；手機與平板不背景輪詢
   useEffect(() => {
     if (!detectIsPcBrowser()) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (subTab !== "messages" || msgTab === "history" || composerOpen) return;
-      void loadData();
+      void loadData({ includeMsgHistory: false, includeMemoHistory: false });
     }, 2 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [loadData, subTab, msgTab, composerOpen]);
@@ -293,17 +374,27 @@ export function CommsPanel({
       { id: "all", label: "全部" },
       { id: "inbox", label: "接收待辦", count: inboxOpenCount, dotClass: "bg-[var(--error)]" },
       { id: "sent", label: "通聯追蹤", count: sentOpenCount, dotClass: "bg-[#2563EB]" },
-      { id: "history", label: "歷史紀錄", count: doneCountMsgs, dotClass: "bg-[#94A3B8]" },
+      {
+        id: "history",
+        label: "歷史紀錄",
+        count: msgHistoryLoaded ? doneCountMsgs : undefined,
+        dotClass: "bg-[#94A3B8]",
+      },
     ],
-    [inboxOpenCount, sentOpenCount, doneCountMsgs]
+    [inboxOpenCount, sentOpenCount, doneCountMsgs, msgHistoryLoaded]
   );
 
   const memoInnerTabs = useMemo<FolderTabItem<MemoSubTab>[]>(
     () => [
       { id: "active", label: "備忘錄事件", count: openCountMemos, dotClass: "bg-[#F59E0B]" },
-      { id: "history", label: "歷史紀錄", count: doneCountMemos, dotClass: "bg-[#94A3B8]" },
+      {
+        id: "history",
+        label: "歷史紀錄",
+        count: memoHistoryLoaded ? doneCountMemos : undefined,
+        dotClass: "bg-[#94A3B8]",
+      },
     ],
-    [openCountMemos, doneCountMemos]
+    [openCountMemos, doneCountMemos, memoHistoryLoaded]
   );
 
   const staffOptions = useMemo(
@@ -385,7 +476,7 @@ export function CommsPanel({
       setSubTab("messages");
       setMsgTab((prev) => (prev === "history" || prev === "inbox" ? "all" : prev));
       onChanged();
-      void loadData();
+      void loadData({ includeMsgHistory: false, includeMemoHistory: false });
     } catch {
       setComposerError("連線失敗");
     } finally {
@@ -446,7 +537,7 @@ export function CommsPanel({
       setSubTab("memos");
       setMemoTab("active");
       onChanged();
-      void loadData();
+      void loadData({ includeMsgHistory: false, includeMemoHistory: false });
     } catch {
       setComposerError("連線失敗");
     } finally {
@@ -599,7 +690,7 @@ export function CommsPanel({
             activeTab={msgTab}
             onSelect={setMsgTab}
           >
-            {msgTab === "history" && (
+            {msgTab === "history" && msgHistoryLoaded && (
               <HistoryPeriodFilter
                 value={msgHistoryPeriod}
                 onChange={setMsgHistoryPeriod}
@@ -607,7 +698,29 @@ export function CommsPanel({
                 visibleCount={filteredMessages.length}
               />
             )}
-            {filteredMessages.length === 0 ? (
+            {msgTab === "history" && historyError ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--error)]">
+                <span>{historyError}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void loadData({
+                      includeMsgHistory: true,
+                      includeMemoHistory: false,
+                      showHistorySpinner: true,
+                    })
+                  }
+                  className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  重新載入
+                </button>
+              </div>
+            ) : msgTab === "history" && (loadingHistory || !msgHistoryLoaded) ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                載入歷史紀錄中...
+              </div>
+            ) : filteredMessages.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
                 <MessageSquare className="h-7 w-7 opacity-40" />
                 <span>
@@ -797,7 +910,7 @@ export function CommsPanel({
             activeTab={memoTab}
             onSelect={setMemoTab}
           >
-            {memoTab === "history" && (
+            {memoTab === "history" && memoHistoryLoaded && (
               <HistoryPeriodFilter
                 value={memoHistoryPeriod}
                 onChange={setMemoHistoryPeriod}
@@ -805,7 +918,29 @@ export function CommsPanel({
                 visibleCount={filteredMemos.length}
               />
             )}
-            {filteredMemos.length === 0 ? (
+            {memoTab === "history" && historyError ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--error)]">
+                <span>{historyError}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void loadData({
+                      includeMsgHistory: false,
+                      includeMemoHistory: true,
+                      showHistorySpinner: true,
+                    })
+                  }
+                  className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                >
+                  重新載入
+                </button>
+              </div>
+            ) : memoTab === "history" && (loadingHistory || !memoHistoryLoaded) ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                載入歷史紀錄中...
+              </div>
+            ) : filteredMemos.length === 0 ? (
               <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
                 <StickyNote className="h-7 w-7 opacity-40" />
                 <span>
