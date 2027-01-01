@@ -5,13 +5,11 @@ import {
   Search,
   Plus,
   Loader2,
-  Eye,
-  EyeOff,
-  Folder,
   Trash2,
   AlertCircle,
   Truck,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import { DatePickerInput } from "@/components/DatePickerInput";
@@ -30,7 +28,7 @@ import {
 import { getRestDayInfo } from "@/lib/twHolidays";
 import type { CatalogItem, PurchaseOrderItem, SupplierItem } from "@/types/erp";
 
-type SupplierSubTab = "active" | "history" | "recurring";
+type SupplierSubTab = "active" | "completed" | "voided" | "recurring";
 type LineCategoryFilter = "全部" | "線架" | "線槽" | "燈槽" | "配件";
 const LINE_CATEGORIES: LineCategoryFilter[] = ["全部", "線架", "線槽", "燈槽", "配件"];
 
@@ -115,7 +113,6 @@ export function SuppliersPanel({
   const [errorMsg, setErrorMsg] = useState("");
   const [q, setQ] = useState("");
   const [supplierFilter, setSupplierFilter] = useState<string>("");
-  const [showVoided, setShowVoided] = useState(true);
 
   // 新增協力廠下訂彈窗
   const [poModalOpen, setPoModalOpen] = useState(false);
@@ -205,21 +202,46 @@ export function SuppliersPanel({
     [allGroups]
   );
 
-  const historyGroupsAll = useMemo(
-    () =>
-      allGroups.filter((g) => {
-        if (g.is_all_voided) return showVoided;
-        return g.is_all_closed;
-      }),
-    [allGroups, showVoided]
+  const completedGroupsAll = useMemo(
+    () => allGroups.filter((g) => !g.is_all_voided && g.is_all_closed),
+    [allGroups]
   );
 
-  const historyGroups = useMemo(
+  const completedGroups = useMemo(
     () =>
-      historyGroupsAll.filter((g) =>
+      completedGroupsAll.filter((g) =>
         isDateInHistoryPeriod(g.delivered_at || g.due_date || g.created_at, historyPeriod)
       ),
-    [historyGroupsAll, historyPeriod]
+    [completedGroupsAll, historyPeriod]
+  );
+
+  const voidedGroupsAll = useMemo(
+    () => allGroups.filter((g) => g.is_all_voided),
+    [allGroups]
+  );
+
+  const voidedGroups = useMemo(
+    () =>
+      voidedGroupsAll.filter((g) =>
+        isDateInHistoryPeriod(g.delivered_at || g.due_date || g.created_at, historyPeriod)
+      ),
+    [voidedGroupsAll, historyPeriod]
+  );
+
+  const supplierFolderTabs = useMemo<FolderTabItem<SupplierSubTab>[]>(
+    () => [
+      { id: "active", label: "進行中訂單", count: activeGroups.length, dotClass: "bg-[#2563EB]" },
+      { id: "completed", label: "交貨完成", count: completedGroupsAll.length, dotClass: "bg-[#22C55E]" },
+      { id: "voided", label: "已作廢", count: voidedGroupsAll.length, dotClass: "bg-[#A39E93]" },
+      {
+        id: "recurring",
+        label: "定期下訂",
+        count: recurringDueCount,
+        dotClass: "bg-[#F59E0B]",
+        badgeAlert: true,
+      },
+    ],
+    [activeGroups.length, completedGroupsAll.length, voidedGroupsAll.length, recurringDueCount]
   );
 
   const closeCreatePo = () => {
@@ -380,12 +402,16 @@ export function SuppliersPanel({
     }
   };
 
-  const renderPoGroups = (groups: GroupedPurchaseOrder[], isHistory: boolean) => {
+  const renderPoGroups = (
+    groups: GroupedPurchaseOrder[],
+    emptyLabel: string,
+    includeVoidedItems: boolean
+  ) => {
     if (groups.length === 0) {
       return (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+        <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
           <Truck className="h-7 w-7 opacity-40" />
-          <span>{isHistory ? "尚無已結案或已作廢訂單" : "目前無進行中協力廠訂單"}</span>
+          <span>{emptyLabel}</span>
         </div>
       );
     }
@@ -399,7 +425,7 @@ export function SuppliersPanel({
           const isOverdue = !grp.is_all_voided && !grp.is_all_closed && grp.due_date < today;
           const isDelivered = grp.is_all_closed && !grp.is_all_voided;
           const typeLabel = formatOrderTypeLabel(grp.order_type);
-          const visibleItems = showVoided
+          const visibleItems = includeVoidedItems
             ? grp.items
             : grp.items.filter((x) => !x.is_voided);
           const listItems = visibleItems.length > 0 ? visibleItems : grp.items;
@@ -415,7 +441,7 @@ export function SuppliersPanel({
               className={`w-full rounded-xl border p-3 text-left transition-all space-y-2 ${
                 selected
                   ? "border-2 border-[var(--primary)] bg-[var(--site-js1-bg)]"
-                  : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/40"
+                  : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]/50"
               }`}
             >
               {/* 頂列第 1 排：左（協力廠 + 訂單編號 + 共 N 項）｜ 右（類型 + 狀態） */}
@@ -547,11 +573,10 @@ export function SuppliersPanel({
     <div className={modalOnly ? "" : "space-y-2.5 md:space-y-3"}>
       {!modalOnly && (
         <>
-      {/* 頂部工具列（手機緊貼頂部固定＋實底遮罩；電腦單排） */}
+      {/* 頂部工具列：手機與電腦皆為單排（搜尋欄 ＋ 全部協力廠 ＋ 電腦新增下訂） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-        <div className="flex items-center gap-1.5 md:contents">
-          <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-1.5 md:gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
@@ -562,103 +587,31 @@ export function SuppliersPanel({
             />
           </div>
 
+          <select
+            value={supplierFilter}
+            onChange={(e) => setSupplierFilter(e.target.value)}
+            aria-label="切換協力廠"
+            className="h-8 shrink-0 max-w-[116px] md:max-w-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium"
+          >
+            <option value="">全部協力廠</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.name}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+
           {canOrderSupplier && (
             <button
               type="button"
               onClick={() => openCreatePo()}
-              className="hidden md:inline-flex shrink-0 h-8 md:ml-auto whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
             >
               <Plus className="h-3.5 w-3.5" />
               新增下訂
             </button>
           )}
         </div>
-
-        <div className="flex items-center justify-between gap-1.5 md:contents">
-          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
-            <button
-              type="button"
-              onClick={() => setSubTab("active")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
-                subTab === "active"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">進行中 ({activeGroups.length})</span>
-              <span className="hidden md:inline">進行中訂單 ({activeGroups.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("history")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
-                subTab === "history"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">歷史 ({historyGroupsAll.length})</span>
-              <span className="hidden md:inline">交貨完成 / 已作廢 ({historyGroupsAll.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab("recurring")}
-              className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-3 text-xs font-bold transition-colors ${
-                subTab === "recurring"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">定期</span>
-              <span className="hidden md:inline">定期下訂</span>
-              {recurringDueCount > 0 && (
-                <span
-                  className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold ${
-                    subTab === "recurring"
-                      ? "bg-white/25 text-white"
-                      : "bg-amber-600 text-white"
-                  }`}
-                >
-                  {recurringDueCount}
-                </span>
-              )}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1 md:contents">
-            <select
-              value={supplierFilter}
-              onChange={(e) => setSupplierFilter(e.target.value)}
-              className="h-8 max-w-[104px] md:max-w-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs md:order-3"
-            >
-              <option value="">全部協力廠</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.name}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-
-            {subTab === "history" && (
-              <button
-                type="button"
-                onClick={() => setShowVoided((v) => !v)}
-                aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-                title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-                className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 text-xs font-medium transition-colors md:order-4 ${
-                  showVoided
-                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                    : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                }`}
-              >
-                {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                <Folder className="h-3.5 w-3.5 md:hidden" />
-                <span className="hidden md:inline">{showVoided ? "顯示已作廢" : "隱藏已作廢"}</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
       </div>
 
       {errorMsg && (
@@ -667,36 +620,53 @@ export function SuppliersPanel({
         </div>
       )}
 
-      {subTab === "recurring" ? (
-        <RecurringPoPanel
-          suppliers={suppliers}
-          canOrderSupplier={canOrderSupplier}
-          isOnline={isOnline}
-          refreshSignal={refreshSignal}
-          onSubmitted={() => {
-            onChanged();
-            void loadData();
-          }}
-          onDueCountChange={setRecurringDueCount}
-        />
-      ) : loading ? (
-        <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          載入中...
-        </div>
-      ) : subTab === "active" ? (
-        renderPoGroups(activeGroups, false)
-      ) : (
-        <div className="space-y-2.5">
-          <HistoryPeriodFilter
-            value={historyPeriod}
-            onChange={setHistoryPeriod}
-            totalCount={historyGroupsAll.length}
-            visibleCount={historyGroups.length}
+      {/* 頁籤式清單（進行中訂單 / 交貨完成 / 已作廢 / 定期下訂） */}
+      <FolderTabsBar
+        tabs={supplierFolderTabs}
+        activeTab={subTab}
+        onSelect={setSubTab}
+      >
+        {subTab === "recurring" ? (
+          <RecurringPoPanel
+            suppliers={suppliers}
+            canOrderSupplier={canOrderSupplier}
+            isOnline={isOnline}
+            refreshSignal={refreshSignal}
+            onSubmitted={() => {
+              onChanged();
+              void loadData();
+            }}
+            onDueCountChange={setRecurringDueCount}
           />
-          {renderPoGroups(historyGroups, true)}
-        </div>
-      )}
+        ) : loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入中...
+          </div>
+        ) : subTab === "active" ? (
+          renderPoGroups(activeGroups, "目前無進行中協力廠訂單", false)
+        ) : subTab === "completed" ? (
+          <div className="space-y-2.5">
+            <HistoryPeriodFilter
+              value={historyPeriod}
+              onChange={setHistoryPeriod}
+              totalCount={completedGroupsAll.length}
+              visibleCount={completedGroups.length}
+            />
+            {renderPoGroups(completedGroups, "尚無交貨完成訂單", false)}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <HistoryPeriodFilter
+              value={historyPeriod}
+              onChange={setHistoryPeriod}
+              totalCount={voidedGroupsAll.length}
+              visibleCount={voidedGroups.length}
+            />
+            {renderPoGroups(voidedGroups, "尚無已作廢訂單", true)}
+          </div>
+        )}
+      </FolderTabsBar>
         </>
       )}
 

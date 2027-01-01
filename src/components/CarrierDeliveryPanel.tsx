@@ -19,6 +19,7 @@ import {
   FolderArchive,
 } from "lucide-react";
 import dynamic from "next/dynamic";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { ShipmentPhotoSection } from "@/components/ShipmentPhotoSection";
@@ -636,92 +637,67 @@ export function CarrierDeliveryPanel({
 
   const visibleOrders = subTab === "pending" ? pendingOrders : shippedOrders;
 
+  const carrierFolderTabs = useMemo<FolderTabItem<"pending" | "shipped">[]>(
+    () => [
+      { id: "pending", label: "待裝車出貨", count: pendingOrders.length, dotClass: "bg-[#F59E0B]" },
+      { id: "shipped", label: "外車出貨紀錄", count: shippedAllOrders.length, dotClass: "bg-[#7E22CE]" },
+    ],
+    [pendingOrders.length, shippedAllOrders.length]
+  );
+
   return (
     <div className="space-y-2.5 md:space-y-3">
-      {/* 頂部工具列 */}
+      {/* 頂部工具列：單排（搜尋欄 ＋ 外車檔案 ＋ 下載照片歸檔 ＋ 併車出貨） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:items-center gap-2 shadow-sm md:shadow-none">
-          <div className="flex items-center gap-1.5 md:contents">
-            <div className="relative flex-1 min-w-0 md:min-w-[140px] md:order-2">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
-              <input
-                type="text"
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="搜尋客戶、單號、車行或規格"
-                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
-              />
-            </div>
-
-            {canOpenVendorBook && (
-              <button
-                type="button"
-                onClick={() => {
-                  setVendorSearch("");
-                  setVendorModalOpen(true);
-                  void loadVendors();
-                }}
-                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-4"
-              >
-                <Building2 className="h-3.5 w-3.5 text-[var(--primary)]" />
-                外車檔案
-              </button>
-            )}
-
-            {canExportPhotos && isPcDevice && (
-              <button
-                type="button"
-                onClick={() => setPhotoArchiveOpen(true)}
-                className="hidden lg:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)] md:order-5"
-              >
-                <FolderArchive className="h-3.5 w-3.5 text-[var(--primary)]" />
-                下載照片歸檔
-              </button>
-            )}
-
-            {subTab === "pending" && selectedOrderKeys.length > 0 && canOperateCarrier && (
-              <button
-                type="button"
-                disabled={!isOnline}
-                onClick={() => openShipModal(selectedPendingIds)}
-                className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] md:order-3 disabled:opacity-40"
-              >
-                <Truck className="h-3.5 w-3.5" />
-                併車出貨 ({selectedOrderKeys.length} 單)
-              </button>
-            )}
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-wrap items-center gap-1.5 md:gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-[140px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+            <input
+              type="text"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="搜尋客戶、單號、車行或規格"
+              className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
           </div>
 
-          <div className="inline-flex h-8 shrink-0 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 self-start md:order-1">
+          {canOpenVendorBook && (
             <button
               type="button"
               onClick={() => {
-                setSubTab("pending");
-                setSelectedOrderKeys([]);
+                setVendorSearch("");
+                setVendorModalOpen(true);
+                void loadVendors();
               }}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-3 text-xs font-bold transition-colors ${
-                subTab === "pending"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
+              className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
             >
-              待裝車出貨 ({pendingOrders.length})
+              <Building2 className="h-3.5 w-3.5 text-[var(--primary)]" />
+              外車檔案
             </button>
+          )}
+
+          {canExportPhotos && isPcDevice && (
             <button
               type="button"
-              onClick={() => {
-                setSubTab("shipped");
-                setSelectedOrderKeys([]);
-              }}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-3 text-xs font-bold transition-colors ${
-                subTab === "shipped"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
+              onClick={() => setPhotoArchiveOpen(true)}
+              className="hidden lg:inline-flex h-8 shrink-0 whitespace-nowrap items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
             >
-              已裝車出廠 ({shippedAllOrders.length})
+              <FolderArchive className="h-3.5 w-3.5 text-[var(--primary)]" />
+              下載照片歸檔
             </button>
-          </div>
+          )}
+
+          {subTab === "pending" && selectedOrderKeys.length > 0 && canOperateCarrier && (
+            <button
+              type="button"
+              disabled={!isOnline}
+              onClick={() => openShipModal(selectedPendingIds)}
+              className="h-8 shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              <Truck className="h-3.5 w-3.5" />
+              併車出貨 ({selectedOrderKeys.length} 單)
+            </button>
+          )}
         </div>
       </div>
 
@@ -740,48 +716,56 @@ export function CarrierDeliveryPanel({
         </div>
       )}
 
-      {subTab === "shipped" && (
-        <HistoryPeriodFilter
-          value={historyPeriod}
-          onChange={setHistoryPeriod}
-          totalCount={shippedAllOrders.length}
-          visibleCount={shippedOrders.length}
-        />
-      )}
+      {/* 頁籤式清單（待裝車出貨 / 外車出貨紀錄） */}
+      <FolderTabsBar
+        tabs={carrierFolderTabs}
+        activeTab={subTab}
+        onSelect={(nextTab) => {
+          setSubTab(nextTab);
+          setSelectedOrderKeys([]);
+        }}
+      >
+        {subTab === "shipped" && (
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={shippedAllOrders.length}
+            visibleCount={shippedOrders.length}
+          />
+        )}
 
-      {/* 統一「生產排程標準卡片」單據清單 */}
-      {loading ? (
-        <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          載入外車配送清單...
-        </div>
-      ) : visibleOrders.length === 0 ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-          <Truck className="h-7 w-7 opacity-40" />
-          <span>{subTab === "pending" ? "目前無待裝車之外車配送製單" : "查無已裝車出廠紀錄"}</span>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {visibleOrders.map((ord) => {
-            const checked = selectedOrderKeys.includes(ord.groupKey);
-            const alreadyShippedCount =
-              subTab === "pending" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
-            return (
-              <div
-                key={ord.groupKey}
-                onClick={() => {
-                  setActiveOrderKey(ord.groupKey);
-                  setCheckedItemIds(ord.items.map((x) => x.id));
-                  setLinkedCarrierAccessories([]);
-                  setAssignCarrierName(ord.carrier_name || "");
-                  setAssignCarrierPlate(ord.carrier_plate || "");
-                }}
-                className={`cursor-pointer rounded-xl border p-3 space-y-2 transition-colors ${
-                  checked
-                    ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45"
-                    : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/35"
-                }`}
-              >
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入外車配送清單...
+          </div>
+        ) : visibleOrders.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+            <Truck className="h-7 w-7 opacity-40" />
+            <span>{subTab === "pending" ? "目前無待裝車之外車配送製單" : "查無外車出貨紀錄"}</span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {visibleOrders.map((ord) => {
+              const checked = selectedOrderKeys.includes(ord.groupKey);
+              const alreadyShippedCount =
+                subTab === "pending" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
+              return (
+                <div
+                  key={ord.groupKey}
+                  onClick={() => {
+                    setActiveOrderKey(ord.groupKey);
+                    setCheckedItemIds(ord.items.map((x) => x.id));
+                    setLinkedCarrierAccessories([]);
+                    setAssignCarrierName(ord.carrier_name || "");
+                    setAssignCarrierPlate(ord.carrier_plate || "");
+                  }}
+                  className={`cursor-pointer rounded-xl border p-3 space-y-2 transition-colors ${
+                    checked
+                      ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45"
+                      : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]/45"
+                  }`}
+                >
                 {/* 上半層：依手繪排版（第1排：客戶+工程名稱 ｜ 操作人+廠區+狀態；第2排：單號 ｜ 車行/聯絡人/車牌/出廠時間） */}
                 {(() => {
                   const photoCount = Math.max(
@@ -965,7 +949,7 @@ export function CarrierDeliveryPanel({
                 )}
 
                 {(ord.carrier_name || ord.carrier_plate) && (
-                  <div className="rounded-md bg-[var(--background)] px-2 py-1 text-[10px] text-[var(--secondary-foreground)]">
+                  <div className="rounded-md bg-[var(--card)] px-2 py-1 text-[10px] text-[var(--secondary-foreground)]">
                     {subTab === "pending" ? "指定外車：" : "外車資訊："}
                     {[ord.carrier_name, ord.carrier_plate].filter(Boolean).join(" · ")}
                   </div>
@@ -973,13 +957,14 @@ export function CarrierDeliveryPanel({
               </div>
             );
           })}
-        </div>
-      )}
+          </div>
+        )}
+      </FolderTabsBar>
 
       {/* 外車單據詳情浮窗 */}
       <SafeFormModal
         open={Boolean(activeOrder)}
-        title={subTab === "pending" ? "外車配送明細" : "已出廠外車明細"}
+        title={subTab === "pending" ? "外車配送明細" : "外車出貨紀錄明細"}
         subtitle={
           activeOrder
             ? `${activeOrder.customer_name}${

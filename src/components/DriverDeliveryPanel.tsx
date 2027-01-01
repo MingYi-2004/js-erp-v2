@@ -14,6 +14,7 @@ import {
   ExternalLink,
   X,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { formatDateTimeShort } from "@/lib/taiwanTime";
@@ -496,12 +497,21 @@ export function DriverDeliveryPanel({
     activeOrder && activeOrder.items.every((x) => x.shipping_status === "shipped")
   );
 
+  const driverFolderTabs = useMemo<FolderTabItem<"assigned" | "unassigned" | "shipped">[]>(
+    () => [
+      { id: "assigned", label: "已派單", count: assignedOrders.length, dotClass: "bg-[#2563EB]" },
+      { id: "unassigned", label: "未派單", count: unassignedOrders.length, dotClass: "bg-[#F59E0B]" },
+      { id: "shipped", label: "已送達", count: shippedAllOrders.length, dotClass: "bg-[#22C55E]" },
+    ],
+    [assignedOrders.length, unassignedOrders.length, shippedAllOrders.length]
+  );
+
   return (
     <div className="space-y-2.5 md:space-y-3">
-      {/* 頂部工具列（手機兩排固定；電腦單排） */}
+      {/* 頂部工具列：手機與電腦皆為單排（左：搜尋欄 ｜ 右：全部外務切換） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-          <div className="relative flex-1 min-w-0 md:min-w-[160px] md:order-2">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-1.5 md:gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
@@ -512,58 +522,21 @@ export function DriverDeliveryPanel({
             />
           </div>
 
-          <div className="flex items-center justify-between gap-1.5 md:contents">
-            <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
-              <button
-                type="button"
-                onClick={() => setSubTab("assigned")}
-                className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
-                  subTab === "assigned"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                }`}
-              >
-                已派單 ({assignedOrders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("unassigned")}
-                className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
-                  subTab === "unassigned"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                }`}
-              >
-                未派單 ({unassignedOrders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("shipped")}
-                className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 text-xs font-bold transition-colors ${
-                  subTab === "shipped"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                }`}
-              >
-                已送達 ({shippedAllOrders.length})
-              </button>
-            </div>
-
-            {canDispatch && drivers.length > 0 && subTab !== "unassigned" && (
-              <select
-                value={driverFilter}
-                onChange={(e) => setDriverFilter(e.target.value)}
-                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium md:order-3"
-              >
-                <option value="">全部外務</option>
-                {drivers.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          {canDispatch && drivers.length > 0 && subTab !== "unassigned" && (
+            <select
+              value={driverFilter}
+              onChange={(e) => setDriverFilter(e.target.value)}
+              aria-label="切換外務"
+              className="h-8 shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium"
+            >
+              <option value="">全部外務</option>
+              {drivers.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       </div>
 
@@ -582,44 +555,49 @@ export function DriverDeliveryPanel({
         </div>
       )}
 
-      {subTab === "shipped" && (
-        <HistoryPeriodFilter
-          value={historyPeriod}
-          onChange={setHistoryPeriod}
-          totalCount={shippedAllOrders.length}
-          visibleCount={shippedOrders.length}
-        />
-      )}
+      {/* 頁籤式單據清單（已派單 / 未派單 / 已送達） */}
+      <FolderTabsBar
+        tabs={driverFolderTabs}
+        activeTab={subTab}
+        onSelect={setSubTab}
+      >
+        {subTab === "shipped" && (
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={shippedAllOrders.length}
+            visibleCount={shippedOrders.length}
+          />
+        )}
 
-      {/* 統一「生產排程標準卡片」單據清單 */}
-      {loading ? (
-        <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          載入外務配送清單...
-        </div>
-      ) : currentOrders.length === 0 ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-          <Truck className="h-7 w-7 opacity-40" />
-          <span>
-            {subTab === "assigned"
-              ? "目前無已派單待送貨物"
-              : subTab === "unassigned"
-              ? "目前無已完工待派單之外務製單"
-              : "查無已送達紀錄"}
-          </span>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {currentOrders.map((ord) => {
-            const busy = busyKey === ord.groupKey;
-            const alreadyShippedCount =
-              subTab !== "shipped" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
-            return (
-              <div
-                key={ord.groupKey}
-                onClick={() => openOrderModal(ord)}
-                className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/35 active:bg-[var(--secondary)]/50"
-              >
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入外務配送清單...
+          </div>
+        ) : currentOrders.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+            <Truck className="h-7 w-7 opacity-40" />
+            <span>
+              {subTab === "assigned"
+                ? "目前無已派單待送貨物"
+                : subTab === "unassigned"
+                ? "目前無已完工待派單之外務製單"
+                : "查無已送達紀錄"}
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {currentOrders.map((ord) => {
+              const busy = busyKey === ord.groupKey;
+              const alreadyShippedCount =
+                subTab !== "shipped" ? shippedCountByGroup.get(ord.groupKey) ?? 0 : 0;
+              return (
+                <div
+                  key={ord.groupKey}
+                  onClick={() => openOrderModal(ord)}
+                  className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
+                >
                 {/* 上半層：單據抬頭（對齊生產排程標準卡片） */}
                 <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
                   <div className="flex items-center justify-between gap-2">
@@ -805,8 +783,9 @@ export function DriverDeliveryPanel({
               </div>
             );
           })}
-        </div>
-      )}
+          </div>
+        )}
+      </FolderTabsBar>
 
       {/* === 單據核對與配送浮窗（逐項勾選核對 ＋ 單項修改數量 ＋ 異常回報 ＋ 退回未派單） === */}
       <SafeFormModal

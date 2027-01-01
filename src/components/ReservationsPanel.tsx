@@ -6,14 +6,12 @@ import {
   Plus,
   Loader2,
   ClipboardList,
-  Eye,
-  EyeOff,
-  Folder,
   AlertCircle,
   Trash2,
   Sparkles,
   AlertTriangle,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { getTodayIso } from "@/lib/taiwanTime";
@@ -169,9 +167,8 @@ export function ReservationsPanel({
   const hasLoadedRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [q, setQ] = useState("");
-  const [resTab, setResTab] = useState<"active" | "history">("active");
+  const [resTab, setResTab] = useState<"active" | "fulfilled" | "voided">("active");
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
-  const [showVoided, setShowVoided] = useState(true);
 
   // 新增預扣彈窗狀態（比照新增排程：先填客戶+預定出貨日+單號 → 逐品項選廠區與產編）
   const [modalOpen, setModalOpen] = useState(false);
@@ -209,7 +206,7 @@ export function ReservationsPanel({
         ? `&month=${encodeURIComponent(historyMonthParam)}`
         : "";
       const res = await fetch(
-        `/api/reservations?includeVoided=${showVoided ? "true" : "false"}${monthPart}`,
+        `/api/reservations?includeVoided=true${monthPart}`,
         { cache: "no-store" }
       );
       const json = (await res.json()) as { items?: ReservationItem[]; error?: string };
@@ -226,7 +223,7 @@ export function ReservationsPanel({
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, [showVoided, historyMonthParam]);
+  }, [historyMonthParam]);
 
   useEffect(() => {
     if (modalOnly) return;
@@ -641,33 +638,65 @@ export function ReservationsPanel({
     [filteredAndSorted]
   );
 
-  const historyReservationsAll = useMemo(
+  const fulfilledReservationsAll = useMemo(
     () =>
       filteredAndSorted.filter(
-        (r) => r.is_voided || r.remaining_qty === 0 || r.status === "已出完"
+        (r) => !r.is_voided && (r.remaining_qty === 0 || r.status === "已出完")
       ),
     [filteredAndSorted]
   );
 
-  const historyReservations = useMemo(
+  const fulfilledReservations = useMemo(
     () =>
-      historyReservationsAll.filter((r) =>
+      fulfilledReservationsAll.filter((r) =>
         isDateInHistoryPeriod(r.due_date || r.created_at, historyPeriod)
       ),
-    [historyReservationsAll, historyPeriod]
+    [fulfilledReservationsAll, historyPeriod]
+  );
+
+  const voidedReservationsAll = useMemo(
+    () => filteredAndSorted.filter((r) => Boolean(r.is_voided)),
+    [filteredAndSorted]
+  );
+
+  const voidedReservations = useMemo(
+    () =>
+      voidedReservationsAll.filter((r) =>
+        isDateInHistoryPeriod(r.due_date || r.created_at, historyPeriod)
+      ),
+    [voidedReservationsAll, historyPeriod]
   );
 
   const activeGroups = useMemo(
     () => groupReservationOrders(activeReservations),
     [activeReservations]
   );
-  const historyAllGroups = useMemo(
-    () => groupReservationOrders(historyReservationsAll),
-    [historyReservationsAll]
+  const fulfilledAllGroups = useMemo(
+    () => groupReservationOrders(fulfilledReservationsAll),
+    [fulfilledReservationsAll]
   );
-  const historyGroups = useMemo(
-    () => groupReservationOrders(historyReservations),
-    [historyReservations]
+  const fulfilledGroups = useMemo(
+    () => groupReservationOrders(fulfilledReservations),
+    [fulfilledReservations]
+  );
+  const voidedAllGroups = useMemo(
+    () => groupReservationOrders(voidedReservationsAll),
+    [voidedReservationsAll]
+  );
+  const voidedGroups = useMemo(
+    () => groupReservationOrders(voidedReservations),
+    [voidedReservations]
+  );
+
+  const reservationFolderTabs = useMemo<
+    FolderTabItem<"active" | "fulfilled" | "voided">[]
+  >(
+    () => [
+      { id: "active", label: "進行中預扣單", count: activeGroups.length, dotClass: "bg-[#2563EB]" },
+      { id: "fulfilled", label: "已取貨", count: fulfilledAllGroups.length, dotClass: "bg-[#22C55E]" },
+      { id: "voided", label: "已作廢", count: voidedAllGroups.length, dotClass: "bg-[#A39E93]" },
+    ],
+    [activeGroups.length, fulfilledAllGroups.length, voidedAllGroups.length]
   );
 
   const renderReservationOrderCards = (
@@ -692,7 +721,7 @@ export function ReservationsPanel({
             className={`w-full rounded-xl border p-3 text-left transition-colors space-y-2 ${
               selected
                 ? "border-[var(--primary)] bg-[var(--site-js1-bg)]/45 ring-1 ring-inset ring-[var(--primary)]"
-                : "border-[var(--border)] bg-[var(--card)] hover:bg-[var(--secondary)]/40"
+                : "border-[var(--border)] bg-[var(--background)] hover:bg-[var(--secondary)]/50"
             }`}
           >
             {/* 上半層：左客戶端、右內部／確認端（人員姓名移至日期左邊） */}
@@ -807,9 +836,8 @@ export function ReservationsPanel({
         <>
       {/* 頂部工具列（手機緊貼頂部固定＋實底遮罩、電腦維持單排） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-        <div className="flex items-center gap-1.5 md:contents">
-          <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
@@ -824,61 +852,13 @@ export function ReservationsPanel({
             <button
               type="button"
               onClick={() => openCreateModal()}
-              className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)] md:order-5"
+              className="hidden md:inline-flex shrink-0 h-8 whitespace-nowrap items-center gap-1 rounded-lg bg-[var(--primary)] px-3 text-xs font-semibold text-[var(--primary-foreground)]"
             >
               <Plus className="h-3.5 w-3.5" />
               新增預扣
             </button>
           )}
         </div>
-
-        <div className="flex items-center justify-between gap-1.5 md:contents">
-          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-1">
-            <button
-              type="button"
-              onClick={() => setResTab("active")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                resTab === "active"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">進行中 ({activeGroups.length})</span>
-              <span className="hidden md:inline">進行中預扣單 ({activeGroups.length})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setResTab("history")}
-              className={`whitespace-nowrap inline-flex items-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                resTab === "history"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              <span className="md:hidden">歷史 ({historyAllGroups.length})</span>
-              <span className="hidden md:inline">已取貨 / 已作廢 ({historyAllGroups.length})</span>
-            </button>
-          </div>
-
-          {resTab === "history" && (
-            <button
-              type="button"
-              onClick={() => setShowVoided((v) => !v)}
-              aria-label={showVoided ? "顯示已作廢" : "隱藏已作廢"}
-              title={showVoided ? "目前顯示已作廢（點此隱藏）" : "目前隱藏已作廢（點此顯示）"}
-              className={`shrink-0 h-8 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2 md:px-2.5 text-xs font-medium transition-colors md:order-3 ${
-                showVoided
-                  ? "border-[var(--primary)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                  : "border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              {showVoided ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-              <Folder className="h-3.5 w-3.5 md:hidden" />
-              <span className="hidden md:inline">{showVoided ? "顯示已作廢" : "隱藏已作廢"}</span>
-            </button>
-          )}
-        </div>
-      </div>
       </div>
 
       {errorMsg && (
@@ -887,39 +867,62 @@ export function ReservationsPanel({
         </div>
       )}
 
-      {/* 清單（依書籤頁切換） */}
-      {loading ? (
-        <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
-          <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-          載入中...
-        </div>
-      ) : resTab === "active" ? (
-        activeGroups.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
-            <ClipboardList className="h-7 w-7 opacity-40" />
-            <span>目前無待取貨預扣單</span>
+      {/* 頁籤式清單（進行中預扣單 / 已取貨 / 已作廢） */}
+      <FolderTabsBar
+        tabs={reservationFolderTabs}
+        activeTab={resTab}
+        onSelect={setResTab}
+      >
+        {loading ? (
+          <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            載入中...
           </div>
-        ) : (
-          renderReservationOrderCards(activeGroups, false)
-        )
-      ) : (
-        <div className="space-y-2.5">
-          <HistoryPeriodFilter
-            value={historyPeriod}
-            onChange={setHistoryPeriod}
-            totalCount={historyAllGroups.length}
-            visibleCount={historyGroups.length}
-          />
-          {historyGroups.length === 0 ? (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+        ) : resTab === "active" ? (
+          activeGroups.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
               <ClipboardList className="h-7 w-7 opacity-40" />
-              <span>尚無已取貨或已作廢紀錄</span>
+              <span>目前無待取貨預扣單</span>
             </div>
           ) : (
-            renderReservationOrderCards(historyGroups, true)
-          )}
-        </div>
-      )}
+            renderReservationOrderCards(activeGroups, false)
+          )
+        ) : resTab === "fulfilled" ? (
+          <div className="space-y-2.5">
+            <HistoryPeriodFilter
+              value={historyPeriod}
+              onChange={setHistoryPeriod}
+              totalCount={fulfilledAllGroups.length}
+              visibleCount={fulfilledGroups.length}
+            />
+            {fulfilledGroups.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+                <ClipboardList className="h-7 w-7 opacity-40" />
+                <span>尚無已取貨紀錄</span>
+              </div>
+            ) : (
+              renderReservationOrderCards(fulfilledGroups, true)
+            )}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <HistoryPeriodFilter
+              value={historyPeriod}
+              onChange={setHistoryPeriod}
+              totalCount={voidedAllGroups.length}
+              visibleCount={voidedGroups.length}
+            />
+            {voidedGroups.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+                <ClipboardList className="h-7 w-7 opacity-40" />
+                <span>尚無已作廢預扣單</span>
+              </div>
+            ) : (
+              renderReservationOrderCards(voidedGroups, true)
+            )}
+          </div>
+        )}
+      </FolderTabsBar>
         </>
       )}
 

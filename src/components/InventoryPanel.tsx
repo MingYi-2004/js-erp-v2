@@ -6,7 +6,6 @@ import {
   Plus,
   LayoutList,
   Grid3X3,
-  Wrench,
   ClipboardCheck,
   Check,
   X,
@@ -21,6 +20,7 @@ import {
   Trash2,
   Sparkles,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
@@ -196,11 +196,13 @@ export function InventoryPanel({
     () => (sites && sites.length > 0 ? sites.filter((s) => s.is_active) : DEFAULT_SITES),
     [sites]
   );
-  const [viewMode, setViewMode] = useState<"list" | "matrix" | "accessories" | "audits">("list");
+  const [viewMode, setViewMode] = useState<"list" | "matrix" | "audits">("list");
+  const [listCatTab, setListCatTab] = useState<
+    "all" | "線架" | "線槽" | "燈槽" | "配件" | "custom"
+  >("all");
   const [q, setQ] = useState("");
   const [siteFilter, setSiteFilter] = useState<SiteCode | "">("");
   const [alertOnly, setAlertOnly] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState<"all" | "custom">("all");
 
   // 客製／特殊備註庫存（非標準品）
   const [customItems, setCustomItems] = useState<CustomInventoryItem[]>([]);
@@ -589,9 +591,28 @@ export function InventoryPanel({
   }, [items]);
 
   const accessoryItems = useMemo(
-    () => items.filter((i) => isAccessoryItem(i)),
+    () =>
+      items
+        .filter((i) => isAccessoryItem(i))
+        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
     [items]
   );
+
+  const inventoryFolderTabs = useMemo<
+    FolderTabItem<"all" | "線架" | "線槽" | "燈槽" | "配件" | "custom">[]
+  >(() => {
+    const rackCount = mainSections.find((s) => s.title === "線架")?.rows.length ?? 0;
+    const trayCount = mainSections.find((s) => s.title === "線槽")?.rows.length ?? 0;
+    const lightCount = mainSections.find((s) => s.title === "燈槽")?.rows.length ?? 0;
+    return [
+      { id: "all", label: "全部" },
+      { id: "線架", label: "線架", count: rackCount, dotClass: "bg-[#3B82F6]" },
+      { id: "線槽", label: "線槽", count: trayCount, dotClass: "bg-[#10B981]" },
+      { id: "燈槽", label: "燈槽", count: lightCount, dotClass: "bg-[#F59E0B]" },
+      { id: "配件", label: "配件", count: accessoryItems.length, dotClass: "bg-[#6366F1]" },
+      { id: "custom", label: "客製(特殊品)", count: customItems.length, dotClass: "bg-[#D97706]" },
+    ];
+  }, [mainSections, accessoryItems.length, customItems.length]);
 
   const accessorySections = useMemo(() => {
     const buckets: Array<{ key: "線架" | "線槽" | "燈槽" | "其他"; title: string }> = [
@@ -1229,8 +1250,7 @@ export function InventoryPanel({
     );
   };
 
-  const mobileListFilterValue =
-    sourceFilter === "custom" ? "CUSTOM" : alertOnly ? "LOW" : siteFilter;
+  const mobileListFilterValue = alertOnly ? "LOW" : siteFilter;
 
   return (
     <div className="space-y-2.5 md:space-y-3">
@@ -1263,13 +1283,13 @@ export function InventoryPanel({
             )}
           </div>
 
-          {/* 手機第 2 排：清單/矩陣/配件 + 右側直接放廠房與材質下拉（無第 3 排）；電腦維持原順序 */}
+          {/* 手機第 2 排：清單/矩陣/審核 + 右側廠房與材質下拉；電腦維持原順序 */}
           <div className="flex items-center justify-between gap-1.5 md:contents">
             <div className="inline-flex h-8 items-stretch shrink-0 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 md:order-2">
               <button
                 type="button"
                 onClick={() => setViewMode("list")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 text-[11px] md:text-xs font-medium ${
                   viewMode === "list"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1281,7 +1301,7 @@ export function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setViewMode("matrix")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
+                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 text-[11px] md:text-xs font-medium ${
                   viewMode === "matrix"
                     ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                     : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1290,23 +1310,11 @@ export function InventoryPanel({
                 <Grid3X3 className="h-3 w-3 md:h-3.5 md:w-3.5" />
                 矩陣
               </button>
-              <button
-                type="button"
-                onClick={() => setViewMode("accessories")}
-                className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
-                  viewMode === "accessories"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-                }`}
-              >
-                <Wrench className="h-3 w-3 md:h-3.5 md:w-3.5" />
-                配件
-              </button>
               {(canApproveAudit || pendingAuditCount > 0 || audits.length > 0) && (
                 <button
                   type="button"
                   onClick={() => setViewMode("audits")}
-                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-1.5 md:px-2.5 text-[11px] md:text-xs font-medium ${
+                  className={`whitespace-nowrap inline-flex items-center gap-1 rounded-md px-2 md:px-2.5 text-[11px] md:text-xs font-medium ${
                     viewMode === "audits"
                       ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                       : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
@@ -1346,15 +1354,9 @@ export function InventoryPanel({
                 onChange={(e) => {
                   const v = e.target.value;
                   if (v === "LOW") {
-                    setSourceFilter("all");
                     setAlertOnly(true);
                     setSiteFilter("");
-                  } else if (v === "CUSTOM") {
-                    setAlertOnly(false);
-                    setSiteFilter("");
-                    setSourceFilter("custom");
                   } else {
-                    setSourceFilter("all");
                     setAlertOnly(false);
                     setSiteFilter(v as SiteCode | "");
                   }
@@ -1362,14 +1364,13 @@ export function InventoryPanel({
                 aria-label="篩選廠區或低庫存"
                 className="md:hidden h-8 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-[11px] font-medium text-[var(--foreground)]"
               >
-                <option value="">全部</option>
+                <option value="">全部廠區</option>
                 {activeSites.map((s) => (
                   <option key={s.code} value={s.code}>
                     {s.name}
                   </option>
                 ))}
                 <option value="LOW">低庫存 ({alertCount})</option>
-                <option value="CUSTOM">客製／特殊 ({customItems.length})</option>
               </select>
             ) : (
               <div className="md:hidden flex items-center gap-1 min-w-0 flex-1 justify-end">
@@ -1466,10 +1467,7 @@ export function InventoryPanel({
 
             <button
               type="button"
-              onClick={() => {
-                setAlertOnly((v) => !v);
-                setSourceFilter("all");
-              }}
+              onClick={() => setAlertOnly((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                 alertOnly
                   ? "border-[var(--error)] bg-[var(--error)] text-white"
@@ -1478,22 +1476,6 @@ export function InventoryPanel({
             >
               <AlertTriangle className="h-3 w-3" />
               低庫存 ({alertCount})
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setAlertOnly(false);
-                setSourceFilter((prev) => (prev === "custom" ? "all" : "custom"));
-              }}
-              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                sourceFilter === "custom"
-                  ? "border-amber-600 bg-amber-600 text-white"
-                  : "border-amber-300 bg-amber-50/70 text-amber-900 hover:bg-amber-100"
-              }`}
-            >
-              <Sparkles className="h-3 w-3" />
-              客製／特殊品 ({customItems.length})
             </button>
           </div>
         ) : (
@@ -1703,12 +1685,70 @@ export function InventoryPanel({
             </div>
           )}
         </div>
+      ) : viewMode === "list" ? (
+        <FolderTabsBar
+          tabs={inventoryFolderTabs}
+          activeTab={listCatTab}
+          onSelect={setListCatTab}
+        >
+          {loading ? (
+            <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              載入中...
+            </div>
+          ) : listCatTab === "custom" ? (
+            renderCustomSectionCard("list_custom")
+          ) : items.length === 0 && customItems.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+              <Package className="h-7 w-7 opacity-40" />
+              <span>尚無在庫品項</span>
+              {canStockTx && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStockAction()}
+                  className="mt-1 inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  首次入庫
+                </button>
+              )}
+            </div>
+          ) : listCatTab === "all" ? (
+            <div className="space-y-3">
+              {!alertOnly &&
+                customItems.length > 0 &&
+                mainSections.every((s) => s.rows.length === 0) &&
+                accessoryItems.length === 0 &&
+                renderCustomSectionCard("list_custom_top")}
+              {mainSections.map((sec) =>
+                renderSectionCard(`list_${sec.title}`, sec.title, sec.rows)
+              )}
+              {renderSectionCard("list_配件", "配件", accessoryItems)}
+              {!alertOnly &&
+                customItems.length > 0 &&
+                (mainSections.some((s) => s.rows.length > 0) || accessoryItems.length > 0) &&
+                renderCustomSectionCard("list_custom")}
+            </div>
+          ) : listCatTab === "配件" ? (
+            <div className="space-y-3">
+              {accessorySections.map((sec) =>
+                renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows)
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {mainSections
+                .filter((sec) => sec.title === listCatTab)
+                .map((sec) => renderSectionCard(`list_${sec.title}`, sec.title, sec.rows))}
+            </div>
+          )}
+        </FolderTabsBar>
       ) : loading ? (
         <div className="flex items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入中...
         </div>
-      ) : items.length === 0 && customItems.length === 0 && sourceFilter !== "custom" ? (
+      ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-xs text-[var(--muted-foreground)]">
           <Package className="h-7 w-7 opacity-40" />
           <span>尚無在庫品項</span>
@@ -1721,44 +1761,6 @@ export function InventoryPanel({
               <Plus className="h-3.5 w-3.5" />
               首次入庫
             </button>
-          )}
-        </div>
-      ) : viewMode === "list" ? (
-        <div className="space-y-3">
-          {sourceFilter === "custom" ? (
-            renderCustomSectionCard("list_custom")
-          ) : (
-            <>
-              {!alertOnly &&
-                customItems.length > 0 &&
-                mainSections.every((s) => s.rows.length === 0) &&
-                renderCustomSectionCard("list_custom_top")}
-              {mainSections.map((sec) => renderSectionCard(`list_${sec.title}`, sec.title, sec.rows))}
-              {!alertOnly &&
-                customItems.length > 0 &&
-                mainSections.some((s) => s.rows.length > 0) &&
-                renderCustomSectionCard("list_custom")}
-            </>
-          )}
-        </div>
-      ) : viewMode === "accessories" ? (
-        <div className="space-y-3">
-          {sourceFilter === "custom" ? (
-            renderCustomSectionCard("acc_custom")
-          ) : (
-            <>
-              {!alertOnly &&
-                customItems.length > 0 &&
-                accessorySections.every((s) => s.rows.length === 0) &&
-                renderCustomSectionCard("acc_custom_top")}
-              {accessorySections.map((sec) =>
-                renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows)
-              )}
-              {!alertOnly &&
-                customItems.length > 0 &&
-                accessorySections.some((s) => s.rows.length > 0) &&
-                renderCustomSectionCard("acc_custom")}
-            </>
           )}
         </div>
       ) : (

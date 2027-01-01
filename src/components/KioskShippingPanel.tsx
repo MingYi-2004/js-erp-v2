@@ -13,6 +13,7 @@ import {
   ExternalLink,
   X,
 } from "lucide-react";
+import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { NoticeDialog } from "@/components/NoticeDialog";
 import { formatShortTime, getTodayIso } from "@/lib/taiwanTime";
@@ -100,7 +101,9 @@ export function KioskShippingPanel({
   onJumpToBorrowedRepay,
 }: KioskShippingPanelProps) {
   const activeSites = sites && sites.length > 0 ? sites : DEFAULT_SITES;
-  const [mode, setMode] = useState<"reservation" | "pickup" | "history">("reservation");
+  const [mode, setMode] = useState<
+    "reservation" | "reservation_history" | "pickup" | "pickup_history"
+  >("reservation");
   const [historyPeriod, setHistoryPeriod] = useState<HistoryPeriodState>(createDefaultHistoryPeriod);
 
   const [reservations, setReservations] = useState<ReservationItem[]>([]);
@@ -160,7 +163,7 @@ export function KioskShippingPanel({
     }
   }, [historyMonthParam]);
 
-  const loadLists = useCallback(async (includeHistory = false) => {
+  const loadLists = useCallback(async (includeHistory = true) => {
     const isInitial = !hasLoadedListRef.current;
     if (isInitial) setLoadingList(true);
     try {
@@ -197,13 +200,12 @@ export function KioskShippingPanel({
   }, [loadHistoryTransactions, historyMonthParam]);
 
   useEffect(() => {
-    void loadLists(mode === "history");
+    void loadLists(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadLists, refreshSignal]);
 
-  // 延遲載入：點進「取貨紀錄」分頁時才拉取近 50 筆出貨流水帳，減少日常取貨首屏請求量
   useEffect(() => {
-    if (mode === "history" && !historyLoadedRef.current) {
+    if (mode === "reservation_history" && !historyLoadedRef.current) {
       void loadHistoryTransactions();
     }
   }, [mode, loadHistoryTransactions]);
@@ -254,6 +256,18 @@ export function KioskShippingPanel({
     [filteredHistoryAll, historyPeriod]
   );
 
+  const shippedPickupAllGroups = useMemo(() => {
+    const kw = searchText.trim().toLowerCase();
+    const matched = shippedPickupSchedules.filter((s) => {
+      if (!kw) return true;
+      const hay = `${s.customer_name} ${s.shanghua_mo_no || ""} ${s.sku || ""} ${
+        s.spec_summary || ""
+      } ${s.spec_note || ""} ${s.shipped_by || ""}`.toLowerCase();
+      return kw.split(/\s+/).every((t) => hay.includes(t));
+    });
+    return groupScheduleOrders(matched);
+  }, [shippedPickupSchedules, searchText]);
+
   const shippedPickupGroups = useMemo(() => {
     const kw = searchText.trim().toLowerCase();
     const matched = shippedPickupSchedules.filter((s) => {
@@ -266,6 +280,33 @@ export function KioskShippingPanel({
     });
     return groupScheduleOrders(matched);
   }, [shippedPickupSchedules, searchText, historyPeriod]);
+
+  const kioskFolderTabs = useMemo<
+    FolderTabItem<"reservation" | "reservation_history" | "pickup" | "pickup_history">[]
+  >(
+    () => [
+      { id: "reservation", label: "臨單自取", count: resGroups.length, dotClass: "bg-[#2563EB]" },
+      {
+        id: "reservation_history",
+        label: "臨單自取紀錄",
+        count: filteredHistoryAll.length,
+        dotClass: "bg-[#22C55E]",
+      },
+      { id: "pickup", label: "排程自取", count: pickupGroups.length, dotClass: "bg-[#F59E0B]" },
+      {
+        id: "pickup_history",
+        label: "排程自取紀錄",
+        count: shippedPickupAllGroups.length,
+        dotClass: "bg-[#7E22CE]",
+      },
+    ],
+    [
+      resGroups.length,
+      filteredHistoryAll.length,
+      pickupGroups.length,
+      shippedPickupAllGroups.length,
+    ]
+  );
 
   // 追蹤同單已先取走的品項數（分批取貨提示）
   const shippedPickupCountByGroup = useMemo(() => {
@@ -426,7 +467,7 @@ export function KioskShippingPanel({
           text: `「${cust}」已完成取貨結單（共 ${okCount} 項 · 操作人：${effectiveOperator}）`,
         });
       }
-      void loadLists(mode === "history");
+      void loadLists(true);
       onShipped(null);
     } finally {
       setSubmittingBatch(false);
@@ -563,7 +604,7 @@ export function KioskShippingPanel({
         setUnshipPickupTarget(null);
         setBanner({
           kind: "ok",
-          text: `已撤銷「${unshipPickupTarget.customer_name}」取貨結單並退回客戶自取清單${extraMsg}`,
+          text: `已撤銷「${unshipPickupTarget.customer_name}」取貨結單並退回排程自取清單${extraMsg}`,
         });
         void loadLists();
         onShipped(null);
@@ -611,10 +652,10 @@ export function KioskShippingPanel({
 
   return (
     <div className="space-y-2.5 md:space-y-3">
-      {/* 頂部搜尋與頁籤切換（手機兩排置頂、電腦單排） */}
+      {/* 頂部搜尋列（手機固定置頂；頁籤改置於下方資料夾式外框頂端，切換頁籤保留搜尋字） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex flex-col md:flex-row md:flex-wrap md:items-center gap-2 shadow-sm md:shadow-none">
-          <div className="relative flex-1 min-w-0 md:min-w-[180px] md:order-2">
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 flex items-center gap-2 shadow-sm md:shadow-none">
+          <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
             <input
               type="text"
@@ -623,51 +664,6 @@ export function KioskShippingPanel({
               placeholder="搜尋客戶、單號或品名"
               className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-2.5 text-xs focus:border-[var(--primary)] focus:outline-none"
             />
-          </div>
-
-          <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 self-start md:order-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMode("reservation");
-                setSearchText("");
-              }}
-              className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                mode === "reservation"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              臨單自取 ({resGroups.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("pickup");
-                setSearchText("");
-              }}
-              className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                mode === "pickup"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              客戶自取 ({pickupGroups.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("history");
-                setSearchText("");
-              }}
-              className={`whitespace-nowrap inline-flex items-center justify-center rounded-md px-2.5 md:px-3 text-xs font-bold transition-colors ${
-                mode === "history"
-                  ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
-              }`}
-            >
-              取貨紀錄
-            </button>
           </div>
         </div>
       </div>
@@ -687,24 +683,20 @@ export function KioskShippingPanel({
         </div>
       )}
 
-      {mode === "history" && (
-        <HistoryPeriodFilter
-          value={historyPeriod}
-          onChange={setHistoryPeriod}
-          totalCount={shippedPickupSchedules.length + filteredHistoryAll.length}
-          visibleCount={shippedPickupGroups.length + filteredHistory.length}
-        />
-      )}
-
-      {/* 清單區：統一「生產排程標準卡片」（左客戶端、右內部確認端、外部最多 3 項） */}
+      {/* 頁籤式清單（臨單自取 / 臨單自取紀錄 / 排程自取 / 排程自取紀錄） */}
+      <FolderTabsBar
+        tabs={kioskFolderTabs}
+        activeTab={mode}
+        onSelect={setMode}
+      >
       {loadingList ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 flex items-center justify-center text-xs text-[var(--muted-foreground)]">
+        <div className="py-14 flex items-center justify-center text-xs text-[var(--muted-foreground)]">
           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
           載入中...
         </div>
       ) : mode === "reservation" ? (
         resGroups.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-center text-xs text-[var(--muted-foreground)]">
+          <div className="py-14 text-center text-xs text-[var(--muted-foreground)]">
             無待出貨臨單自取
           </div>
         ) : (
@@ -719,7 +711,7 @@ export function KioskShippingPanel({
                   key={grp.groupKey}
                   data-keep-selection="true"
                   onClick={() => openResGroupModal(grp)}
-                  className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/35 active:bg-[var(--secondary)]/50"
+                  className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
                 >
                   <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
                     <div className="flex items-center justify-between gap-2">
@@ -807,8 +799,8 @@ export function KioskShippingPanel({
         )
       ) : mode === "pickup" ? (
         pickupGroups.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-center text-xs text-[var(--muted-foreground)]">
-            尚無已完工待取貨之「客戶自取」製單
+          <div className="py-14 text-center text-xs text-[var(--muted-foreground)]">
+            尚無已完工待取貨之「排程自取」製單
           </div>
         ) : (
           <div className="space-y-2">
@@ -821,7 +813,7 @@ export function KioskShippingPanel({
                   key={grp.groupKey}
                   data-keep-selection="true"
                   onClick={() => openPickupGroupModal(grp)}
-                  className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/35 active:bg-[var(--secondary)]/50"
+                  className="cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-2 transition-colors hover:bg-[var(--secondary)]/45 active:bg-[var(--secondary)]/60"
                 >
                   <div className="space-y-1 border-b border-[var(--border)]/70 pb-2">
                     <div className="flex items-center justify-between gap-2">
@@ -948,183 +940,208 @@ export function KioskShippingPanel({
             })}
           </div>
         )
-      ) : shippedPickupGroups.length === 0 && filteredHistory.length === 0 ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] py-14 text-center text-xs text-[var(--muted-foreground)]">
-          尚無取貨紀錄
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {/* 已取貨結單之「客戶自取」排程單據 */}
-          {shippedPickupGroups.map((grp) => (
-            <div
-              key={`pickup_done_${grp.groupKey}`}
-              className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-1.5 text-xs"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
-                <div className="min-w-0 flex items-center gap-1.5">
-                  <span className="shrink-0 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
-                    客戶自取
-                  </span>
-                  <span className="font-bold truncate">
-                    {grp.customer_name}
-                    {grp.project_name ? ` · ${grp.project_name}` : ""}
-                  </span>
-                </div>
-                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-                  <span
-                    className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
-                      grp.factory_codes[0],
-                      activeSites
-                    )}`}
+      ) : mode === "reservation_history" ? (
+        <div className="space-y-2.5">
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={filteredHistoryAll.length}
+            visibleCount={filteredHistory.length}
+          />
+          {filteredHistory.length === 0 ? (
+            <div className="py-14 text-center text-xs text-[var(--muted-foreground)]">
+              尚無臨單自取紀錄
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredHistory.map((tx) => {
+                const { customerName, extraNote } = parseHistoryNote(tx.note);
+                return (
+                  <div
+                    key={tx.id}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1.5 text-xs"
                   >
-                    {grp.factory_codes.join("/")}
-                  </span>
-                  {canUnship ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReturnTarget(null);
-                        setUnshipPickupTarget(grp);
-                        setReturnOperator(isPublicKiosk ? "" : operatorName);
-                        setReturnReason("");
-                        setReturnError("");
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
-                    >
-                      <RotateCcw className="h-2.5 w-2.5" />
-                      撤銷出貨
-                    </button>
-                  ) : (
-                    <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-                <span className="font-mono truncate">
-                  單號：{grp.shanghua_mo_no || "待補單號"}
-                </span>
-                <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-                  {grp.shipped_by && (
-                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--foreground)]">
-                      {grp.shipped_by}
-                    </span>
-                  )}
-                  <span className="font-mono text-[10px]">
-                    {grp.shipped_at ? formatShortTime(grp.shipped_at) : formatOrderMmDd(grp.ship_date)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="space-y-1 pt-0.5">
-                {grp.items.map((it) => {
-                  const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
-                  const orderedQty = it.main_qty + it.part_qty;
-                  const shippedInfo = parseActualShippedQty(it.dispatch_note);
-                  const isReduced = Boolean(shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty);
-                  return (
-                    <div key={it.id} className="flex items-center justify-between gap-2 text-[11px]">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <span className="font-semibold text-[var(--foreground)] truncate">
-                          {cleanSpec || it.sku || "-"}
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--secondary-foreground)]">
+                          臨單自取
                         </span>
-                        {isReduced && (
-                          <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
-                            現場減量
+                        <span className={`font-bold truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
+                          {customerName || "現場取貨"}
+                        </span>
+                      </div>
+                      <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                            tx.site_code,
+                            activeSites
+                          )}`}
+                        >
+                          {getSiteLabel(tx.site_code, activeSites)}
+                        </span>
+                        {tx.is_reversed ? (
+                          <span className="text-[10px] font-semibold text-[var(--muted-foreground)]">
+                            已退回
                           </span>
+                        ) : canUnship ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUnshipPickupTarget(null);
+                              setReturnTarget(tx);
+                              setReturnOperator(isPublicKiosk ? "" : operatorName);
+                              setReturnReason("");
+                              setReturnError("");
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            撤銷出貨
+                          </button>
+                        ) : (
+                          <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
                         )}
                       </div>
-                      <strong className="shrink-0 font-mono text-[var(--foreground)] whitespace-nowrap">
-                        {isReduced && shippedInfo
-                          ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
-                          : `${orderedQty} ${it.unit || "支"}`}
-                      </strong>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-
-          {/* 臨單自取／庫存出貨流水紀錄 */}
-          {filteredHistory.map((tx) => {
-            const { customerName, extraNote } = parseHistoryNote(tx.note);
-            return (
-              <div
-                key={tx.id}
-                className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-1.5 text-xs"
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
-                  <div className="min-w-0 flex items-center gap-1.5">
-                    <span className="shrink-0 rounded bg-[var(--secondary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--secondary-foreground)]">
-                      臨單自取
-                    </span>
-                    <span className={`font-bold truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
-                      {customerName || "現場取貨"}
-                    </span>
-                  </div>
-                  <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
-                    <span
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
-                        tx.site_code,
-                        activeSites
-                      )}`}
-                    >
-                      {getSiteLabel(tx.site_code, activeSites)}
-                    </span>
-                    {tx.is_reversed ? (
-                      <span className="text-[10px] font-semibold text-[var(--muted-foreground)]">
-                        已退回
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className={`font-mono truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
+                        {tx.spec_summary || tx.sku}
                       </span>
-                    ) : canUnship ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUnshipPickupTarget(null);
-                          setReturnTarget(tx);
-                          setReturnOperator(isPublicKiosk ? "" : operatorName);
-                          setReturnReason("");
-                          setReturnError("");
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--background)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
-                      >
-                        <RotateCcw className="h-2.5 w-2.5" />
-                        撤銷出貨
-                      </button>
-                    ) : (
-                      <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
+                      <div className="shrink-0 flex items-center gap-1.5 font-mono whitespace-nowrap">
+                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold">
+                          {tx.operator_name}
+                        </span>
+                        <span className="text-[10px] text-[var(--muted-foreground)]">
+                          {formatShortTime(tx.created_at)}
+                        </span>
+                        <strong className="text-[var(--foreground)]">{Math.abs(tx.delta_qty)}</strong>
+                      </div>
+                    </div>
+                    {extraNote && (
+                      <div className="text-[10px] text-[var(--muted-foreground)] truncate">
+                        備註：{extraNote}
+                      </div>
                     )}
                   </div>
-                </div>
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className={`font-mono truncate ${tx.is_reversed ? "doc-voided" : ""}`}>
-                    {tx.spec_summary || tx.sku}
-                  </span>
-                  <div className="shrink-0 flex items-center gap-1.5 font-mono whitespace-nowrap">
-                    <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold">
-                      {tx.operator_name}
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          <HistoryPeriodFilter
+            value={historyPeriod}
+            onChange={setHistoryPeriod}
+            totalCount={shippedPickupAllGroups.length}
+            visibleCount={shippedPickupGroups.length}
+          />
+          {shippedPickupGroups.length === 0 ? (
+            <div className="py-14 text-center text-xs text-[var(--muted-foreground)]">
+              尚無排程自取紀錄
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {shippedPickupGroups.map((grp) => (
+                <div
+                  key={`pickup_done_${grp.groupKey}`}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--background)] p-3 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-1.5">
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <span className="shrink-0 rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                        排程自取
+                      </span>
+                      <span className="font-bold truncate">
+                        {grp.customer_name}
+                        {grp.project_name ? ` · ${grp.project_name}` : ""}
+                      </span>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getSiteBadgeClass(
+                          grp.factory_codes[0],
+                          activeSites
+                        )}`}
+                      >
+                        {grp.factory_codes.join("/")}
+                      </span>
+                      {canUnship ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReturnTarget(null);
+                            setUnshipPickupTarget(grp);
+                            setReturnOperator(isPublicKiosk ? "" : operatorName);
+                            setReturnReason("");
+                            setReturnError("");
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--error)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-bold text-[var(--error)] hover:bg-red-50"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          撤銷出貨
+                        </button>
+                      ) : (
+                        <span className="text-[10px] font-bold text-[var(--success)]">已取貨</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+                    <span className="font-mono truncate">
+                      單號：{grp.shanghua_mo_no || "待補單號"}
                     </span>
-                    <span className="text-[10px] text-[var(--muted-foreground)]">
-                      {formatShortTime(tx.created_at)}
-                    </span>
-                    <strong className="text-[var(--foreground)]">{Math.abs(tx.delta_qty)}</strong>
+                    <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
+                      {grp.shipped_by && (
+                        <span className="rounded bg-[var(--secondary)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--foreground)]">
+                          {grp.shipped_by}
+                        </span>
+                      )}
+                      <span className="font-mono text-[10px]">
+                        {grp.shipped_at ? formatShortTime(grp.shipped_at) : formatOrderMmDd(grp.ship_date)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1 pt-0.5">
+                    {grp.items.map((it) => {
+                      const { cleanSpec } = parseProjectAndSpecText(it.spec_note, it.spec_summary);
+                      const orderedQty = it.main_qty + it.part_qty;
+                      const shippedInfo = parseActualShippedQty(it.dispatch_note);
+                      const isReduced = Boolean(shippedInfo && shippedInfo.actualQty !== shippedInfo.orderedQty);
+                      return (
+                        <div key={it.id} className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                            <span className="font-semibold text-[var(--foreground)] truncate">
+                              {cleanSpec || it.sku || "-"}
+                            </span>
+                            {isReduced && (
+                              <span className="shrink-0 rounded border border-amber-400 bg-amber-50 px-1 py-0.5 text-[9.5px] font-bold text-amber-800">
+                                現場減量
+                              </span>
+                            )}
+                          </div>
+                          <strong className="shrink-0 font-mono text-[var(--foreground)] whitespace-nowrap">
+                            {isReduced && shippedInfo
+                              ? `實出 ${shippedInfo.actualQty}（原 ${shippedInfo.orderedQty}）${it.unit || "支"}`
+                              : `${orderedQty} ${it.unit || "支"}`}
+                          </strong>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-                {extraNote && (
-                  <div className="text-[10px] text-[var(--muted-foreground)] truncate">
-                    備註：{extraNote}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              ))}
+            </div>
+          )}
         </div>
       )}
+      </FolderTabsBar>
 
-      {/* === 統一取貨核對＆改量浮窗（臨單自取 ＋ 客戶自取共用） === */}
+      {/* === 統一取貨核對＆改量浮窗（臨單自取 ＋ 排程自取共用） === */}
       <SafeFormModal
         open={Boolean(activeResGroup || activePickupGroup)}
-        title={activeResGroup ? "臨單自取 · 核對與結單" : "客戶自取 · 核對與結單"}
+        title={activeResGroup ? "臨單自取 · 核對與結單" : "排程自取 · 核對與結單"}
         subtitle={
           activeResGroup
             ? `${activeResGroup.customer_project} · ${
