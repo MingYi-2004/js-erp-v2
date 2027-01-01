@@ -930,6 +930,7 @@ export function InventoryPanel({
                       </td>
                       <td className="px-3 py-2.5 text-[var(--foreground)]">
                         <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate">{item.spec_summary}</span>
                           {isPairedHighlight ? (
                             <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
                               同單配套
@@ -939,7 +940,6 @@ export function InventoryPanel({
                               對應蓋板
                             </span>
                           ) : null}
-                          <span className="truncate">{item.spec_summary}</span>
                         </div>
                       </td>
                       {activeSites.map((s) => {
@@ -1093,15 +1093,6 @@ export function InventoryPanel({
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {item.sku}
                         </span>
-                        {isPairedHighlight ? (
-                          <span className="rounded bg-amber-500 px-1.5 py-0 text-[9.5px] font-bold text-white">
-                            同單配套
-                          </span>
-                        ) : isPairedCoverHighlight ? (
-                          <span className="rounded border border-[var(--site-js1-border)] bg-[var(--card)]/90 px-1.5 py-0 text-[9.5px] font-bold text-[var(--site-js1-text)]">
-                            對應蓋板
-                          </span>
-                        ) : null}
                         {item.reserved_qty > 0 && (
                           <button
                             type="button"
@@ -1141,9 +1132,20 @@ export function InventoryPanel({
                           );
                         })()}
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--secondary-foreground)] line-clamp-1">
-                        {item.spec_summary}
-                      </p>
+                      <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                        <p className="text-[11px] text-[var(--secondary-foreground)] truncate">
+                          {item.spec_summary}
+                        </p>
+                        {isPairedHighlight ? (
+                          <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
+                            同單配套
+                          </span>
+                        ) : isPairedCoverHighlight ? (
+                          <span className="shrink-0 rounded border border-[var(--site-js1-border)] bg-[var(--card)]/90 px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--site-js1-text)] leading-none">
+                            對應蓋板
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                     {canStockTx && (
                       <button
