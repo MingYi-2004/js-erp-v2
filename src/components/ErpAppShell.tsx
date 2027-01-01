@@ -340,7 +340,7 @@ export function ErpAppShell() {
   const latestSkuCardOrderRef = useRef<SkuDetailCardId[]>(DEFAULT_SKU_DETAIL_ORDER);
   latestSkuCardOrderRef.current = skuCardOrder;
 
-  // 點擊廠房庫存「排單 +N」時，展開右側詳情並捲動高亮排單單據清單
+  // 點擊廠房庫存「排單 +N/筆」或「預扣 N/筆」時，展開右側詳情並捲動高亮對應清單
   const [skuScheduleFocusTarget, setSkuScheduleFocusTarget] = useState<{
     sku: string;
     nonce: number;
@@ -348,6 +348,16 @@ export function ErpAppShell() {
   const [skuScheduleHighlight, setSkuScheduleHighlight] = useState(false);
   const skuSchedulesCardRef = useRef<HTMLDivElement | null>(null);
   const skuSupplierPoCardRef = useRef<HTMLDivElement | null>(null);
+
+  const [skuReservationFocusTarget, setSkuReservationFocusTarget] = useState<{
+    sku: string;
+    nonce: number;
+  } | null>(null);
+  const [skuReservationHighlight, setSkuReservationHighlight] = useState(false);
+  const skuReservationsCardRef = useRef<HTMLDivElement | null>(null);
+
+  // 僅於點擊「排程製作」或「進行中預扣」詳細單據時，於廠房庫存左側同步亮色標記該單據對應單體（套件 A 則槽體 B ＋ 蓋板 C 同框亮色）
+  const [linkedHighlightSkus, setLinkedHighlightSkus] = useState<string[]>([]);
 
   const currentUserName = sessionUser?.display_name || "";
   const isAdminAccount = Boolean(sessionUser?.is_admin);
@@ -463,6 +473,11 @@ export function ErpAppShell() {
   const [negativeStockAlerts, setNegativeStockAlerts] = useState<NegativeStockAlertItem[]>([]);
   const [supplierPortalName, setSupplierPortalName] = useState<string | null>(null);
   const [previewSchedule, setPreviewSchedule] = useState<ProductionScheduleItem | null>(null);
+  const [previewReservation, setPreviewReservation] = useState<{
+    item: ReservationItem;
+    specSummary: string;
+    unit: string;
+  } | null>(null);
   const [scheduleFocusDate, setScheduleFocusDate] = useState<string | null>(null);
   const [selectedPickup, setSelectedPickup] = useState<PickupSchedule | null>(null);
   const [reservationHistory, setReservationHistory] = useState<TransactionItem[]>([]);
@@ -597,6 +612,7 @@ export function ErpAppShell() {
     mobileSheetOpen: false,
     mobileNavOpen: false,
     previewScheduleOpen: false,
+    previewReservationOpen: false,
   });
 
   useEffect(() => {
@@ -604,8 +620,9 @@ export function ErpAppShell() {
       mobileSheetOpen,
       mobileNavOpen,
       previewScheduleOpen: Boolean(previewSchedule),
+      previewReservationOpen: Boolean(previewReservation),
     };
-  }, [mobileSheetOpen, mobileNavOpen, previewSchedule]);
+  }, [mobileSheetOpen, mobileNavOpen, previewSchedule, previewReservation]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -618,6 +635,26 @@ export function ErpAppShell() {
 
     const onPopState = () => {
       const ov = overlayStateRef.current;
+      if (ov.previewScheduleOpen) {
+        setPreviewSchedule(null);
+        setLinkedHighlightSkus([]);
+        try {
+          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ov.previewReservationOpen) {
+        setPreviewReservation(null);
+        setLinkedHighlightSkus([]);
+        try {
+          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (ov.mobileSheetOpen) {
         setMobileSheetOpen(false);
         try {
@@ -630,15 +667,6 @@ export function ErpAppShell() {
       if (ov.mobileNavOpen) {
         setMobileNavOpen(false);
         setEditingQuickBar(false);
-        try {
-          window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      if (ov.previewScheduleOpen) {
-        setPreviewSchedule(null);
         try {
           window.history.pushState({ jsErpExitGuard: true }, "", window.location.href);
         } catch {
@@ -1419,6 +1447,7 @@ export function ErpAppShell() {
   const clearSelections = () => {
     setSelectedItem(null);
     setSelectedInvItem(null);
+    setLinkedHighlightSkus([]);
     setSelectedReservation(null);
     setSelectedReservationGroup([]);
     setSelectedSchedule(null);
@@ -1433,6 +1462,7 @@ export function ErpAppShell() {
       spec_summary: resItem.spec_summary || specSummary,
       unit: resItem.unit || unit,
     };
+    setLinkedHighlightSkus([]);
     setSelectedReservation(hydrated);
     setSelectedReservationGroup([hydrated]);
     setActiveTab("reservations");
@@ -1452,6 +1482,7 @@ export function ErpAppShell() {
   };
 
   const handleSelectInventoryItem = (item: ActiveInventoryItem) => {
+    setLinkedHighlightSkus([]);
     if (selectedInvItem?.sku === item.sku) {
       setSelectedInvItem(null);
       setMobileSheetOpen(false);
@@ -1462,11 +1493,21 @@ export function ErpAppShell() {
   };
 
   const handleFocusInventorySchedules = (item: ActiveInventoryItem) => {
+    setLinkedHighlightSkus([]);
     setSelectedInvItem(item);
     setRightPanelOpen(true);
     setMobileSheetOpen(true);
     setSkuScheduleFocusTarget({ sku: item.sku, nonce: Date.now() });
     setSkuScheduleHighlight(true);
+  };
+
+  const handleFocusInventoryReservations = (item: ActiveInventoryItem) => {
+    setLinkedHighlightSkus([]);
+    setSelectedInvItem(item);
+    setRightPanelOpen(true);
+    setMobileSheetOpen(true);
+    setSkuReservationFocusTarget({ sku: item.sku, nonce: Date.now() });
+    setSkuReservationHighlight(true);
   };
 
   const skuCardOrderStorageKey = `js_erp_v2_sku_panel_order_${
@@ -1551,6 +1592,23 @@ export function ErpAppShell() {
       window.clearTimeout(clearTimer);
     };
   }, [skuScheduleFocusTarget, selectedInvItem?.sku, skuSchedules.length, liveStock?.pending_pos?.length]);
+
+  useEffect(() => {
+    if (!skuReservationFocusTarget) return;
+    if (selectedInvItem?.sku !== skuReservationFocusTarget.sku) return;
+    const targetEl = skuReservationsCardRef.current;
+    if (!targetEl) return;
+    const scrollTimer = window.setTimeout(() => {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 60);
+    const clearTimer = window.setTimeout(() => {
+      setSkuReservationHighlight(false);
+    }, 2200);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [skuReservationFocusTarget, selectedInvItem?.sku, liveStock?.reservations?.length]);
 
   const handleSelectReservation = (item: ReservationItem, groupItems?: ReservationItem[]) => {
     const nextGroup = groupItems && groupItems.length > 0 ? groupItems : [item];
@@ -3368,7 +3426,7 @@ export function ErpAppShell() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-[var(--site-js1-text)]">
                       {makeDragHandle("schedules")}
-                      <span>生管製作中</span>
+                      <span>排程製作</span>
                     </span>
                     <span className="font-mono text-[11px] font-bold text-[var(--primary)]">
                       {skuSchedules.length} 單 · +{totalSkuSchedQty} {unit}
@@ -3378,12 +3436,26 @@ export function ErpAppShell() {
                     <button
                       key={sc.id}
                       type="button"
-                      onClick={() => setPreviewSchedule(sc)}
+                      onClick={() => {
+                        setPreviewSchedule(sc);
+                        if (sc.bom_sibling_skus && sc.bom_sibling_skus.length > 0) {
+                          setLinkedHighlightSkus(sc.bom_sibling_skus);
+                        } else {
+                          setLinkedHighlightSkus([sc.sku || sku]);
+                        }
+                      }}
                       className="w-full flex items-center justify-between gap-2 rounded-lg border border-transparent bg-[var(--card)]/75 px-2.5 py-1.5 text-left text-[11px] text-[var(--foreground)] hover:border-[var(--primary)] hover:bg-[var(--card)] transition-colors"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="truncate font-semibold">
-                          {sc.factory_code} {sc.ship_date} · {sc.customer_name}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="truncate font-semibold">
+                            {sc.factory_code} {sc.ship_date} · {sc.customer_name}
+                          </span>
+                          {sc.bom_kit_sku && (
+                            <span className="shrink-0 rounded border border-amber-400/80 bg-amber-50 px-1 py-0 font-mono text-[9.5px] font-bold text-amber-900">
+                              套件 {sc.bom_kit_sku}
+                            </span>
+                          )}
                         </div>
                         <div className="truncate font-mono text-[10px] text-[var(--muted-foreground)]">
                           {sc.shanghua_mo_no || "待補單號"} · {getScheduleStatusLabel(sc.status, sc.confirmed_by)}
@@ -3443,14 +3515,21 @@ export function ErpAppShell() {
                 return null;
               }
               return (
-                <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 space-y-2">
+                <div
+                  ref={skuReservationsCardRef}
+                  className={`rounded-xl border bg-[var(--card)] p-3.5 space-y-2 transition-all ${
+                    skuReservationHighlight
+                      ? "border-amber-400 ring-2 ring-amber-500 shadow-md"
+                      : "border-[var(--border)]"
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1 font-semibold text-[var(--foreground)]">
                       {makeDragHandle("reservations")}
                       <span>進行中預扣</span>
                     </span>
                     <span className="font-mono text-[11px] font-bold text-[var(--warning)]">
-                      共 {liveStock.reserved_qty}
+                      {liveStock.reservations.length} 單 · 共 {liveStock.reserved_qty} {unit}
                     </span>
                   </div>
                   <div className="space-y-1.5">
@@ -3458,16 +3537,30 @@ export function ErpAppShell() {
                       <button
                         key={resItem.id}
                         type="button"
-                        onClick={() => handleJumpToReservation(resItem, specSummary, unit)}
-                        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-left hover:border-[var(--primary)] hover:bg-[var(--secondary)] transition-colors"
+                        onClick={() => {
+                          setPreviewReservation({ item: resItem, specSummary, unit });
+                          if (resItem.bom_sibling_skus && resItem.bom_sibling_skus.length > 0) {
+                            setLinkedHighlightSkus(resItem.bom_sibling_skus);
+                          } else {
+                            setLinkedHighlightSkus([resItem.sku || sku]);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-left hover:border-amber-500 hover:bg-amber-50/40 transition-colors"
                       >
-                        <div className="min-w-0">
-                          <div className="font-semibold text-[var(--foreground)] truncate">
-                            {resItem.customer_project}
-                            {resItem.mo_no ? ` · ${resItem.mo_no}` : ""}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold text-[var(--foreground)] truncate">
+                              {resItem.customer_project}
+                              {resItem.mo_no ? ` · ${resItem.mo_no}` : ""}
+                            </span>
+                            {resItem.bom_kit_sku && (
+                              <span className="shrink-0 rounded border border-amber-400/80 bg-amber-50 px-1 py-0 font-mono text-[9.5px] font-bold text-amber-900">
+                                套件 {resItem.bom_kit_sku}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-[var(--muted-foreground)]">
-                            出貨廠區：{SITE_LABELS[resItem.site_code]} · {resItem.due_date}
+                            出貨廠區：{SITE_LABELS[resItem.site_code] || getSiteLabel(resItem.site_code, activeSites)} · {resItem.due_date}
                           </div>
                         </div>
                         <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[var(--warning)]">
@@ -5036,12 +5129,14 @@ export function ErpAppShell() {
             ) : activeTab === "inventory" ? (
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
+                linkedHighlightSkus={linkedHighlightSkus}
                 canStockTx={canStockTx || canTransfer}
                 canApproveAudit={canApproveAudit}
                 userKey={sessionUser?.id || sessionUser?.display_name || "default"}
                 sites={activeSites}
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onFocusScheduleOrders={handleFocusInventorySchedules}
+                onFocusReservations={handleFocusInventoryReservations}
                 onOpenStockAction={(sku, spec) =>
                   openStockActionModal(sku, spec, canStockTx ? "入庫" : "調撥")
                 }
@@ -6701,7 +6796,7 @@ export function ErpAppShell() {
         </div>
       </SafeFormModal>
 
-      {/* 生管排程唯讀預覽浮動視窗（自廠房庫存點入，不可直接修改，底部提供前往生管排程修改鈕） */}
+      {/* 排程製作唯讀預覽浮動視窗（自廠房庫存點入，若為線槽套件 A 則顯示原始套件規格並同框亮色槽體＋蓋板） */}
       <SafeFormModal
         open={Boolean(previewSchedule)}
         title="生產排程預覽（唯讀）"
@@ -6711,13 +6806,19 @@ export function ErpAppShell() {
             : undefined
         }
         closeOnBackdropClick={true}
-        onClose={() => setPreviewSchedule(null)}
+        onClose={() => {
+          setPreviewSchedule(null);
+          setLinkedHighlightSkus([]);
+        }}
         maxWidthClass="max-w-md"
         footer={
           <div className="flex w-full items-center justify-end gap-2">
             <button
               type="button"
-              onClick={() => setPreviewSchedule(null)}
+              onClick={() => {
+                setPreviewSchedule(null);
+                setLinkedHighlightSkus([]);
+              }}
               className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
             >
               關閉
@@ -6728,6 +6829,7 @@ export function ErpAppShell() {
                 if (!previewSchedule) return;
                 const target = previewSchedule;
                 setPreviewSchedule(null);
+                setLinkedHighlightSkus([]);
                 setSelectedSchedule(target);
                 setScheduleFocusDate(target.ship_date);
                 setActiveTab("schedules");
@@ -6753,7 +6855,9 @@ export function ErpAppShell() {
             </div>
             <div>
               <dt className="text-[var(--muted-foreground)]">製造進度</dt>
-              <dd className="font-semibold">{previewSchedule.status}</dd>
+              <dd className="font-semibold">
+                {getScheduleStatusLabel(previewSchedule.status, previewSchedule.confirmed_by)}
+              </dd>
             </div>
             <div>
               <dt className="text-[var(--muted-foreground)]">配送方式</dt>
@@ -6777,14 +6881,177 @@ export function ErpAppShell() {
               </dd>
             </div>
             <div className="col-span-2 border-t border-[var(--border)] pt-2">
-              <dt className="text-[var(--muted-foreground)]">產品編號 / 規格備註</dt>
-              <dd className="mt-0.5 font-mono text-[11px] font-semibold">
-                {previewSchedule.sku || "-"}
-              </dd>
-              <dd className="mt-0.5 text-[var(--foreground)]">
-                {previewSchedule.spec_summary || previewSchedule.spec_note || "-"}
+              {previewSchedule.bom_kit_sku ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2.5 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      下單套件 A
+                    </span>
+                    <span className="font-mono text-xs font-bold text-amber-950">
+                      {previewSchedule.bom_kit_sku}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-[var(--foreground)]">
+                    {previewSchedule.bom_kit_spec ||
+                      previewSchedule.spec_summary ||
+                      previewSchedule.spec_note ||
+                      "-"}
+                  </div>
+                  {previewSchedule.bom_sibling_skus && previewSchedule.bom_sibling_skus.length > 0 && (
+                    <div className="font-mono text-[10.5px] text-amber-900">
+                      庫存對應單體（已同框亮色）：{previewSchedule.bom_sibling_skus.join(" ＋ ")}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <dt className="text-[var(--muted-foreground)]">產品編號 / 規格備註</dt>
+                  <dd className="mt-0.5 font-mono text-[11px] font-semibold">
+                    {previewSchedule.sku || "-"}
+                  </dd>
+                  <dd className="mt-0.5 text-[var(--foreground)]">
+                    {previewSchedule.spec_summary || previewSchedule.spec_note || "-"}
+                  </dd>
+                </>
+              )}
+            </div>
+          </dl>
+        )}
+      </SafeFormModal>
+
+      {/* 客戶預扣單唯讀預覽浮動視窗（自廠房庫存點入，若為線槽套件 A 則顯示原始套件規格並同框亮色槽體＋蓋板） */}
+      <SafeFormModal
+        open={Boolean(previewReservation)}
+        title="客戶預扣單預覽（唯讀）"
+        subtitle={
+          previewReservation
+            ? `${previewReservation.item.customer_project} · ${
+                previewReservation.item.mo_no || previewReservation.item.sales_order_no || "未填單號"
+              }`
+            : undefined
+        }
+        closeOnBackdropClick={true}
+        onClose={() => {
+          setPreviewReservation(null);
+          setLinkedHighlightSkus([]);
+        }}
+        maxWidthClass="max-w-md"
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPreviewReservation(null);
+                setLinkedHighlightSkus([]);
+              }}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[11px] font-medium"
+            >
+              關閉
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!previewReservation) return;
+                const target = previewReservation;
+                setPreviewReservation(null);
+                setLinkedHighlightSkus([]);
+                handleJumpToReservation(target.item, target.specSummary, target.unit);
+              }}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--primary-foreground)]"
+            >
+              <ExternalLink className="h-3 w-3" />
+              前往客戶預扣檢視
+            </button>
+          </div>
+        }
+      >
+        {previewReservation && (
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+            <div>
+              <dt className="text-[var(--muted-foreground)]">出貨廠區</dt>
+              <dd className="font-bold">
+                {getSiteLabel(previewReservation.item.site_code, activeSites)}
               </dd>
             </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">預計取貨日</dt>
+              <dd className="font-mono font-semibold">
+                {previewReservation.item.due_date || "-"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">預扣狀態</dt>
+              <dd className="font-semibold">{previewReservation.item.status}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">剩餘 / 原預扣</dt>
+              <dd className="font-mono font-bold text-[var(--warning)]">
+                {previewReservation.item.remaining_qty} / {previewReservation.item.original_qty}{" "}
+                {previewReservation.unit || "支"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">製造單號</dt>
+              <dd className="font-mono">{previewReservation.item.mo_no || "-"}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">銷貨單號</dt>
+              <dd className="font-mono">{previewReservation.item.sales_order_no || "-"}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">建單人員</dt>
+              <dd>{previewReservation.item.created_by || "-"}</dd>
+            </div>
+            <div>
+              <dt className="text-[var(--muted-foreground)]">建立時間</dt>
+              <dd className="font-mono">
+                {formatDateTimeShort(previewReservation.item.created_at)}
+              </dd>
+            </div>
+            <div className="col-span-2 border-t border-[var(--border)] pt-2">
+              {previewReservation.item.bom_kit_sku ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50/75 p-2.5 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      下單套件 A
+                    </span>
+                    <span className="font-mono text-xs font-bold text-amber-950">
+                      {previewReservation.item.bom_kit_sku}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-[var(--foreground)]">
+                    {previewReservation.item.bom_kit_spec ||
+                      previewReservation.specSummary ||
+                      "-"}
+                  </div>
+                  {previewReservation.item.bom_sibling_skus &&
+                    previewReservation.item.bom_sibling_skus.length > 0 && (
+                      <div className="font-mono text-[10.5px] text-amber-900">
+                        庫存對應單體（已同框亮色）：
+                        {previewReservation.item.bom_sibling_skus.join(" ＋ ")}
+                      </div>
+                    )}
+                </div>
+              ) : (
+                <>
+                  <dt className="text-[var(--muted-foreground)]">產品編號 / 規格</dt>
+                  <dd className="mt-0.5 font-mono text-[11px] font-semibold">
+                    {previewReservation.item.sku || "-"}
+                  </dd>
+                  <dd className="mt-0.5 text-[var(--foreground)]">
+                    {previewReservation.item.spec_summary || previewReservation.specSummary || "-"}
+                  </dd>
+                </>
+              )}
+            </div>
+            {previewReservation.item.note && (
+              <div className="col-span-2 border-t border-[var(--border)] pt-2">
+                <dt className="text-[var(--muted-foreground)]">備註</dt>
+                <dd className="mt-0.5 text-[var(--foreground)]">
+                  {previewReservation.item.note}
+                </dd>
+              </div>
+            )}
           </dl>
         )}
       </SafeFormModal>

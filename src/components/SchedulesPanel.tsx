@@ -478,6 +478,17 @@ export function SchedulesPanel({
   );
   const [weeklyProgressTab, setWeeklyProgressTab] = useState<ScheduleProgressTab>("all");
   const [leaderProgressTab, setLeaderProgressTab] = useState<ScheduleProgressTab>("all");
+  const [searchText, setSearchText] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchText.trim());
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  const isCrossWeekSearch = debouncedSearch.length > 0;
 
   const [weekItems, setWeekItems] = useState<ProductionScheduleItem[]>([]);
   const [pendingMoItems, setPendingMoItems] = useState<ProductionScheduleItem[]>([]);
@@ -593,15 +604,37 @@ export function SchedulesPanel({
   const weekStartIso = weekDays[0].iso;
   const weekEndIso = weekDays[6].iso;
 
+  const displayDays = useMemo(() => {
+    if (!isCrossWeekSearch) return weekDays;
+    const uniqueDates = Array.from(
+      new Set(weekItems.map((i) => i.ship_date).filter(Boolean))
+    ).sort((a, b) => b.localeCompare(a));
+    return uniqueDates.map((iso) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+      const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(iso);
+      const rest = getRestDayInfo(iso);
+      const weekday = Number.isNaN(d.getTime()) ? "" : WEEKDAY_NAMES[d.getDay()];
+      return {
+        iso,
+        rest,
+        label: m ? `${m[1]}/${m[2]}/${m[3]}${weekday ? ` (${weekday})` : ""}` : iso,
+      };
+    });
+  }, [isCrossWeekSearch, weekDays, weekItems]);
+
   const fetchSchedules = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setErrorMsg("");
     try {
       const params = new URLSearchParams({
-        weekStart: weekStartIso,
-        weekEnd: weekEndIso,
         includeVoided: "true",
       });
+      if (debouncedSearch) {
+        params.set("q", debouncedSearch);
+      } else {
+        params.set("weekStart", weekStartIso);
+        params.set("weekEnd", weekEndIso);
+      }
       if (factoryFilter) params.set("factory", factoryFilter);
 
       const [weekRes, pendingRes] = await Promise.all([
@@ -625,15 +658,15 @@ export function SchedulesPanel({
     } finally {
       if (!silent) setLoading(false);
     }
-  }, [weekStartIso, weekEndIso, factoryFilter]);
+  }, [weekStartIso, weekEndIso, factoryFilter, debouncedSearch]);
 
   useEffect(() => {
     if (modalOnly) return;
-    const querySig = `${weekStartIso}|${weekEndIso}|${factoryFilter}`;
+    const querySig = `${weekStartIso}|${weekEndIso}|${factoryFilter}|${debouncedSearch}`;
     const isSilentRefresh = lastQuerySigRef.current === querySig;
     lastQuerySigRef.current = querySig;
     void fetchSchedules(isSilentRefresh);
-  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, factoryFilter, modalOnly]);
+  }, [fetchSchedules, refreshSignal, weekStartIso, weekEndIso, factoryFilter, debouncedSearch, modalOnly]);
 
   // 組長看板共用過濾條件（供頁籤計數與渲染一致計算）
   const classifyItemLine = useCallback((item: ProductionScheduleItem): DispatchLineType => {
@@ -674,7 +707,7 @@ export function SchedulesPanel({
     [lineFilter]
   );
 
-  // 週排程各進度頁籤之製造單張數
+  // 週排程各進度頁籤之製造單張數（跨週搜尋時同步以搜尋結果計數）
   const weeklyTabCounts = useMemo<Record<ScheduleProgressTab, number>>(() => {
     const counts: Record<ScheduleProgressTab, number> = {
       all: 0,
@@ -685,7 +718,7 @@ export function SchedulesPanel({
       voided: 0,
     };
     const codes = factoryFilter ? [factoryFilter] : factoryCodes;
-    for (const day of weekDays) {
+    for (const day of displayDays) {
       const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
       for (const code of codes) {
         const fRows = dayRows.filter((r) => r.factory_code === code);
@@ -697,9 +730,9 @@ export function SchedulesPanel({
       }
     }
     return counts;
-  }, [weekDays, weekItems, factoryFilter, factoryCodes]);
+  }, [displayDays, weekItems, factoryFilter, factoryCodes]);
 
-  // 組長看板各進度頁籤之製造單張數（連動廠區／派工／產線篩選）
+  // 組長看板各進度頁籤之製造單張數（連動廠區／派工／產線／跨週搜尋）
   const leaderTabCounts = useMemo<Record<ScheduleProgressTab, number>>(() => {
     const counts: Record<ScheduleProgressTab, number> = {
       all: 0,
@@ -710,7 +743,7 @@ export function SchedulesPanel({
       voided: 0,
     };
     const codes = factoryFilter ? [factoryFilter] : factoryCodes;
-    for (const day of weekDays) {
+    for (const day of displayDays) {
       const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
       for (const code of codes) {
         const fRows = dayRows.filter((r) => r.factory_code === code);
@@ -729,7 +762,7 @@ export function SchedulesPanel({
     }
     return counts;
   }, [
-    weekDays,
+    displayDays,
     weekItems,
     factoryFilter,
     factoryCodes,
@@ -1291,10 +1324,18 @@ export function SchedulesPanel({
     }
   };
 
-  const pendingMoGroups = useMemo(
-    () => groupSchedulesByOrder(pendingMoItems),
-    [pendingMoItems]
-  );
+  const pendingMoGroups = useMemo(() => {
+    const allPending = groupSchedulesByOrder(pendingMoItems);
+    const kw = searchText.trim().toLowerCase();
+    if (!kw) return allPending;
+    const tokens = kw.split(/\s+/).filter(Boolean);
+    return allPending.filter((grp) => {
+      const hay = `${grp.customer_name} ${grp.ship_date} ${grp.items
+        .map((i) => `${i.factory_code} ${i.sku} ${i.spec_summary || ""} ${i.spec_note || ""}`)
+        .join(" ")}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+  }, [pendingMoItems, searchText]);
 
   const handleRapidSaveMoGroup = async (group: ScheduleOrderGroup, idx: number) => {
     const raw = (moDrafts[group.groupKey] || "").trim().replace(/^OO/i, "");
@@ -1435,95 +1476,120 @@ export function SchedulesPanel({
       {/* 頂部切換列（手機緊貼頂部固定＋實底遮罩、取消手機待補單號） */}
       <div className="sticky top-0 z-20 -mx-3 px-3 pt-2.5 pb-1.5 bg-[var(--background)] md:static md:mx-0 md:p-0 md:bg-transparent">
       <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-2.5 md:p-3 shadow-sm md:shadow-none">
-        {/* 手機版：兩排統一高度 h-8，週排與組長同高零跳動（手機不顯示待補單號） */}
+        {/* 手機版（方案 B）：第 1 排 左搜尋(約60%)＋右週期(約40%)；第 2 排 週排/組長＋廠區下拉＋清單矩陣/產線 */}
         <div className="md:hidden space-y-2">
-          {/* 第 1 排：週切換 + 週排/組長 + 排程 */}
+          {/* 第 1 排：搜尋欄（跨週全排程搜尋）＋ 週期切換 */}
           <div className="flex items-center gap-1.5 w-full">
-            <div className="flex flex-1 min-w-0 h-8 items-stretch">
+            <div className="relative flex-1 min-w-0">
+              <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="搜尋客戶、單號或品名"
+                className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-7 pr-6 text-xs focus:border-[var(--primary)] focus:outline-none"
+              />
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => setSearchText("")}
+                  aria-label="清除搜尋"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="inline-flex h-8 shrink-0 items-stretch">
               <button
                 type="button"
-                onClick={() => setWeekOffset((w) => w - 1)}
+                onClick={() => {
+                  if (searchText) setSearchText("");
+                  setWeekOffset((w) => w - 1);
+                }}
                 aria-label="上一週"
-                className="shrink-0 inline-flex items-center justify-center rounded-l-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
+                className="shrink-0 inline-flex items-center justify-center rounded-l-lg border border-[var(--border)] bg-[var(--background)] px-1.5 hover:bg-[var(--secondary)]"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                onClick={() => setWeekOffset(0)}
-                className="flex-1 min-w-0 inline-flex items-center justify-center border-y border-[var(--border)] bg-[var(--background)] px-1.5 font-mono text-xs font-semibold hover:bg-[var(--secondary)] whitespace-nowrap truncate"
+                onClick={() => {
+                  if (searchText) setSearchText("");
+                  setWeekOffset(0);
+                }}
+                title={isCrossWeekSearch ? "點擊清除搜尋並回到本週" : "回到本週"}
+                className={`inline-flex items-center justify-center border-y border-[var(--border)] px-1.5 font-mono text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  isCrossWeekSearch
+                    ? "bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                    : "bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                }`}
               >
-                {weekStartIso.slice(5)} ~ {weekEndIso.slice(5)}
+                {weekStartIso.slice(5)}~{weekEndIso.slice(5)}
               </button>
               <button
                 type="button"
-                onClick={() => setWeekOffset((w) => w + 1)}
+                onClick={() => {
+                  if (searchText) setSearchText("");
+                  setWeekOffset((w) => w + 1);
+                }}
                 aria-label="下一週"
-                className="shrink-0 inline-flex items-center justify-center rounded-r-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
+                className="shrink-0 inline-flex items-center justify-center rounded-r-lg border border-[var(--border)] bg-[var(--background)] px-1.5 hover:bg-[var(--secondary)]"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
-
-            <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setSubTab("weekly")}
-                className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
-                  subTab !== "leader"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)]"
-                }`}
-              >
-                週排
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("leader")}
-                className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
-                  subTab === "leader"
-                    ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                    : "text-[var(--muted-foreground)]"
-                }`}
-              >
-                組長
-              </button>
-            </div>
-
           </div>
 
-          {/* 第 2 排：週排＝廠區+清單矩陣+作廢ICON；組長＝左縮廠區+右側產線下拉（統一 2 排、h-8） */}
+          {/* 第 2 排：週排/組長 ＋ 全部廠區下拉 ＋ 清單矩陣(或產線下拉) */}
           {subTab !== "pending_mo" && (
             <div className="flex items-center gap-1.5 w-full">
-              <div
-                className={`inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 overflow-x-auto ${
-                  subTab === "weekly" ? "flex-1" : "shrink-0"
-                }`}
-              >
-                {["", ...factoryCodes].map((f) => (
-                  <button
-                    key={f || "ALL"}
-                    type="button"
-                    onClick={() => setFactoryFilter(f)}
-                    className={`${
-                      subTab === "weekly" ? "flex-1 px-1.5" : "px-2.5"
-                    } whitespace-nowrap inline-flex items-center justify-center rounded-md text-xs font-medium transition-colors ${
-                      factoryFilter === f
-                        ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
-                        : "text-[var(--muted-foreground)]"
-                    }`}
-                  >
-                    {f ? getSiteLabel(f, activeFactories) : "全部"}
-                  </button>
-                ))}
+              <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setSubTab("weekly")}
+                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
+                    subTab !== "leader"
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  週排
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubTab("leader")}
+                  className={`whitespace-nowrap inline-flex items-center rounded-md px-2 text-xs font-bold transition-colors ${
+                    subTab === "leader"
+                      ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
+                      : "text-[var(--muted-foreground)]"
+                  }`}
+                >
+                  組長
+                </button>
               </div>
 
+              <select
+                aria-label="切換廠區"
+                value={factoryFilter}
+                onChange={(e) => setFactoryFilter(e.target.value)}
+                className="flex-1 min-w-0 h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+              >
+                <option value="">全部廠區</option>
+                {factoryCodes.map((f) => (
+                  <option key={f} value={f}>
+                    {getSiteLabel(f, activeFactories)}
+                  </option>
+                ))}
+              </select>
+
               {subTab === "weekly" ? (
-                <div className="flex-1 grid grid-cols-2 h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
+                <div className="grid grid-cols-2 shrink-0 h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
                   <button
                     type="button"
                     onClick={() => setWeeklyViewMode("list")}
-                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md px-2 text-xs font-medium ${
                       weeklyViewMode === "list"
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--muted-foreground)]"
@@ -1535,7 +1601,7 @@ export function SchedulesPanel({
                   <button
                     type="button"
                     onClick={() => setWeeklyViewMode("matrix")}
-                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md text-xs font-medium ${
+                    className={`whitespace-nowrap inline-flex items-center justify-center gap-1 rounded-md px-2 text-xs font-medium ${
                       weeklyViewMode === "matrix"
                         ? "bg-[var(--primary)] text-[var(--primary-foreground)]"
                         : "text-[var(--muted-foreground)]"
@@ -1552,7 +1618,7 @@ export function SchedulesPanel({
                   onChange={(e) =>
                     setLineFilter(e.target.value as "全部產線" | "線槽" | "線架" | "燈槽" | "配件")
                   }
-                  className="flex-1 min-w-0 h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                  className="flex-1 min-w-0 h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
                 >
                   {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
                     <option key={ln} value={ln}>
@@ -1565,16 +1631,40 @@ export function SchedulesPanel({
           )}
         </div>
 
-        {/* 平板端（md~xl 雙排）與 PC 端（xl+ 單排）：全控制項統一高度 h-8 */}
+        {/* 平板端（md~xl 雙排）與 PC 端（xl+ 單排）：最左側為跨週搜尋欄，既有按鈕往右排列 */}
         <div className="hidden md:block">
           <div className="flex flex-col xl:flex-row xl:items-center gap-2 xl:gap-1.5 text-xs">
-            {/* 第 1 排（平板） / 單排元素 1,2,5（PC） */}
+            {/* 第 1 排（平板） / 單排元素 1,2,3,6（PC） */}
             <div className="flex items-center gap-1.5 xl:contents">
-              {subTab !== "pending_mo" && (
-                <div className="inline-flex h-8 items-stretch shrink-0 xl:order-1">
+              <div className="relative flex-1 min-w-[150px] xl:flex-none xl:w-[215px] xl:order-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
+                <input
+                  type="text"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="搜尋客戶、工程、單號或品名"
+                  className="h-8 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-8 pr-6 text-xs focus:border-[var(--primary)] focus:outline-none"
+                />
+                {searchText && (
                   <button
                     type="button"
-                    onClick={() => setWeekOffset((w) => w - 1)}
+                    onClick={() => setSearchText("")}
+                    aria-label="清除搜尋"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {subTab !== "pending_mo" && (
+                <div className="inline-flex h-8 items-stretch shrink-0 xl:order-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (searchText) setSearchText("");
+                      setWeekOffset((w) => w - 1);
+                    }}
                     aria-label="上一週"
                     className="inline-flex items-center justify-center rounded-l-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
                   >
@@ -1582,14 +1672,25 @@ export function SchedulesPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWeekOffset(0)}
-                    className="inline-flex items-center border-y border-[var(--border)] bg-[var(--background)] px-2.5 font-mono text-xs font-semibold hover:bg-[var(--secondary)] whitespace-nowrap"
+                    onClick={() => {
+                      if (searchText) setSearchText("");
+                      setWeekOffset(0);
+                    }}
+                    title={isCrossWeekSearch ? "點擊清除搜尋並回到本週" : "回到本週"}
+                    className={`inline-flex items-center border-y border-[var(--border)] px-2.5 font-mono text-xs font-semibold whitespace-nowrap transition-colors ${
+                      isCrossWeekSearch
+                        ? "bg-[var(--secondary)] text-[var(--muted-foreground)]"
+                        : "bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                    }`}
                   >
                     {weekStartIso.slice(5)}~{weekEndIso.slice(5)}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWeekOffset((w) => w + 1)}
+                    onClick={() => {
+                      if (searchText) setSearchText("");
+                      setWeekOffset((w) => w + 1);
+                    }}
                     aria-label="下一週"
                     className="inline-flex items-center justify-center rounded-r-lg border border-[var(--border)] bg-[var(--background)] px-2 hover:bg-[var(--secondary)]"
                   >
@@ -1598,7 +1699,7 @@ export function SchedulesPanel({
                 </div>
               )}
 
-              <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-2">
+              <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
                 <button
                   type="button"
                   onClick={() => setSubTab("weekly")}
@@ -1634,7 +1735,7 @@ export function SchedulesPanel({
                 </button>
               </div>
 
-              <div className="ml-auto flex items-center gap-1.5 shrink-0 xl:order-5">
+              <div className="ml-auto flex items-center gap-1.5 shrink-0 xl:order-6">
                 {canSchedule && (
                   <button
                     type="button"
@@ -1648,10 +1749,10 @@ export function SchedulesPanel({
               </div>
             </div>
 
-            {/* 第 2 排（平板） / 單排元素 3,4,6（PC）：週排＝廠區+清單矩陣+作廢ICON；組長＝廠區+產線下拉 */}
+            {/* 第 2 排（平板） / 單排元素 4,5（PC）：週排＝廠區+清單矩陣；組長＝廠區+產線下拉 */}
             {subTab !== "pending_mo" && (
               <div className="flex items-center gap-1.5 xl:contents">
-                <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-3">
+                <div className="inline-flex h-8 items-stretch rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
                   {["", ...factoryCodes].map((f) => (
                     <button
                       key={f || "ALL"}
@@ -1669,7 +1770,7 @@ export function SchedulesPanel({
                 </div>
 
                 {subTab === "weekly" ? (
-                  <div className="grid w-[108px] h-8 items-stretch grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-4">
+                  <div className="grid w-[108px] h-8 items-stretch grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 shrink-0 xl:order-5">
                     <button
                       type="button"
                       onClick={() => setWeeklyViewMode("list")}
@@ -1702,7 +1803,7 @@ export function SchedulesPanel({
                     onChange={(e) =>
                       setLineFilter(e.target.value as "全部產線" | "線槽" | "線架" | "燈槽" | "配件")
                     }
-                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none shrink-0 xl:order-4"
+                    className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-medium text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none shrink-0 xl:order-5"
                   >
                     {(["全部產線", "線槽", "線架", "燈槽", "配件"] as const).map((ln) => (
                       <option key={ln} value={ln}>
@@ -1826,6 +1927,31 @@ export function SchedulesPanel({
           </div>
         ) : weeklyViewMode === "matrix" ? (
           <div className="space-y-4">
+            {isCrossWeekSearch && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-3 py-2 text-xs">
+                <span className="text-[var(--site-js1-text)]">
+                  跨週搜尋「<strong>{debouncedSearch}</strong>」共命中{" "}
+                  <strong className="font-mono">{weeklyTabCounts[weeklyProgressTab]}</strong>{" "}
+                  張製單（矩陣僅統計本週日期，切換清單可看完整跨週結果）
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setWeeklyViewMode("list")}
+                    className="rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
+                  >
+                    切回清單檢視
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchText("")}
+                    className="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                  >
+                    清除回本週
+                  </button>
+                </div>
+              </div>
+            )}
             {(["線架", "線槽"] as const).map((lineKind) => {
               const matrixBaseRows =
                 weeklyProgressTab === "all"
@@ -2426,7 +2552,7 @@ export function SchedulesPanel({
             })()}
           </div>
         ) : (() => {
-          const dayBlocks = weekDays.map((day) => {
+          const dayBlocks = displayDays.map((day) => {
             const dayRows = weekItems.filter((i) => i.ship_date === day.iso);
 
             const factoriesToShow: Array<{
@@ -2450,22 +2576,45 @@ export function SchedulesPanel({
           });
 
           const visibleDayBlocks =
-            weeklyProgressTab === "all"
+            !isCrossWeekSearch && weeklyProgressTab === "all"
               ? dayBlocks
               : dayBlocks.filter((b) => b.factoriesToShow.some((f) => f.groups.length > 0));
+
+          const crossWeekBanner = isCrossWeekSearch ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-3 py-2 text-xs">
+              <span className="text-[var(--site-js1-text)]">
+                跨週搜尋「<strong>{debouncedSearch}</strong>」：目前篩選共{" "}
+                <strong className="font-mono">{weeklyTabCounts[weeklyProgressTab]}</strong> 張製單
+                （依交期由新到舊排列）
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchText("")}
+                className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              >
+                清除返回本週
+              </button>
+            </div>
+          ) : null;
 
           if (visibleDayBlocks.length === 0) {
             const activeLabel =
               SCHEDULE_PROGRESS_TABS.find((t) => t.id === weeklyProgressTab)?.label || "";
             return (
-              <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
-                本週目前無「{activeLabel}」製單
+              <div className="space-y-2.5">
+                {crossWeekBanner}
+                <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                  {isCrossWeekSearch
+                    ? `跨週查無符合「${debouncedSearch}」的${weeklyProgressTab === "all" ? "" : `「${activeLabel}」`}製單`
+                    : `本週目前無「${activeLabel}」製單`}
+                </div>
               </div>
             );
           }
 
           return (
             <div className="space-y-2.5">
+              {crossWeekBanner}
               {visibleDayBlocks.map(({ day, factoriesToShow }) => (
                 <div
                   key={day.iso}
@@ -3169,7 +3318,7 @@ export function SchedulesPanel({
             載入中...
           </div>
         ) : (() => {
-          const dayBlocks = weekDays.map((day) => {
+          const dayBlocks = displayDays.map((day) => {
             const allDayRows = weekItems.filter((i) => i.ship_date === day.iso);
 
             const factoriesToShow = (factoryFilter ? [factoryFilter] : factoryCodes).map((code) => {
@@ -3192,22 +3341,45 @@ export function SchedulesPanel({
           });
 
           const visibleDayBlocks =
-            leaderProgressTab === "all"
+            !isCrossWeekSearch && leaderProgressTab === "all"
               ? dayBlocks
               : dayBlocks.filter((b) => b.factoriesToShow.some((f) => f.groups.length > 0));
+
+          const leaderCrossWeekBanner = isCrossWeekSearch ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-3 py-2 text-xs">
+              <span className="text-[var(--site-js1-text)]">
+                跨週搜尋「<strong>{debouncedSearch}</strong>」：目前篩選共{" "}
+                <strong className="font-mono">{leaderTabCounts[leaderProgressTab]}</strong> 張製單
+                （依交期由新到舊排列）
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchText("")}
+                className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:bg-[var(--secondary)]"
+              >
+                清除返回本週
+              </button>
+            </div>
+          ) : null;
 
           if (visibleDayBlocks.length === 0) {
             const activeLabel =
               SCHEDULE_PROGRESS_TABS.find((t) => t.id === leaderProgressTab)?.label || "";
             return (
-              <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
-                本週目前無「{activeLabel}」製單
+              <div className="space-y-2.5">
+                {leaderCrossWeekBanner}
+                <div className="py-12 text-center text-xs text-[var(--muted-foreground)]">
+                  {isCrossWeekSearch
+                    ? `跨週查無符合「${debouncedSearch}」的${leaderProgressTab === "all" ? "" : `「${activeLabel}」`}製單`
+                    : `本週目前無「${activeLabel}」製單`}
+                </div>
               </div>
             );
           }
 
           return (
         <div className="space-y-2.5">
+          {leaderCrossWeekBanner}
           {visibleDayBlocks.map(({ day, factoriesToShow }) => (
               <div
                 key={day.iso}

@@ -153,3 +153,84 @@ export async function getAllBomParentSkuSet(
   bomParentCache = { set, expiresAt: now + BOM_PARENT_CACHE_TTL_MS };
   return set;
 }
+
+export interface BomParentLinkInfo {
+  parent_sku: string;
+  parent_spec_summary: string;
+  parent_unit: string;
+  qty_per_unit: number;
+  component_role: string;
+  sibling_skus: string[];
+}
+
+/**
+ * 反向查詢：傳入單體產編（例：槽體 B 或蓋板 C），找出所有包含此單體的母套件 A 清單，
+ * 並附上每個母套件 A 底下的全部配對單體（sibling_skus = [B, C]），供庫存排程／預扣聯動同框使用。
+ */
+export async function getBomParentsForChild(
+  supabase: SupabaseClient,
+  childSku: string
+): Promise<BomParentLinkInfo[]> {
+  const sku = (childSku || "").trim();
+  if (!sku) return [];
+
+  const { data: parentRows, error } = await supabase
+    .from("sku_bom_components")
+    .select("parent_sku, qty_per_unit, component_role")
+    .eq("child_sku", sku);
+
+  if (error || !Array.isArray(parentRows) || parentRows.length === 0) {
+    return [];
+  }
+
+  const parentSkus = Array.from(
+    new Set(parentRows.map((r) => String(r.parent_sku || "").trim()).filter(Boolean))
+  );
+  if (parentSkus.length === 0) return [];
+
+  const [siblingsRes, catsRes] = await Promise.all([
+    supabase
+      .from("sku_bom_components")
+      .select("parent_sku, child_sku, component_role")
+      .in("parent_sku", parentSkus),
+    supabase
+      .from("product_catalog")
+      .select("sku, spec_summary, unit")
+      .in("sku", parentSkus),
+  ]);
+
+  const roleOrder: Record<string, number> = { body: 1, cover: 2, bottom: 3, part: 4 };
+  const siblingsByParent = new Map<string, Array<{ sku: string; role: string }>>();
+  for (const r of siblingsRes.data ?? []) {
+    const p = String(r.parent_sku || "").trim();
+    const c = String(r.child_sku || "").trim();
+    if (!p || !c) continue;
+    const list = siblingsByParent.get(p) ?? [];
+    list.push({ sku: c, role: String(r.component_role || "body") });
+    siblingsByParent.set(p, list);
+  }
+
+  const catMap = new Map<string, { spec_summary: string; unit: string }>();
+  for (const c of catsRes.data ?? []) {
+    catMap.set(String(c.sku), {
+      spec_summary: String(c.spec_summary || ""),
+      unit: String(c.unit || "支"),
+    });
+  }
+
+  return parentRows.map((r) => {
+    const pSku = String(r.parent_sku || "").trim();
+    const sibs = (siblingsByParent.get(pSku) ?? [])
+      .sort((a, b) => (roleOrder[a.role] ?? 9) - (roleOrder[b.role] ?? 9))
+      .map((x) => x.sku);
+    const cat = catMap.get(pSku);
+    return {
+      parent_sku: pSku,
+      parent_spec_summary: cat?.spec_summary || pSku,
+      parent_unit: cat?.unit || "支",
+      qty_per_unit: Number(r.qty_per_unit) || 1,
+      component_role: String(r.component_role || "body"),
+      sibling_skus: sibs.length > 0 ? sibs : [sku],
+    };
+  });
+}

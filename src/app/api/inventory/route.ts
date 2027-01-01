@@ -6,7 +6,7 @@ import {
   requireStaff,
   requireStaffPerm,
 } from "@/lib/serverAuth";
-import { getBomComponents } from "@/lib/bom";
+import { getBomComponents, getBomMap, getBomParentsForChild } from "@/lib/bom";
 import type {
   ActiveInventoryItem,
   BomComponentInfo,
@@ -160,19 +160,25 @@ export async function GET(req: NextRequest) {
         });
       }
 
+      const parentLinks = await getBomParentsForChild(supabase, singleSku);
+      const parentBySku = new Map(parentLinks.map((p) => [p.parent_sku, p]));
+      const querySkusWithParents = Array.from(
+        new Set([singleSku, ...parentLinks.map((p) => p.parent_sku)])
+      );
+
       const [balRes, resRes, poRes, customVarRes] = await Promise.all([
-        supabase.from("inventory_balances").select("*").eq("sku", singleSku),
+        supabase.from("inventory_balances").select("*").in("sku", querySkusWithParents),
         supabase
           .from("reservations")
           .select("*")
-          .eq("sku", singleSku)
+          .in("sku", querySkusWithParents)
           .eq("is_voided", false)
           .gt("remaining_qty", 0)
           .order("due_date", { ascending: true }),
         supabase
           .from("purchase_orders")
-          .select("id, po_no, supplier_name, ordered_qty, received_qty, due_date, is_confirmed")
-          .eq("sku", singleSku)
+          .select("id, po_no, supplier_name, ordered_qty, received_qty, due_date, is_confirmed, sku")
+          .in("sku", querySkusWithParents)
           .eq("is_voided", false)
           .eq("is_closed", false)
           .order("due_date", { ascending: true }),
@@ -184,8 +190,69 @@ export async function GET(req: NextRequest) {
           .order("remark_label", { ascending: true }),
       ]);
 
-      const balances = (balRes.data ?? []) as InventoryBalanceRow[];
-      const activeReservations = resRes.data ?? [];
+      const rawBalances = (balRes.data ?? []) as InventoryBalanceRow[];
+      const balances = rawBalances.filter((b) => b.sku === singleSku);
+      const legacyParentBalances = rawBalances.filter(
+        (b) => b.sku !== singleSku && parentBySku.has(b.sku)
+      );
+      const rawReservations = resRes.data ?? [];
+      // 補齊由套件 A 展開之預扣單的套件規格與同套單體（B+C），供點擊預扣時左側同框亮色＆浮窗顯示 A
+      const noteKitSkus = Array.from(
+        new Set(
+          rawReservations
+            .map((r) => {
+              const m = /由套件\s+([A-Za-z0-9-]+)\s+展開/.exec(String(r.note || ""));
+              return m ? m[1].trim() : "";
+            })
+            .filter((k) => k && !parentBySku.has(k))
+        )
+      );
+      if (noteKitSkus.length > 0) {
+        const [extraBomMap, extraCatsRes] = await Promise.all([
+          getBomMap(supabase, noteKitSkus),
+          supabase.from("product_catalog").select("sku, spec_summary, unit").in("sku", noteKitSkus),
+        ]);
+        const extraCatMap = new Map(
+          (extraCatsRes.data ?? []).map((c) => [
+            String(c.sku),
+            { spec_summary: String(c.spec_summary || ""), unit: String(c.unit || "支") },
+          ])
+        );
+        for (const ks of noteKitSkus) {
+          const comps = extraBomMap.get(ks);
+          const cat = extraCatMap.get(ks);
+          if (comps && comps.length > 0) {
+            parentBySku.set(ks, {
+              parent_sku: ks,
+              parent_spec_summary: cat?.spec_summary || ks,
+              parent_unit: cat?.unit || "支",
+              qty_per_unit: comps.find((c) => c.child_sku === singleSku)?.qty_per_unit ?? 1,
+              component_role: comps.find((c) => c.child_sku === singleSku)?.component_role ?? "body",
+              sibling_skus: comps.map((c) => c.child_sku),
+            });
+          }
+        }
+      }
+
+      const activeReservations = rawReservations.map((r) => {
+        const noteMatch = /由套件\s+([A-Za-z0-9-]+)\s+展開/.exec(String(r.note || ""));
+        const directParent = parentBySku.get(String(r.sku));
+        const kitSku = directParent ? String(r.sku) : noteMatch?.[1]?.trim() || "";
+        const kitInfo = kitSku ? parentBySku.get(kitSku) : undefined;
+        const scale = directParent ? directParent.qty_per_unit : 1;
+        return {
+          ...r,
+          remaining_qty: (r.remaining_qty || 0) * scale,
+          original_qty: (r.original_qty || 0) * scale,
+          ...(kitInfo
+            ? {
+                bom_kit_sku: kitInfo.parent_sku,
+                bom_kit_spec: kitInfo.parent_spec_summary,
+                bom_sibling_skus: kitInfo.sibling_skus,
+              }
+            : {}),
+        };
+      });
       const pendingPos = (poRes.data ?? []).filter(
         (p) => (p.received_qty ?? 0) < (p.ordered_qty ?? 0)
       );
@@ -197,6 +264,12 @@ export async function GET(req: NextRequest) {
         siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
         totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
+      }
+      for (const pb of legacyParentBalances) {
+        const pInfo = parentBySku.get(pb.sku);
+        const scaled = (pb.on_hand_qty || 0) * (pInfo?.qty_per_unit ?? 1);
+        siteQuantities[pb.site_code] = (siteQuantities[pb.site_code] ?? 0) + scaled;
+        totalOnHand += scaled;
       }
       for (const r of activeReservations) {
         if (r.site_code) {
@@ -300,17 +373,37 @@ export async function GET(req: NextRequest) {
     // 若尚未執行 003 migration 無 sku 欄位，優雅略過
     const activeScheds = schedRes.error ? [] : (schedRes.data ?? []);
 
-    const activeSkuSet = new Set<string>();
-    for (const b of balances) activeSkuSet.add(b.sku);
-    for (const r of activeReservations) activeSkuSet.add(r.sku);
+    const rawSkuSet = new Set<string>();
+    for (const b of balances) rawSkuSet.add(b.sku);
+    for (const r of activeReservations) rawSkuSet.add(r.sku);
     for (const p of activePos) {
-      if ((p.ordered_qty ?? 0) > (p.received_qty ?? 0)) activeSkuSet.add(p.sku);
+      if ((p.ordered_qty ?? 0) > (p.received_qty ?? 0)) rawSkuSet.add(p.sku);
     }
     for (const s of activeScheds) {
-      if (s.sku) activeSkuSet.add(s.sku);
+      if (s.sku) rawSkuSet.add(s.sku);
     }
 
-    const activeSkus = Array.from(activeSkuSet);
+    if (rawSkuSet.size === 0) {
+      return NextResponse.json({ items: [], total: 0 });
+    }
+
+    // 偵測線槽組合套件母產編（A = B 槽體 + C 蓋板）：庫存表一律拆解至單體 B 與 C，不顯示母套件 A
+    const bomMap = await getBomMap(supabase, Array.from(rawSkuSet));
+
+    const activeSkuSet = new Set<string>();
+    const addExpandedSku = (sku: string) => {
+      const comps = bomMap.get(sku);
+      if (comps && comps.length > 0) {
+        for (const c of comps) activeSkuSet.add(c.child_sku);
+      } else {
+        activeSkuSet.add(sku);
+      }
+    };
+    for (const sku of rawSkuSet) {
+      addExpandedSku(sku);
+    }
+
+    const activeSkus = Array.from(activeSkuSet).filter((sku) => !bomMap.has(sku));
     if (activeSkus.length === 0) {
       return NextResponse.json({ items: [], total: 0 });
     }
@@ -332,46 +425,96 @@ export async function GET(req: NextRequest) {
     }
 
     const balBySku = new Map<string, InventoryBalanceRow[]>();
+    const legacyKitQtyBySkuSite = new Map<string, Record<string, number>>();
     for (const b of balances) {
+      const comps = bomMap.get(b.sku);
+      if (comps && comps.length > 0) {
+        // 兼容早期尚未啟用 BOM 拆解前殘留於母套件 A 的舊庫存餘額，折算反映至槽體 B 與蓋板 C
+        for (const c of comps) {
+          const siteMap = legacyKitQtyBySkuSite.get(c.child_sku) ?? {};
+          siteMap[b.site_code] = (siteMap[b.site_code] ?? 0) + (b.on_hand_qty || 0) * c.qty_per_unit;
+          legacyKitQtyBySkuSite.set(c.child_sku, siteMap);
+        }
+        continue;
+      }
       const list = balBySku.get(b.sku) ?? [];
       list.push(b);
       balBySku.set(b.sku, list);
     }
 
     const resBySku = new Map<string, number>();
+    const resCountBySku = new Map<string, number>();
     const resBySkuSite = new Map<string, Record<string, number>>();
     for (const r of activeReservations) {
       const rem = r.remaining_qty || 0;
-      resBySku.set(r.sku, (resBySku.get(r.sku) ?? 0) + rem);
-      if (r.site_code) {
-        const mapSite = resBySkuSite.get(r.sku) ?? {};
-        mapSite[r.site_code] = (mapSite[r.site_code] ?? 0) + rem;
-        resBySkuSite.set(r.sku, mapSite);
+      const comps = bomMap.get(r.sku);
+      if (comps && comps.length > 0) {
+        for (const c of comps) {
+          const qScaled = rem * c.qty_per_unit;
+          resBySku.set(c.child_sku, (resBySku.get(c.child_sku) ?? 0) + qScaled);
+          resCountBySku.set(c.child_sku, (resCountBySku.get(c.child_sku) ?? 0) + 1);
+          if (r.site_code) {
+            const mapSite = resBySkuSite.get(c.child_sku) ?? {};
+            mapSite[r.site_code] = (mapSite[r.site_code] ?? 0) + qScaled;
+            resBySkuSite.set(c.child_sku, mapSite);
+          }
+        }
+      } else {
+        resBySku.set(r.sku, (resBySku.get(r.sku) ?? 0) + rem);
+        resCountBySku.set(r.sku, (resCountBySku.get(r.sku) ?? 0) + 1);
+        if (r.site_code) {
+          const mapSite = resBySkuSite.get(r.sku) ?? {};
+          mapSite[r.site_code] = (mapSite[r.site_code] ?? 0) + rem;
+          resBySkuSite.set(r.sku, mapSite);
+        }
       }
     }
 
     const poBySku = new Map<string, number>();
+    const poCountBySku = new Map<string, number>();
     for (const p of activePos) {
       const rem = Math.max(0, (p.ordered_qty || 0) - (p.received_qty || 0));
-      if (rem > 0) poBySku.set(p.sku, (poBySku.get(p.sku) ?? 0) + rem);
+      if (rem <= 0) continue;
+      const comps = bomMap.get(p.sku);
+      if (comps && comps.length > 0) {
+        for (const c of comps) {
+          poBySku.set(c.child_sku, (poBySku.get(c.child_sku) ?? 0) + rem * c.qty_per_unit);
+          poCountBySku.set(c.child_sku, (poCountBySku.get(c.child_sku) ?? 0) + 1);
+        }
+      } else {
+        poBySku.set(p.sku, (poBySku.get(p.sku) ?? 0) + rem);
+        poCountBySku.set(p.sku, (poCountBySku.get(p.sku) ?? 0) + 1);
+      }
     }
 
     const js1SchedBySku = new Map<string, number>();
     const jshSchedBySku = new Map<string, number>();
     const schedBySkuSite = new Map<string, Record<string, number>>();
+    const schedCountBySku = new Map<string, number>();
+    const addSchedToTarget = (targetSku: string, fc: string, qVal: number) => {
+      schedCountBySku.set(targetSku, (schedCountBySku.get(targetSku) ?? 0) + 1);
+      if (fc) {
+        const curMap = schedBySkuSite.get(targetSku) ?? {};
+        curMap[fc] = (curMap[fc] ?? 0) + qVal;
+        schedBySkuSite.set(targetSku, curMap);
+      }
+      if (fc === "JS1") {
+        js1SchedBySku.set(targetSku, (js1SchedBySku.get(targetSku) ?? 0) + qVal);
+      } else if (fc === "JSH") {
+        jshSchedBySku.set(targetSku, (jshSchedBySku.get(targetSku) ?? 0) + qVal);
+      }
+    };
     for (const s of activeScheds) {
       if (!s.sku) continue;
       const qVal = (s.main_qty || 0) + (s.part_qty || 0);
       const fc = String(s.factory_code || "").trim().toUpperCase();
-      if (fc) {
-        const curMap = schedBySkuSite.get(s.sku) ?? {};
-        curMap[fc] = (curMap[fc] ?? 0) + qVal;
-        schedBySkuSite.set(s.sku, curMap);
-      }
-      if (fc === "JS1") {
-        js1SchedBySku.set(s.sku, (js1SchedBySku.get(s.sku) ?? 0) + qVal);
-      } else if (fc === "JSH") {
-        jshSchedBySku.set(s.sku, (jshSchedBySku.get(s.sku) ?? 0) + qVal);
+      const comps = bomMap.get(s.sku);
+      if (comps && comps.length > 0) {
+        for (const c of comps) {
+          addSchedToTarget(c.child_sku, fc, qVal * c.qty_per_unit);
+        }
+      } else {
+        addSchedToTarget(s.sku, fc, qVal);
       }
     }
 
@@ -390,6 +533,13 @@ export async function GET(req: NextRequest) {
         siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
         totalOnHand += b.on_hand_qty;
         if (b.safety_stock > safety) safety = b.safety_stock;
+      }
+      const legacyMap = legacyKitQtyBySkuSite.get(sku);
+      if (legacyMap) {
+        for (const [sc, qLeg] of Object.entries(legacyMap)) {
+          siteQuantities[sc] = (siteQuantities[sc] ?? 0) + qLeg;
+          totalOnHand += qLeg;
+        }
       }
       const siteResMap = resBySkuSite.get(sku) ?? {};
       const siteAvailableQuantities: Record<string, number> = {};
@@ -460,6 +610,9 @@ export async function GET(req: NextRequest) {
         js1_sched_qty: js1SchedBySku.get(sku) ?? 0,
         jsh_sched_qty: jshSchedBySku.get(sku) ?? 0,
         in_transit_qty: poBySku.get(sku) ?? 0,
+        sched_order_count: schedCountBySku.get(sku) ?? 0,
+        po_order_count: poCountBySku.get(sku) ?? 0,
+        reserved_order_count: resCountBySku.get(sku) ?? 0,
         total_on_hand: totalOnHand,
         safety_stock: safety,
         reserved_qty: reservedQty,

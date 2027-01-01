@@ -122,12 +122,14 @@ function matchMatrixSub(item: ActiveInventoryItem, nature: MainNature, sub: stri
 
 interface InventoryPanelProps {
   selectedSku: string | null;
+  linkedHighlightSkus?: string[];
   canStockTx?: boolean;
   canApproveAudit?: boolean;
   userKey?: string;
   sites?: SiteItem[];
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onFocusScheduleOrders?: (item: ActiveInventoryItem) => void;
+  onFocusReservations?: (item: ActiveInventoryItem) => void;
   onOpenStockAction: (sku?: string, spec?: string) => void;
   onAuditReviewed?: () => void;
   refreshSignal: number;
@@ -184,12 +186,14 @@ function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽"
 
 export function InventoryPanel({
   selectedSku,
+  linkedHighlightSkus = [],
   canStockTx = true,
   canApproveAudit = false,
   userKey = "default",
   sites,
   onSelectInventoryItem,
   onFocusScheduleOrders,
+  onFocusReservations,
   onOpenStockAction,
   onAuditReviewed,
   refreshSignal,
@@ -803,6 +807,9 @@ export function InventoryPanel({
           ];
     const factorySchedTotal = siteEntries.reduce((sum, [, qty]) => sum + (Number(qty) || 0), 0);
     const poInTransit = item.in_transit_qty ?? 0;
+    const total = factorySchedTotal + poInTransit;
+    const rawCount = (item.sched_order_count ?? 0) + (item.po_order_count ?? 0);
+    const count = total > 0 ? Math.max(1, rawCount) : 0;
     const tooltipParts: string[] = [];
     if (siteEntries.length > 0) {
       tooltipParts.push(
@@ -815,10 +822,11 @@ export function InventoryPanel({
     return {
       factorySchedTotal,
       poInTransit,
-      total: factorySchedTotal + poInTransit,
+      total,
+      count,
       tooltip:
         tooltipParts.length > 0
-          ? `${tooltipParts.join(" ｜ ")}（點擊檢視右側排單明細）`
+          ? `共 ${count} 筆 · ${tooltipParts.join(" ｜ ")}（點擊檢視右側排單明細）`
           : "",
     };
   };
@@ -868,8 +876,8 @@ export function InventoryPanel({
                 {activeSites.map((s) => (
                   <col key={s.code} className="w-[60px]" />
                 ))}
-                <col className="w-[54px]" />
-                <col className="w-[54px]" />
+                <col className="w-[70px]" />
+                <col className="w-[76px]" />
                 <col className="w-[60px]" />
                 <col className="w-[46px]" />
                 <col className="w-[62px]" />
@@ -893,19 +901,32 @@ export function InventoryPanel({
               <tbody className="divide-y divide-[var(--border)]">
                 {rows.map((item) => {
                   const selected = selectedSku === item.sku;
+                  const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
+                  const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
                   return (
                     <tr
                       key={item.sku}
                       onClick={() => onSelectInventoryItem(item)}
                       className={`cursor-pointer transition-colors ${
-                        selected ? "bg-[var(--site-js1-bg)]" : "hover:bg-[var(--secondary)]/60"
+                        isLinkedHighlight
+                          ? "bg-amber-100/85 ring-2 ring-inset ring-amber-500"
+                          : selected
+                          ? "bg-[var(--site-js1-bg)]"
+                          : "hover:bg-[var(--secondary)]/60"
                       }`}
                     >
                       <td className="px-3 py-2.5 font-mono font-bold text-[var(--foreground)] truncate">
                         {item.sku}
                       </td>
-                      <td className="px-3 py-2.5 text-[var(--foreground)] truncate">
-                        {item.spec_summary}
+                      <td className="px-3 py-2.5 text-[var(--foreground)]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {isPairedHighlight && (
+                            <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
+                              同單配套
+                            </span>
+                          )}
+                          <span className="truncate">{item.spec_summary}</span>
+                        </div>
                       </td>
                       {activeSites.map((s) => {
                         const qtyHere = getSiteQty(item, s.code);
@@ -924,7 +945,28 @@ export function InventoryPanel({
                         );
                       })}
                       <td className="px-2 py-2.5 text-right font-mono text-[var(--warning)]">
-                        {item.reserved_qty > 0 ? item.reserved_qty : "-"}
+                        {(() => {
+                          if (item.reserved_qty <= 0) return "-";
+                          const resCount = Math.max(1, item.reserved_order_count ?? 0);
+                          return (
+                            <button
+                              type="button"
+                              data-keep-selection="true"
+                              title={`預扣 ${item.reserved_qty} ${item.unit || "支"} · 共 ${resCount} 筆預扣單（點擊檢視右側預扣明細）`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (onFocusReservations) {
+                                  onFocusReservations(item);
+                                } else {
+                                  onSelectInventoryItem(item);
+                                }
+                              }}
+                              className="inline-flex items-center justify-center rounded-md border border-amber-400/80 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-800 hover:bg-amber-500 hover:text-white transition-colors whitespace-nowrap"
+                            >
+                              {item.reserved_qty}/{resCount}
+                            </button>
+                          );
+                        })()}
                       </td>
                       <td className="px-2 py-2.5 text-right font-mono text-[var(--primary)]">
                         {(() => {
@@ -943,9 +985,9 @@ export function InventoryPanel({
                                   onSelectInventoryItem(item);
                                 }
                               }}
-                              className="inline-flex items-center justify-center rounded-md border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors"
+                              className="inline-flex items-center justify-center rounded-md border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors whitespace-nowrap"
                             >
-                              +{schedSum.total}
+                              +{schedSum.total}/{schedSum.count}
                             </button>
                           );
                         })()}
@@ -1004,13 +1046,17 @@ export function InventoryPanel({
           <div className="md:hidden p-2.5 space-y-2">
             {rows.map((item) => {
               const selected = selectedSku === item.sku;
+              const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
+              const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
               return (
                 <div
                   key={item.sku}
                   data-keep-selection="true"
                   onClick={() => onSelectInventoryItem(item)}
                   className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
-                    selected
+                    isLinkedHighlight
+                      ? "border-amber-500 bg-amber-50/90 ring-2 ring-amber-400/70"
+                      : selected
                       ? "border-[var(--primary)] bg-[var(--site-js1-bg)]"
                       : "border-[var(--border)] bg-[var(--background)]"
                   }`}
@@ -1030,6 +1076,28 @@ export function InventoryPanel({
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {item.sku}
                         </span>
+                        {isPairedHighlight && (
+                          <span className="rounded bg-amber-500 px-1.5 py-0 text-[9.5px] font-bold text-white">
+                            同單配套
+                          </span>
+                        )}
+                        {item.reserved_qty > 0 && (
+                          <button
+                            type="button"
+                            data-keep-selection="true"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (onFocusReservations) {
+                                onFocusReservations(item);
+                              } else {
+                                onSelectInventoryItem(item);
+                              }
+                            }}
+                            className="inline-flex items-center rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0 font-mono text-[10px] font-bold text-amber-800 whitespace-nowrap"
+                          >
+                            預扣 {item.reserved_qty}/{Math.max(1, item.reserved_order_count ?? 0)}
+                          </button>
+                        )}
                         {(() => {
                           const schedSum = getTotalScheduleSummary(item);
                           if (schedSum.total <= 0) return null;
@@ -1045,9 +1113,9 @@ export function InventoryPanel({
                                   onSelectInventoryItem(item);
                                 }
                               }}
-                              className="inline-flex items-center rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0 font-mono text-[10px] font-bold text-[var(--primary)]"
+                              className="inline-flex items-center rounded border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0 font-mono text-[10px] font-bold text-[var(--primary)] whitespace-nowrap"
                             >
-                              排單 +{schedSum.total}
+                              排單 +{schedSum.total}/{schedSum.count}
                             </button>
                           );
                         })()}

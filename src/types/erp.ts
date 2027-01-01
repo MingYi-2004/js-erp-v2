@@ -264,6 +264,9 @@ export interface ActiveInventoryItem {
   js1_sched_qty?: number;
   jsh_sched_qty?: number;
   in_transit_qty?: number;
+  sched_order_count?: number;
+  po_order_count?: number;
+  reserved_order_count?: number;
   total_on_hand: number;
   safety_stock: number;
   reserved_qty: number;
@@ -298,6 +301,9 @@ export interface ReservationItem {
   unit?: string;
   site_on_hand_qty?: number;
   site_available_qty?: number;
+  bom_kit_sku?: string;
+  bom_kit_spec?: string;
+  bom_sibling_skus?: string[];
 }
 
 export interface PendingAuditItem {
@@ -425,6 +431,9 @@ export interface ProductionScheduleItem {
   attribute?: string;
   unit?: string;
   spec_summary?: string;
+  bom_kit_sku?: string;
+  bom_kit_spec?: string;
+  bom_sibling_skus?: string[];
 }
 
 export interface SupplierItem {

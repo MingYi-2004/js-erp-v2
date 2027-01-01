@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff } from "@/lib/serverAuth";
+import { getBomParentsForChild, type BomParentLinkInfo } from "@/lib/bom";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -125,6 +126,7 @@ export async function GET(req: NextRequest) {
       })
       .limit(shippedPickupOnly && monthMatch ? 500 : pickupOnly || shippedPickupOnly ? 300 : 80);
 
+    let parentMap = new Map<string, BomParentLinkInfo>();
     if (shippedPickupOnly) {
       // 已出貨結單之客戶自取排程（支援 ?month=YYYY-MM 查詢任意歷史月份；預設取最新 300 筆）
       query = query
@@ -147,7 +149,11 @@ export async function GET(req: NextRequest) {
         .eq("status", "已完成")
         .or("shipping_status.is.null,and(shipping_status.neq.shipped,shipping_status.neq.closed_restock)");
     } else if (sku) {
-      query = query.eq("sku", sku).neq("status", "已完成");
+      // 若查詢的是線槽單體（B 槽體 / C 蓋板），一併反查所屬母套件 A 的未完工排程並標記同套單體
+      const parentLinks = await getBomParentsForChild(supabase, sku);
+      parentMap = new Map(parentLinks.map((p) => [p.parent_sku, p]));
+      const querySkus = Array.from(new Set([sku, ...parentLinks.map((p) => p.parent_sku)]));
+      query = query.in("sku", querySkus).neq("status", "已完成");
     } else {
       query = query.neq("status", "已完成");
       if (mo) {
@@ -183,12 +189,20 @@ export async function GET(req: NextRequest) {
     const enriched = rows.map((r) => {
       const skuKey = String(r.sku || "").trim();
       const cat = skuKey ? catMap.get(skuKey) : undefined;
+      const parentLink = parentMap.get(skuKey);
       return {
         ...r,
         delivery_method: r.delivery_method || "公司送貨",
         sku: skuKey,
         spec_summary: cat?.spec_summary || "",
         unit: cat?.unit || "支",
+        ...(parentLink
+          ? {
+              bom_kit_sku: parentLink.parent_sku,
+              bom_kit_spec: parentLink.parent_spec_summary || cat?.spec_summary || parentLink.parent_sku,
+              bom_sibling_skus: parentLink.sibling_skus,
+            }
+          : {}),
       };
     });
 

@@ -22,6 +22,7 @@ export async function GET(req: NextRequest) {
   const weekStart = (searchParams.get("weekStart") || "").trim();
   const weekEnd = (searchParams.get("weekEnd") || "").trim();
   const factory = (searchParams.get("factory") || "").trim();
+  const q = (searchParams.get("q") || "").trim().toLowerCase();
   const includeVoided = searchParams.get("includeVoided") !== "false";
   const pendingMoOnly = searchParams.get("pendingMoOnly") === "true";
   const issuesOnly = searchParams.get("issuesOnly") === "true";
@@ -38,6 +39,13 @@ export async function GET(req: NextRequest) {
         .eq("has_issue", true)
         .neq("status", "已完成")
         .order("updated_at", { ascending: false });
+    } else if (q && !pendingMoOnly) {
+      // 跨週全排程搜尋：不限 weekStart / weekEnd，依交期由新到舊撈取並於下方完整比對客戶／單號／規格
+      query = query
+        .order("ship_date", { ascending: false })
+        .order("created_at", { ascending: false });
+      if (!includeVoided) query = query.eq("is_voided", false);
+      if (factory && factory !== "ALL") query = query.eq("factory_code", factory);
     } else {
       query = query
         .order("ship_date", { ascending: true })
@@ -56,7 +64,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const { data, error } = await query.limit(issuesOnly ? 80 : 500);
+    const { data, error } = await query.limit(issuesOnly ? 80 : q ? 1000 : 500);
     if (error) throw error;
 
     const rawRows = data ?? [];
@@ -69,17 +77,20 @@ export async function GET(req: NextRequest) {
     >();
 
     if (skus.length > 0) {
-      const { data: cats } = await supabase
-        .from("product_catalog")
-        .select("sku, nature, attribute, unit, spec_summary")
-        .in("sku", skus);
-      for (const c of cats ?? []) {
-        catMap.set(c.sku, {
-          nature: c.nature || "",
-          attribute: c.attribute || "",
-          unit: c.unit || "支",
-          spec_summary: c.spec_summary || "",
-        });
+      for (let i = 0; i < skus.length; i += 200) {
+        const chunk = skus.slice(i, i + 200);
+        const { data: cats } = await supabase
+          .from("product_catalog")
+          .select("sku, nature, attribute, unit, spec_summary")
+          .in("sku", chunk);
+        for (const c of cats ?? []) {
+          catMap.set(c.sku, {
+            nature: c.nature || "",
+            attribute: c.attribute || "",
+            unit: c.unit || "支",
+            spec_summary: c.spec_summary || "",
+          });
+        }
       }
     }
 
@@ -98,6 +109,35 @@ export async function GET(req: NextRequest) {
         spec_summary: cat?.spec_summary || "",
       };
     });
+
+    if (q && !pendingMoOnly && !issuesOnly) {
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const getGroupId = (item: ProductionScheduleItem): string => {
+        if (item.borrowed_from_schedule_id || item.order_purpose === "repay_customer") {
+          return `repay:${item.id}`;
+        }
+        const idem = (item.idempotency_key || "").trim();
+        const m = /^(.+)_\d+$/.exec(idem);
+        if (m) return `grp:${m[1]}`;
+        if (item.shanghua_mo_no) return `mo:${item.shanghua_mo_no}__${item.ship_date}`;
+        return `id:${item.id}`;
+      };
+      const matchedGroups = new Set<string>();
+      for (const item of normalized) {
+        const hay = `${item.customer_name || ""} ${item.shanghua_mo_no || ""} ${item.sku || ""} ${
+          item.spec_summary || ""
+        } ${item.spec_note || ""} ${item.delivery_method || ""} ${item.factory_code || ""} ${
+          item.confirmed_by || ""
+        } ${item.assigned_driver || ""} ${item.carrier_name || ""} ${
+          item.carrier_plate || ""
+        }`.toLowerCase();
+        if (tokens.every((t) => hay.includes(t))) {
+          matchedGroups.add(getGroupId(item));
+        }
+      }
+      const filtered = normalized.filter((item) => matchedGroups.has(getGroupId(item)));
+      return NextResponse.json({ items: filtered });
+    }
 
     return NextResponse.json({ items: normalized });
   } catch (err) {
