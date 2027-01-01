@@ -1,3 +1,9 @@
 {
-  "regions": ["hkg1"]
+  "regions": ["hkg1"],
+  "crons": [
+    {
+      "path": "/api/cron/keepalive",
+      "schedule": "0 19 */6 * *"
+    }
+  ]
 }

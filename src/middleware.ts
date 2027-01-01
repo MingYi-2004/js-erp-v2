@@ -130,6 +130,11 @@ export async function middleware(req: NextRequest) {
     return attachSecurityHeaders(NextResponse.next());
   }
 
+  // Vercel Cron 自動保活端點（僅允許 GET，由路由內部驗證 CRON_SECRET／Vercel Cron 標頭與頻率節流）
+  if (pathname === "/api/cron/keepalive" && req.method.toUpperCase() === "GET") {
+    return attachSecurityHeaders(NextResponse.next());
+  }
+
   const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = await verifyEdgeSessionToken(token);
 
