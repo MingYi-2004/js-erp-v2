@@ -19,6 +19,9 @@ import {
   RotateCcw,
   Trash2,
   Sparkles,
+  Pencil,
+  ArrowRightLeft,
+  CheckCircle2,
 } from "lucide-react";
 import { FolderTabsBar, type FolderTabItem } from "@/components/FolderTabsBar";
 import { NoticeDialog } from "@/components/NoticeDialog";
@@ -29,6 +32,7 @@ import {
   getSiteBadgeClass,
   getSiteLabel,
   type ActiveInventoryItem,
+  type CatalogItem,
   type CustomInventoryItem,
   type PendingAuditItem,
   type SiteCode,
@@ -222,7 +226,37 @@ export function InventoryPanel({
   const [customEditSiteQtys, setCustomEditSiteQtys] = useState<Record<string, string>>({});
   const [customSaving, setCustomSaving] = useState(false);
   const [customError, setCustomError] = useState("");
+  const [customBanner, setCustomBanner] = useState("");
   const [deleteCustomConfirm, setDeleteCustomConfirm] = useState<CustomInventoryItem | null>(null);
+
+  // 客製／特殊品：右下角「修正品項／產編」內嵌面板狀態（支援更名、換關聯產編、臨時新品轉正併入正式庫存）
+  const [customIdentityOpen, setCustomIdentityOpen] = useState(false);
+  const [customIdentityMode, setCustomIdentityMode] = useState<
+    "remark_variant" | "unlisted" | "promote_standard"
+  >("remark_variant");
+  const [customIdSku, setCustomIdSku] = useState("");
+  const [customIdSpec, setCustomIdSpec] = useState("");
+  const [customIdRemark, setCustomIdRemark] = useState("");
+  const [customIdNature, setCustomIdNature] = useState("");
+  const [customIdAttr, setCustomIdAttr] = useState("");
+  const [customIdUnit, setCustomIdUnit] = useState("只");
+  const [customIdNote, setCustomIdNote] = useState("");
+  const [customIdReason, setCustomIdReason] = useState("");
+  const [customIdCatFilter, setCustomIdCatFilter] = useState<
+    "全部" | "配件" | "燈槽" | "線架" | "線槽"
+  >("全部");
+  const [customIdSkuQuery, setCustomIdSkuQuery] = useState("");
+  const [customIdSkuResults, setCustomIdSkuResults] = useState<CatalogItem[]>([]);
+  const [customIdSkuSearching, setCustomIdSkuSearching] = useState(false);
+  const [customIdDuplicateConflict, setCustomIdDuplicateConflict] = useState<{
+    id: string;
+    base_sku: string;
+    spec_summary: string;
+    remark_label: string;
+    total_qty: number;
+    unit: string;
+  } | null>(null);
+  const customSkuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 手動新增客製／特殊品彈窗
   const [addCustomOpen, setAddCustomOpen] = useState(false);
@@ -407,6 +441,192 @@ export function InventoryPanel({
     }
     setCustomEditSiteQtys(siteMap);
     setCustomError("");
+    // 重置品項／產編修正面板
+    setCustomIdentityOpen(false);
+    setCustomIdentityMode(it.item_kind === "remark_variant" ? "remark_variant" : "unlisted");
+    setCustomIdSku(it.base_sku || "");
+    setCustomIdSpec(it.spec_summary || "");
+    setCustomIdRemark(it.remark_label || "");
+    setCustomIdNature(it.nature || "");
+    setCustomIdAttr(it.attribute || "");
+    setCustomIdUnit(it.unit || "只");
+    setCustomIdNote(it.note || "");
+    setCustomIdReason("");
+    setCustomIdCatFilter("全部");
+    setCustomIdSkuQuery("");
+    setCustomIdSkuResults([]);
+    setCustomIdSkuSearching(false);
+    setCustomIdDuplicateConflict(null);
+  };
+
+  const searchCustomCatalog = (
+    text: string,
+    overrideCat?: "全部" | "配件" | "燈槽" | "線架" | "線槽"
+  ) => {
+    const cat = overrideCat ?? customIdCatFilter;
+    setCustomIdSkuQuery(text);
+    if (overrideCat) setCustomIdCatFilter(overrideCat);
+    if (customSkuTimerRef.current) clearTimeout(customSkuTimerRef.current);
+    const trimmed = text.trim();
+    if (!trimmed) {
+      setCustomIdSkuResults([]);
+      setCustomIdSkuSearching(false);
+      return;
+    }
+    customSkuTimerRef.current = setTimeout(async () => {
+      setCustomIdSkuSearching(true);
+      try {
+        const params = new URLSearchParams({
+          q: trimmed,
+          pageSize: "25",
+          stockableOnly: "true",
+          smartPrefix: "true",
+          excludeBomKits: "true",
+        });
+        if (cat === "配件") params.set("attribute", "配件");
+        else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {
+          params.set("nature", cat);
+        }
+        const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
+        if (res.ok) {
+          const json = (await res.json()) as { items?: CatalogItem[] };
+          setCustomIdSkuResults(json.items ?? []);
+        }
+      } finally {
+        setCustomIdSkuSearching(false);
+      }
+    }, 110);
+  };
+
+  const toggleCustomIdentityEditor = () => {
+    if (!editingCustomItem) return;
+    if (!customIdentityOpen) {
+      setCustomIdentityMode(
+        editingCustomItem.item_kind === "remark_variant" ? "remark_variant" : "unlisted"
+      );
+      setCustomIdSku(editingCustomItem.base_sku || "");
+      setCustomIdSpec(editingCustomItem.spec_summary || "");
+      setCustomIdRemark(editingCustomItem.remark_label || "");
+      setCustomIdNature(editingCustomItem.nature || "");
+      setCustomIdAttr(editingCustomItem.attribute || "");
+      setCustomIdUnit(editingCustomItem.unit || "只");
+      setCustomIdNote(editingCustomItem.note || "");
+      setCustomIdReason("");
+      setCustomIdSkuQuery("");
+      setCustomIdSkuResults([]);
+      setCustomIdDuplicateConflict(null);
+      setCustomError("");
+      setCustomIdentityOpen(true);
+    } else {
+      setCustomIdentityOpen(false);
+      setCustomIdDuplicateConflict(null);
+      setCustomError("");
+    }
+  };
+
+  const handleSaveCustomIdentity = async (mergeIfDuplicate = false) => {
+    if (!editingCustomItem) return;
+    setCustomError("");
+    setCustomIdDuplicateConflict(null);
+
+    if (customIdentityMode === "promote_standard") {
+      if (!customIdSku.trim()) {
+        setCustomError("請先搜尋並點選要轉正併入的 ERP 正式產品編號");
+        return;
+      }
+    } else if (customIdentityMode === "remark_variant") {
+      if (!customIdSku.trim()) {
+        setCustomError("請先搜尋並點選要關聯的 ERP 正式產品編號");
+        return;
+      }
+      if (!customIdRemark.trim()) {
+        setCustomError(
+          "同編特殊規格品必須填寫特殊備註（如 3.0t、14勾、毛料）；若要直接併入標準庫存，請切換「轉正併入正式庫存」"
+        );
+        return;
+      }
+    } else {
+      if (!customIdSpec.trim()) {
+        setCustomError("請填寫客製／臨時新品品名規格");
+        return;
+      }
+    }
+
+    setCustomSaving(true);
+    try {
+      const payload =
+        customIdentityMode === "promote_standard"
+          ? {
+              id: editingCustomItem.id,
+              mode: "promote_standard",
+              target_sku: customIdSku.trim(),
+              reason: customIdReason.trim(),
+            }
+          : {
+              id: editingCustomItem.id,
+              mode: "reclassify",
+              item_kind: customIdentityMode,
+              base_sku: customIdentityMode === "remark_variant" ? customIdSku.trim() : "",
+              spec_summary: customIdSpec.trim(),
+              remark_label: customIdRemark.trim(),
+              nature: customIdNature.trim(),
+              attribute: customIdAttr.trim(),
+              unit: customIdUnit.trim() || "只",
+              note: customIdNote.trim(),
+              merge_if_duplicate: mergeIfDuplicate,
+            };
+
+      const res = await fetch("/api/custom-inventory", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        promoted?: boolean;
+        merged?: boolean;
+        target_sku?: string;
+        target_spec?: string;
+        duplicate_conflict?: boolean;
+        duplicate_item?: {
+          id: string;
+          base_sku: string;
+          spec_summary: string;
+          remark_label: string;
+          total_qty: number;
+          unit: string;
+        };
+      };
+
+      if (!res.ok || !json.ok) {
+        if (res.status === 409 && json.duplicate_conflict && json.duplicate_item) {
+          setCustomIdDuplicateConflict(json.duplicate_item);
+          setCustomError(json.error || "已有相同品項，可確認合併數量");
+          return;
+        }
+        setCustomError(json.error || "修正失敗");
+        return;
+      }
+
+      const successText = json.promoted
+        ? `已轉正併入正式產編 ${json.target_sku}（${json.target_spec || ""}），原客製／臨時新品列已移除`
+        : json.merged
+        ? `已修正品項並自動合併數量至「${customIdSku ? `${customIdSku} ` : ""}${customIdSpec || customIdSku}」`
+        : `已修正品項／產編：${customIdSku ? `${customIdSku} ` : ""}${customIdSpec || customIdSku}${
+            customIdRemark.trim() ? `（備註：${customIdRemark.trim()}）` : ""
+          }`;
+
+      setEditingCustomItem(null);
+      setCustomIdentityOpen(false);
+      setCustomBanner(successText);
+      await fetchInventory();
+      onAuditReviewed?.();
+    } catch {
+      setCustomError("連線失敗");
+    } finally {
+      setCustomSaving(false);
+    }
   };
 
   const handleSaveCustomAction = async () => {
@@ -1693,6 +1913,23 @@ export function InventoryPanel({
       </div>
       </div>
 
+      {customBanner && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--site-jsh-text)]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--success)]" />
+            <span className="truncate">{customBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCustomBanner("")}
+            aria-label="關閉提示"
+            className="shrink-0 rounded p-0.5 hover:bg-black/5"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div className="rounded-xl border border-[var(--error)] bg-red-50 px-4 py-2.5 text-xs text-[var(--error)]">
           {errorMsg}
@@ -2237,40 +2474,75 @@ export function InventoryPanel({
             : undefined
         }
         closeOnBackdropClick
-        onClose={() => setEditingCustomItem(null)}
+        isDirty={customIdentityOpen}
+        onClose={() => {
+          setEditingCustomItem(null);
+          setCustomIdentityOpen(false);
+        }}
         maxWidthClass="max-w-md"
         footer={
           editingCustomItem && (
             <div className="flex w-full items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => setDeleteCustomConfirm(editingCustomItem)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                歸零移除
-              </button>
+              {customIdentityOpen ? (
+                <button
+                  type="button"
+                  onClick={toggleCustomIdentityEditor}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  返回領用／調整
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setDeleteCustomConfirm(editingCustomItem)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--error)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--error)] hover:bg-red-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  歸零移除
+                </button>
+              )}
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setEditingCustomItem(null)}
+                  onClick={() => {
+                    setEditingCustomItem(null);
+                    setCustomIdentityOpen(false);
+                  }}
                   className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
                 >
                   取消
                 </button>
-                <button
-                  type="button"
-                  disabled={customSaving}
-                  onClick={() => void handleSaveCustomAction()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
-                >
-                  {customSaving && <Loader2 className="h-3 w-3 animate-spin" />}
-                  {customActionMode === "out"
-                    ? "確認領出"
-                    : customActionMode === "in"
-                    ? "確認補入"
-                    : "儲存修改"}
-                </button>
+                {customIdentityOpen ? (
+                  <button
+                    type="button"
+                    disabled={customSaving}
+                    onClick={() => void handleSaveCustomIdentity(false)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-4 py-1.5 text-xs font-bold text-white disabled:opacity-40 ${
+                      customIdentityMode === "promote_standard"
+                        ? "bg-[var(--success)]"
+                        : "bg-[var(--primary)]"
+                    }`}
+                  >
+                    {customSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {customIdentityMode === "promote_standard"
+                      ? "確認轉正併入正式庫存"
+                      : "儲存品項／產編修正"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={customSaving}
+                    onClick={() => void handleSaveCustomAction()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+                  >
+                    {customSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {customActionMode === "out"
+                      ? "確認領出"
+                      : customActionMode === "in"
+                      ? "確認補入"
+                      : "儲存修改"}
+                  </button>
+                )}
               </div>
             </div>
           )
@@ -2279,26 +2551,345 @@ export function InventoryPanel({
         {editingCustomItem && (
           <div className="space-y-3 text-xs">
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-1.5">
-              <div className="font-bold text-sm text-[var(--foreground)]">
+              <div className="font-bold text-sm text-[var(--foreground)] break-words">
                 {editingCustomItem.spec_summary}
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {editingCustomItem.base_sku && (
-                  <span className="font-mono font-bold text-[var(--muted-foreground)]">
-                    {editingCustomItem.base_sku}
+              <div className="flex items-end justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] min-w-0">
+                  {editingCustomItem.base_sku ? (
+                    <span className="font-mono font-bold text-[var(--muted-foreground)]">
+                      {editingCustomItem.base_sku}
+                    </span>
+                  ) : (
+                    <span className="rounded bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                      客製未建檔
+                    </span>
+                  )}
+                  {editingCustomItem.remark_label && (
+                    <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
+                      備註：{editingCustomItem.remark_label}
+                    </span>
+                  )}
+                  <span className="font-mono font-bold text-amber-900">
+                    現有總數：{editingCustomItem.total_qty} {editingCustomItem.unit}
                   </span>
+                </div>
+                {canStockTx && (
+                  <button
+                    type="button"
+                    onClick={toggleCustomIdentityEditor}
+                    className={`shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      customIdentityOpen
+                        ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                        : "border-amber-300 bg-[var(--card)] text-[var(--foreground)] hover:border-[var(--primary)] hover:text-[var(--primary)]"
+                    }`}
+                  >
+                    <Pencil className="h-3 w-3" />
+                    {customIdentityOpen ? "收合修正" : "修正品項／產編"}
+                  </button>
                 )}
-                {editingCustomItem.remark_label && (
-                  <span className="rounded bg-[var(--site-js1-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-js1-text)]">
-                    備註：{editingCustomItem.remark_label}
-                  </span>
-                )}
-                <span className="font-mono font-bold text-amber-900">
-                  現有總數：{editingCustomItem.total_qty} {editingCustomItem.unit}
-                </span>
               </div>
             </div>
 
+            {customIdentityOpen ? (
+              <div className="rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-3 space-y-3">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "remark_variant", label: "同編特殊規格" },
+                      { id: "unlisted", label: "客製未建檔" },
+                      { id: "promote_standard", label: "轉正併入庫存" },
+                    ] as const
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => {
+                        setCustomIdentityMode(m.id);
+                        setCustomIdDuplicateConflict(null);
+                        setCustomError("");
+                        if (m.id === "unlisted") {
+                          setCustomIdSkuResults([]);
+                        }
+                      }}
+                      className={`rounded-lg border px-1.5 py-1.5 text-[11px] font-bold transition-colors ${
+                        customIdentityMode === m.id
+                          ? m.id === "promote_standard"
+                            ? "border-[var(--success)] bg-[var(--success)] text-white"
+                            : "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                {customIdentityMode === "unlisted" ? (
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      以「客製未建檔」方式管理（不綁定正式產編），可修正品名錯字、備註與單位。
+                    </div>
+                    <div>
+                      <label className="mb-1 block font-semibold">品名規格（必填）</label>
+                      <input
+                        type="text"
+                        value={customIdSpec}
+                        onChange={(e) => setCustomIdSpec(e.target.value)}
+                        placeholder="輸入完整品名與規格"
+                        className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                      />
+                    </div>
+                    <div className="grid grid-cols-[1fr_84px] gap-2">
+                      <div>
+                        <label className="mb-1 block font-semibold">備註標籤（選填）</label>
+                        <input
+                          type="text"
+                          value={customIdRemark}
+                          onChange={(e) => setCustomIdRemark(e.target.value)}
+                          placeholder="如 3.0t、100*60"
+                          className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-semibold">單位</label>
+                        <select
+                          value={customIdUnit}
+                          onChange={(e) => setCustomIdUnit(e.target.value)}
+                          className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-xs font-semibold"
+                        >
+                          {Array.from(
+                            new Set([customIdUnit || "只", "只", "支", "片", "組", "個", "包", "盒", "米"])
+                          ).map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] text-[var(--muted-foreground)]">
+                      {customIdentityMode === "promote_standard"
+                        ? "選擇 ERP 正式產編後，將直接把各廠區現有數量併入該正式產編庫存，並移除此筆臨時／客製列。"
+                        : "搜尋並指定／更換關聯的 ERP 正式產編，並加上特殊規格備註（留於客製頁籤，搜尋產編時一併顯示）。"}
+                    </div>
+
+                    {/* 已選擇之正式產編卡片 */}
+                    {customIdSku ? (
+                      <div className="flex items-start justify-between gap-2 rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)]/55 p-2.5">
+                        <div className="min-w-0">
+                          <div className="font-mono text-xs font-bold text-[var(--primary)]">
+                            {customIdSku}
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-semibold text-[var(--foreground)] break-words">
+                            {customIdSpec || customIdSku}
+                          </div>
+                          {(customIdNature || customIdAttr) && (
+                            <div className="mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                              {[customIdNature, customIdAttr, `單位：${customIdUnit}`]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomIdSku("");
+                            setCustomIdSkuQuery("");
+                            setCustomIdSkuResults([]);
+                            setCustomIdDuplicateConflict(null);
+                          }}
+                          className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] font-semibold hover:bg-[var(--secondary)]"
+                        >
+                          更換產編
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {(["全部", "配件", "燈槽", "線架", "線槽"] as const).map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => searchCustomCatalog(customIdSkuQuery, cat)}
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                customIdCatFilter === cat
+                                  ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                                  : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)]"
+                              }`}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                          <input
+                            type="text"
+                            value={customIdSkuQuery}
+                            onChange={(e) => searchCustomCatalog(e.target.value)}
+                            placeholder="輸入 ERP 產編或關鍵字（如 DDZ1516、AX1010、吊束）"
+                            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] py-2 pl-8 pr-8 text-xs focus:border-[var(--primary)] focus:outline-none"
+                          />
+                          {customIdSkuSearching && (
+                            <Loader2 className="absolute right-2.5 top-2.5 h-3.5 w-3.5 animate-spin text-[var(--muted-foreground)]" />
+                          )}
+                          {customIdSkuResults.length > 0 && (
+                            <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--card)] divide-y divide-[var(--border)] shadow-lg scrollbar-thin">
+                              {customIdSkuResults.map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setCustomIdSku(c.sku);
+                                    setCustomIdSpec(c.spec_summary || c.sku);
+                                    setCustomIdNature(c.nature || "");
+                                    setCustomIdAttr(c.attribute || "");
+                                    setCustomIdUnit(c.unit || "只");
+                                    setCustomIdSkuResults([]);
+                                    setCustomIdSkuQuery("");
+                                    setCustomIdDuplicateConflict(null);
+                                    setCustomError("");
+                                  }}
+                                  className="w-full px-3 py-2 text-left hover:bg-[var(--secondary)]"
+                                >
+                                  <div className="font-mono text-[11px] font-bold text-[var(--primary)]">
+                                    {c.sku}
+                                  </div>
+                                  <div className="text-xs font-semibold text-[var(--foreground)]">
+                                    {c.spec_summary}
+                                  </div>
+                                  <div className="text-[10px] text-[var(--muted-foreground)]">
+                                    {c.nature} · {c.attribute} · {c.unit}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {customIdentityMode === "remark_variant" ? (
+                      <>
+                        <div className="grid grid-cols-[1fr_84px] gap-2">
+                          <div>
+                            <label className="mb-1 block font-semibold">
+                              特殊規格備註（必填）
+                            </label>
+                            <input
+                              type="text"
+                              value={customIdRemark}
+                              onChange={(e) => setCustomIdRemark(e.target.value)}
+                              placeholder="如 3.0t、14勾、毛料、鍍鋅製"
+                              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block font-semibold">單位</label>
+                            <select
+                              value={customIdUnit}
+                              onChange={(e) => setCustomIdUnit(e.target.value)}
+                              className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-2 text-xs font-semibold"
+                            >
+                              {Array.from(
+                                new Set([
+                                  customIdUnit || "只",
+                                  "只",
+                                  "支",
+                                  "片",
+                                  "組",
+                                  "個",
+                                  "包",
+                                  "盒",
+                                  "米",
+                                ])
+                              ).map((u) => (
+                                <option key={u} value={u}>
+                                  {u}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-1 block font-semibold">品名顯示（可微調）</label>
+                          <input
+                            type="text"
+                            value={customIdSpec}
+                            onChange={(e) => setCustomIdSpec(e.target.value)}
+                            placeholder="選取產編後會自動帶入正式品名"
+                            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)]/70 p-2.5 space-y-1.5 text-[11px]">
+                          <div className="flex items-center gap-1.5 font-bold text-[var(--site-jsh-text)]">
+                            <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" />
+                            <span>即將轉正併入正式庫存的廠區數量：</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 font-mono">
+                            {activeSites
+                              .filter((s) => (editingCustomItem.site_quantities?.[s.code] ?? 0) > 0)
+                              .map((s) => (
+                                <span
+                                  key={s.code}
+                                  className="rounded border border-[var(--site-jsh-border)] bg-[var(--card)] px-2 py-0.5 font-bold text-[var(--foreground)]"
+                                >
+                                  {s.name} +{editingCustomItem.site_quantities?.[s.code] ?? 0}{" "}
+                                  {customIdUnit || editingCustomItem.unit}
+                                </span>
+                              ))}
+                            {editingCustomItem.total_qty <= 0 && (
+                              <span className="text-[var(--error)] font-sans">
+                                目前無大於 0 的庫存數量
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-1 block font-semibold">轉正事由／備註（選填）</label>
+                          <input
+                            type="text"
+                            value={customIdReason}
+                            onChange={(e) => setCustomIdReason(e.target.value)}
+                            placeholder="例如：補建產編完成、盤點臨時新品歸正"
+                            className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {customIdDuplicateConflict && (
+                  <div className="rounded-lg border border-amber-400 bg-amber-50 p-2.5 space-y-2 text-[11px] text-amber-900">
+                    <div className="font-bold">
+                      偵測到客製清單已有相同品項（現有 {customIdDuplicateConflict.total_qty}{" "}
+                      {customIdDuplicateConflict.unit}）
+                    </div>
+                    <button
+                      type="button"
+                      disabled={customSaving}
+                      onClick={() => void handleSaveCustomIdentity(true)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-40"
+                    >
+                      {customSaving && <Loader2 className="h-3 w-3 animate-spin" />}
+                      確認合併數量至現有品項（合併後{" "}
+                      {customIdDuplicateConflict.total_qty + editingCustomItem.total_qty}{" "}
+                      {customIdUnit || customIdDuplicateConflict.unit}）
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
@@ -2429,6 +3020,8 @@ export function InventoryPanel({
                   />
                 </div>
               </div>
+            )}
+              </>
             )}
 
             {customError && (
