@@ -68,7 +68,9 @@ export async function GET(req: NextRequest) {
     if (!includeDisabled) query = query.eq("is_disabled", false);
     if (nature) {
       if (nature === "配件") query = query.eq("attribute", "配件");
-      else query = query.eq("nature", nature);
+      else if (nature === "原料") {
+        query = query.or("nature.eq.原料,attribute.in.(原料,鋁擠料,鋁擠原料,板料,邊片)");
+      } else query = query.eq("nature", nature);
     }
     if (material === "黑鐵製" || material === "鐵製") {
       query = query.in("material", ["鐵製", "黑鐵製"]);

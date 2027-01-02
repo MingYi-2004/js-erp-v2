@@ -280,7 +280,7 @@ export function AdminPanel({
 
   // 產編單筆修正與單筆追加
   const SKU_NATURE_OPTIONS = ["線架", "線槽", "燈槽", "通用", "原料", "地板插座", "其他"];
-  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "邊片", "鋁擠原料", "板料", "其他"];
+  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "原料", "鋁擠料", "板料", "加工", "邊片", "其他"];
   const SKU_UNIT_OPTIONS = ["支", "只", "片", "組", "捲", "包", "個", "米"];
   const SKU_MATERIAL_OPTIONS = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "PP製", "原料", "其他"];
   const SKU_SURFACE_OPTIONS = ["-", "陽極處理", "粉體烤漆", "熱浸鍍鋅", "毛料"];

@@ -106,3 +106,13 @@ textarea {
 .mobile-fab-bottom {
   bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
 }
+
+/* 頁籤長按 2 秒解鎖拖曳進度條動畫 */
+@keyframes folderTabHoldFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}

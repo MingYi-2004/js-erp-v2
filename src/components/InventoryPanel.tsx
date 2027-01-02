@@ -46,6 +46,95 @@ const SURFACE_OPTIONS = ["", "陽極處理", "粉體烤漆"] as const;
 const MAIN_NATURES = ["線架", "線槽", "燈槽"] as const;
 type MainNature = (typeof MAIN_NATURES)[number];
 
+type CustomInvTabId =
+  | "線架"
+  | "線槽"
+  | "燈槽"
+  | "配件"
+  | "custom"
+  | "原料"
+  | "low"
+  | "地板插座"
+  | "其他";
+type ListCatTabId = "all" | CustomInvTabId;
+
+const DEFAULT_CUSTOM_INV_TABS: CustomInvTabId[] = [
+  "線架",
+  "線槽",
+  "燈槽",
+  "配件",
+  "custom",
+];
+const LOCKED_INV_TAB_IDS: ListCatTabId[] = ["all"];
+
+const ALL_CUSTOM_INV_TAB_DEFS: Array<{
+  id: CustomInvTabId;
+  label: string;
+  mobileLabel?: string;
+  description: string;
+  dotClass: string;
+}> = [
+  {
+    id: "線架",
+    label: "線架",
+    description: "線架直式主體、彎頭、底板與蓋板",
+    dotClass: "bg-[#3B82F6]",
+  },
+  {
+    id: "線槽",
+    label: "線槽",
+    description: "線槽直式主體、彎頭、槽體與蓋板",
+    dotClass: "bg-[#10B981]",
+  },
+  {
+    id: "燈槽",
+    label: "燈槽",
+    description: "燈槽（擠型線槽）直式主體、彎頭與蓋板",
+    dotClass: "bg-[#F59E0B]",
+  },
+  {
+    id: "配件",
+    label: "配件",
+    description: "線架／線槽／燈槽／通用配件",
+    dotClass: "bg-[#6366F1]",
+  },
+  {
+    id: "custom",
+    label: "客製(特殊品)",
+    mobileLabel: "客製品",
+    description: "特殊規格備註與未建檔客製品",
+    dotClass: "bg-[#D97706]",
+  },
+  {
+    id: "原料",
+    label: "原料",
+    description: "邊片、鋁擠料、板料、半成品等獨立原料",
+    dotClass: "bg-[#14B8A6]",
+  },
+  {
+    id: "low",
+    label: "低庫存",
+    description: "低於安全庫存或可用數不足的警戒品項",
+    dotClass: "bg-[var(--error)]",
+  },
+  {
+    id: "地板插座",
+    label: "地板插座",
+    description: "地板插座本體與相關另件",
+    dotClass: "bg-[#8B5CF6]",
+  },
+  {
+    id: "其他",
+    label: "其他／加工",
+    mobileLabel: "其他",
+    description: "未歸屬上述類別之其他或加工品項",
+    dotClass: "bg-[#64748B]",
+  },
+];
+
+const VALID_CUSTOM_INV_TAB_SET = new Set<string>(ALL_CUSTOM_INV_TAB_DEFS.map((d) => d.id));
+const RAW_MATERIAL_ATTRIBUTES = new Set(["原料", "鋁擠料", "鋁擠原料", "板料", "邊片"]);
+
 interface MatrixSubOption {
   id: string;
   shortLabel: string;
@@ -174,10 +263,32 @@ function matchMaterialGroup(itemMaterial: string, filterMaterial: string): boole
   return itemMaterial === filterMaterial;
 }
 
-function isAccessoryItem(item: ActiveInventoryItem): boolean {
-  if (item.attribute === "配件") return true;
-  if (!MAIN_NATURES.includes(item.nature as (typeof MAIN_NATURES)[number])) return true;
+function isRawMaterialItem(item: ActiveInventoryItem): boolean {
+  const nat = (item.nature || "").trim();
+  const attr = (item.attribute || "").trim();
+  if (nat === "原料") return true;
+  if (RAW_MATERIAL_ATTRIBUTES.has(attr)) return true;
   return false;
+}
+
+function isAccessoryItem(item: ActiveInventoryItem): boolean {
+  if (isRawMaterialItem(item)) return false;
+  const nat = (item.nature || "").trim();
+  const attr = (item.attribute || "").trim();
+  return attr === "配件" || nat === "配件";
+}
+
+function classifyRawMaterialBucket(
+  item: ActiveInventoryItem
+): "線架" | "線槽" | "燈槽" | "板料" | "鋁擠料" | "通用／其他" {
+  const nat = (item.nature || "").trim();
+  const attr = (item.attribute || "").trim();
+  if (attr === "板料") return "板料";
+  if (attr === "鋁擠料" || attr === "鋁擠原料") return "鋁擠料";
+  if (nat === "線架") return "線架";
+  if (nat === "線槽") return "線槽";
+  if (nat === "燈槽") return "燈槽";
+  return "通用／其他";
 }
 
 function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽" | "燈槽" | "其他" {
@@ -207,10 +318,83 @@ export function InventoryPanel({
     [sites]
   );
   const [viewMode, setViewMode] = useState<"list" | "matrix" | "audits">("list");
-  const [listCatTab, setListCatTab] = useState<
-    "all" | "線架" | "線槽" | "燈槽" | "配件" | "custom" | "low"
-  >("all");
+  const [listCatTab, setListCatTab] = useState<ListCatTabId>("all");
   const [q, setQ] = useState("");
+
+  // 個人自訂清單頁籤（依登入員工獨立記憶於本機瀏覽器；預設保留 線架/線槽/燈槽/配件/客製）
+  const listTabStorageKey = `js_erp_v2_inv_list_tabs_${userKey}`;
+  const [customInvTabs, setCustomInvTabs] = useState<CustomInvTabId[]>(DEFAULT_CUSTOM_INV_TABS);
+  const [customizeTabsOpen, setCustomizeTabsOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(listTabStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          const valid = Array.from(
+            new Set(
+              parsed.filter(
+                (id): id is CustomInvTabId =>
+                  typeof id === "string" && VALID_CUSTOM_INV_TAB_SET.has(id)
+              )
+            )
+          );
+          setCustomInvTabs(valid);
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setCustomInvTabs(DEFAULT_CUSTOM_INV_TABS);
+  }, [listTabStorageKey]);
+
+  const saveCustomInvTabs = useCallback(
+    (next: CustomInvTabId[]) => {
+      const deduped = Array.from(new Set(next));
+      setCustomInvTabs(deduped);
+      setListCatTab((prev) => (prev === "all" || deduped.includes(prev) ? prev : "all"));
+      try {
+        window.localStorage.setItem(listTabStorageKey, JSON.stringify(deduped));
+      } catch {
+        // ignore
+      }
+    },
+    [listTabStorageKey]
+  );
+
+  const isCustomInvTabsModified = useMemo(() => {
+    if (customInvTabs.length !== DEFAULT_CUSTOM_INV_TABS.length) return true;
+    return customInvTabs.some((id, idx) => id !== DEFAULT_CUSTOM_INV_TABS[idx]);
+  }, [customInvTabs]);
+
+  const handleToggleCustomInvTab = (id: CustomInvTabId) => {
+    if (customInvTabs.includes(id)) {
+      saveCustomInvTabs(customInvTabs.filter((t) => t !== id));
+    } else {
+      saveCustomInvTabs([...customInvTabs, id]);
+    }
+  };
+
+  const handleMoveCustomInvTab = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= customInvTabs.length) return;
+    const next = [...customInvTabs];
+    const [moved] = next.splice(idx, 1);
+    next.splice(target, 0, moved);
+    saveCustomInvTabs(next);
+  };
+
+  const handleReorderFolderTabs = useCallback(
+    (nextFullOrder: ListCatTabId[]) => {
+      const nextCustom = nextFullOrder.filter(
+        (id): id is CustomInvTabId => id !== "all" && VALID_CUSTOM_INV_TAB_SET.has(id)
+      );
+      saveCustomInvTabs(nextCustom);
+    },
+    [saveCustomInvTabs]
+  );
 
   // 客製／特殊備註庫存（非標準品）
   const [customItems, setCustomItems] = useState<CustomInventoryItem[]>([]);
@@ -807,12 +991,12 @@ export function InventoryPanel({
     [items]
   );
 
-  // 分離：主體與彎頭（線架 / 線槽 / 燈槽）vs 獨立配件視角（搭配線架 / 線槽 / 燈槽 / 其他）
+  // 獨立分離：主體／彎頭（線架 / 線槽 / 燈槽）、配件、獨立原料、地板插座、其他／加工
   const mainSections = useMemo(() => {
-    const nonAcc = items.filter((i) => !isAccessoryItem(i));
+    const mainOnly = items.filter((i) => !isRawMaterialItem(i) && !isAccessoryItem(i));
     return MAIN_NATURES.map((nature) => ({
       title: nature,
-      rows: nonAcc
+      rows: mainOnly
         .filter((i) => i.nature === nature)
         .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
     }));
@@ -822,6 +1006,61 @@ export function InventoryPanel({
     () =>
       items
         .filter((i) => isAccessoryItem(i))
+        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
+    [items]
+  );
+
+  const rawMaterialItems = useMemo(
+    () =>
+      items
+        .filter((i) => isRawMaterialItem(i))
+        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
+    [items]
+  );
+
+  const rawMaterialSections = useMemo(() => {
+    const buckets: Array<{
+      key: "線架" | "線槽" | "燈槽" | "板料" | "鋁擠料" | "通用／其他";
+      title: string;
+    }> = [
+      { key: "線架", title: "線架用原料（邊片／用料）" },
+      { key: "線槽", title: "線槽用原料" },
+      { key: "燈槽", title: "燈槽用原料" },
+      { key: "鋁擠料", title: "鋁擠料" },
+      { key: "板料", title: "板料" },
+      { key: "通用／其他", title: "通用／加工原料" },
+    ];
+    return buckets
+      .map((b) => ({
+        key: `raw_${b.key}`,
+        title: b.title,
+        rows: rawMaterialItems
+          .filter((i) => classifyRawMaterialBucket(i) === b.key)
+          .sort((a, bItem) => compareSkuAsc(a.sku, bItem.sku)),
+      }))
+      .filter((s) => s.rows.length > 0);
+  }, [rawMaterialItems]);
+
+  const floorBoxItems = useMemo(
+    () =>
+      items
+        .filter(
+          (i) => !isRawMaterialItem(i) && !isAccessoryItem(i) && (i.nature || "").trim() === "地板插座"
+        )
+        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
+    [items]
+  );
+
+  const otherItems = useMemo(
+    () =>
+      items
+        .filter(
+          (i) =>
+            !isRawMaterialItem(i) &&
+            !isAccessoryItem(i) &&
+            !MAIN_NATURES.includes(i.nature as MainNature) &&
+            (i.nature || "").trim() !== "地板插座"
+        )
         .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
     [items]
   );
@@ -837,7 +1076,9 @@ export function InventoryPanel({
   const lowStockSections = useMemo(() => {
     const sections: Array<{ key: string; title: string; rows: ActiveInventoryItem[] }> = [];
     for (const nature of MAIN_NATURES) {
-      const rows = lowStockItems.filter((i) => !isAccessoryItem(i) && i.nature === nature);
+      const rows = lowStockItems.filter(
+        (i) => !isRawMaterialItem(i) && !isAccessoryItem(i) && i.nature === nature
+      );
       if (rows.length > 0) {
         sections.push({ key: `low_${nature}`, title: nature, rows });
       }
@@ -846,31 +1087,71 @@ export function InventoryPanel({
     if (lowAcc.length > 0) {
       sections.push({ key: "low_配件", title: "配件", rows: lowAcc });
     }
+    const lowRaw = lowStockItems.filter((i) => isRawMaterialItem(i));
+    if (lowRaw.length > 0) {
+      sections.push({ key: "low_原料", title: "原料", rows: lowRaw });
+    }
+    const lowFloor = lowStockItems.filter(
+      (i) => !isRawMaterialItem(i) && !isAccessoryItem(i) && (i.nature || "").trim() === "地板插座"
+    );
+    if (lowFloor.length > 0) {
+      sections.push({ key: "low_地板插座", title: "地板插座", rows: lowFloor });
+    }
+    const lowOther = lowStockItems.filter(
+      (i) =>
+        !isRawMaterialItem(i) &&
+        !isAccessoryItem(i) &&
+        !MAIN_NATURES.includes(i.nature as MainNature) &&
+        (i.nature || "").trim() !== "地板插座"
+    );
+    if (lowOther.length > 0) {
+      sections.push({ key: "low_其他", title: "其他／加工", rows: lowOther });
+    }
     return sections;
   }, [lowStockItems]);
 
-  const inventoryFolderTabs = useMemo<
-    FolderTabItem<"all" | "線架" | "線槽" | "燈槽" | "配件" | "custom" | "low">[]
-  >(() => {
+  const tabCountById = useMemo<Record<CustomInvTabId, number>>(() => {
     const rackCount = mainSections.find((s) => s.title === "線架")?.rows.length ?? 0;
     const trayCount = mainSections.find((s) => s.title === "線槽")?.rows.length ?? 0;
     const lightCount = mainSections.find((s) => s.title === "燈槽")?.rows.length ?? 0;
-    return [
-      { id: "all", label: "全部" },
-      { id: "線架", label: "線架", count: rackCount, dotClass: "bg-[#3B82F6]" },
-      { id: "線槽", label: "線槽", count: trayCount, dotClass: "bg-[#10B981]" },
-      { id: "燈槽", label: "燈槽", count: lightCount, dotClass: "bg-[#F59E0B]" },
-      { id: "配件", label: "配件", count: accessoryItems.length, dotClass: "bg-[#6366F1]" },
-      {
-        id: "custom",
-        label: "客製(特殊品)",
-        mobileLabel: "客製品",
-        count: customItems.length,
-        dotClass: "bg-[#D97706]",
-      },
-      { id: "low", label: "低庫存", count: alertCount, dotClass: "bg-[var(--error)]" },
-    ];
-  }, [mainSections, accessoryItems.length, customItems.length, alertCount]);
+    return {
+      線架: rackCount,
+      線槽: trayCount,
+      燈槽: lightCount,
+      配件: accessoryItems.length,
+      custom: customItems.length,
+      原料: rawMaterialItems.length,
+      low: alertCount,
+      地板插座: floorBoxItems.length,
+      其他: otherItems.length,
+    };
+  }, [
+    mainSections,
+    accessoryItems.length,
+    customItems.length,
+    rawMaterialItems.length,
+    alertCount,
+    floorBoxItems.length,
+    otherItems.length,
+  ]);
+
+  const inventoryFolderTabs = useMemo<FolderTabItem<ListCatTabId>[]>(() => {
+    const defMap = new Map(ALL_CUSTOM_INV_TAB_DEFS.map((d) => [d.id, d]));
+    const customList: FolderTabItem<ListCatTabId>[] = customInvTabs
+      .map((id) => {
+        const def = defMap.get(id);
+        if (!def) return null;
+        return {
+          id: def.id,
+          label: def.label,
+          mobileLabel: def.mobileLabel,
+          count: tabCountById[def.id],
+          dotClass: def.dotClass,
+        };
+      })
+      .filter(Boolean) as FolderTabItem<ListCatTabId>[];
+    return [{ id: "all", label: "全部" }, ...customList];
+  }, [customInvTabs, tabCountById]);
 
   const accessorySections = useMemo(() => {
     const buckets: Array<{ key: "線架" | "線槽" | "燈槽" | "其他"; title: string }> = [
@@ -887,11 +1168,11 @@ export function InventoryPanel({
     }));
   }, [accessoryItems]);
 
-  // 矩陣可用高度快篩選項（依目前材質與表面處理下三大主體實際存在的高度）
+  // 矩陣可用高度快篩選項（依目前材質與表面處理下三大主體實際存在的高度，排除配件與原料）
   const matrixMaterialItems = useMemo(
     () =>
       items.filter((item) => {
-        if (isAccessoryItem(item)) return false;
+        if (isRawMaterialItem(item) || isAccessoryItem(item)) return false;
         if (!MAIN_NATURES.includes(item.nature as (typeof MAIN_NATURES)[number])) return false;
         if (!matchMaterialGroup(item.material, matrixMaterial)) return false;
         if (matrixSurface && (item.surface_treatment || "-") !== matrixSurface) return false;
@@ -2062,6 +2343,21 @@ export function InventoryPanel({
           tabs={inventoryFolderTabs}
           activeTab={listCatTab}
           onSelect={setListCatTab}
+          reorderable
+          lockedTabIds={LOCKED_INV_TAB_IDS}
+          onReorder={handleReorderFolderTabs}
+          touchLongPressMs={2000}
+          trailingAction={
+            <button
+              type="button"
+              onClick={() => setCustomizeTabsOpen(true)}
+              title="自訂顯示頁籤與順序"
+              aria-label="自訂顯示頁籤與順序"
+              className="inline-flex h-7 sm:h-[32px] w-7 sm:w-8 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--card)] text-[var(--primary)] shadow-sm hover:border-[var(--primary)]/60 hover:bg-[var(--site-js1-bg)] transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            </button>
+          }
         >
           {loading ? (
             <div className="flex items-center justify-center py-14 text-xs text-[var(--muted-foreground)]">
@@ -2101,13 +2397,26 @@ export function InventoryPanel({
               {customItems.length > 0 &&
                 mainSections.every((s) => s.rows.length === 0) &&
                 accessoryItems.length === 0 &&
+                rawMaterialItems.length === 0 &&
+                floorBoxItems.length === 0 &&
+                otherItems.length === 0 &&
                 renderCustomSectionCard("list_custom_top")}
               {mainSections.map((sec) =>
                 renderSectionCard(`list_${sec.title}`, sec.title, sec.rows)
               )}
               {renderSectionCard("list_配件", "配件", accessoryItems)}
+              {rawMaterialItems.length > 0 &&
+                renderSectionCard("list_原料", "原料", rawMaterialItems)}
+              {floorBoxItems.length > 0 &&
+                renderSectionCard("list_地板插座", "地板插座", floorBoxItems)}
+              {otherItems.length > 0 &&
+                renderSectionCard("list_其他", "其他／加工", otherItems)}
               {customItems.length > 0 &&
-                (mainSections.some((s) => s.rows.length > 0) || accessoryItems.length > 0) &&
+                (mainSections.some((s) => s.rows.length > 0) ||
+                  accessoryItems.length > 0 ||
+                  rawMaterialItems.length > 0 ||
+                  floorBoxItems.length > 0 ||
+                  otherItems.length > 0) &&
                 renderCustomSectionCard("list_custom")}
             </div>
           ) : listCatTab === "配件" ? (
@@ -2115,6 +2424,25 @@ export function InventoryPanel({
               {accessorySections.map((sec) =>
                 renderSectionCard(`acc_${sec.title}`, sec.title, sec.rows)
               )}
+            </div>
+          ) : listCatTab === "原料" ? (
+            rawMaterialSections.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-14 text-xs text-[var(--muted-foreground)]">
+                <Package className="h-7 w-7 opacity-40" />
+                <span>尚無在庫原料品項</span>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {rawMaterialSections.map((sec) => renderSectionCard(sec.key, sec.title, sec.rows))}
+              </div>
+            )
+          ) : listCatTab === "地板插座" ? (
+            <div className="space-y-3">
+              {renderSectionCard("list_地板插座", "地板插座", floorBoxItems)}
+            </div>
+          ) : listCatTab === "其他" ? (
+            <div className="space-y-3">
+              {renderSectionCard("list_其他", "其他／加工", otherItems)}
             </div>
           ) : (
             <div className="space-y-3">
@@ -3188,6 +3516,178 @@ export function InventoryPanel({
               {addCustomError}
             </div>
           )}
+        </div>
+      </SafeFormModal>
+
+      {/* 自訂廠房庫存顯示頁籤與順序彈窗 */}
+      <SafeFormModal
+        open={customizeTabsOpen}
+        title="自訂廠房庫存頁籤"
+        isDirty={false}
+        onClose={() => setCustomizeTabsOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-between gap-2">
+            <div>
+              {isCustomInvTabsModified && (
+                <button
+                  type="button"
+                  onClick={() => saveCustomInvTabs(DEFAULT_CUSTOM_INV_TABS)}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  恢復預設
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setCustomizeTabsOpen(false)}
+              className="whitespace-nowrap rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-semibold text-[var(--primary-foreground)]"
+            >
+              完成
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="rounded-lg border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)]/70 px-3 py-2 text-[11px] leading-relaxed text-[var(--site-js1-text)]">
+            可依個人工作需求自由增減顯示的頁籤（依個人帳號存在本機）。在頁籤列上亦可直接調整順序：
+            <strong>電腦滑鼠按住拖曳</strong>，<strong>平板／手機手指長按 2 秒後拖曳</strong>。
+          </div>
+
+          {/* 目前顯示中的頁籤 */}
+          <div className="space-y-1.5">
+            <div className="font-bold text-[var(--foreground)]">
+              目前顯示的頁籤（共 {customInvTabs.length + 1} 個）
+            </div>
+            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--secondary)]/60">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="h-2 w-2 rounded-full bg-[var(--primary)] shrink-0" />
+                  <span className="font-bold text-[var(--foreground)]">全部</span>
+                  <span className="text-[10.5px] text-[var(--muted-foreground)] truncate">
+                    顯示全廠所有在庫分類
+                  </span>
+                </div>
+                <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[10px] font-semibold text-[var(--muted-foreground)]">
+                  固定最左側
+                </span>
+              </div>
+
+              {customInvTabs.map((id, idx) => {
+                const def = ALL_CUSTOM_INV_TAB_DEFS.find((d) => d.id === id);
+                if (!def) return null;
+                return (
+                  <div
+                    key={id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 bg-[var(--card)]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${def.dotClass}`} />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-bold text-[var(--foreground)]">{def.label}</span>
+                          <span className="rounded-full bg-[var(--secondary)] px-1.5 py-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                            {tabCountById[id]}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-[var(--muted-foreground)] truncate">
+                          {def.description}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        onClick={() => handleMoveCustomInvTab(idx, -1)}
+                        aria-label={`將 ${def.label} 往前移`}
+                        title="往前移"
+                        className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === customInvTabs.length - 1}
+                        onClick={() => handleMoveCustomInvTab(idx, 1)}
+                        aria-label={`將 ${def.label} 往後移`}
+                        title="往後移"
+                        className="rounded border border-[var(--border)] bg-[var(--background)] p-1 text-[var(--muted-foreground)] hover:text-[var(--foreground)] disabled:opacity-30"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCustomInvTab(id)}
+                        aria-label={`隱藏 ${def.label}`}
+                        title="隱藏此頁籤"
+                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[10.5px] font-semibold text-[var(--muted-foreground)] hover:border-[var(--error)]/60 hover:text-[var(--error)]"
+                      >
+                        隱藏
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {customInvTabs.length === 0 && (
+                <div className="px-3 py-3 text-center text-[11px] text-[var(--muted-foreground)]">
+                  目前僅顯示「全部」，可由下方加入常用分類頁籤
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 尚未顯示的可新增頁籤 */}
+          <div className="space-y-1.5">
+            <div className="font-bold text-[var(--foreground)]">可新增的分類頁籤</div>
+            {(() => {
+              const hiddenDefs = ALL_CUSTOM_INV_TAB_DEFS.filter(
+                (d) => !customInvTabs.includes(d.id)
+              );
+              if (hiddenDefs.length === 0) {
+                return (
+                  <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--background)] px-3 py-3 text-center text-[11px] text-[var(--muted-foreground)]">
+                    所有分類頁籤皆已加入顯示
+                  </div>
+                );
+              }
+              return (
+                <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--background)] overflow-hidden">
+                  {hiddenDefs.map((def) => (
+                    <div
+                      key={def.id}
+                      className="flex items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`h-2 w-2 rounded-full shrink-0 ${def.dotClass}`} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-[var(--foreground)]">{def.label}</span>
+                            <span className="rounded-full bg-[var(--card)] border border-[var(--border)] px-1.5 py-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                              {tabCountById[def.id]}
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] text-[var(--muted-foreground)] truncate">
+                            {def.description}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCustomInvTab(def.id)}
+                        className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--primary)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--site-js1-bg)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        加入
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
         </div>
       </SafeFormModal>
 

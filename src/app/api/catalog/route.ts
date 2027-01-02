@@ -8,6 +8,15 @@ const SELECT_COLUMNS =
   "id, sku, nature, attribute, material, product_category, w1_label, w1_mm, w2_label, w2_mm, w3_label, w3_mm, h_label, h_mm, form_type, body_structure, cover_option, rung_spacing, body_thickness, body_thickness_mm, attachment, attach_thickness, attach_thick_mm, surface_treatment, spec_summary, is_stockable, is_disabled, default_supplier, unit";
 
 const ALL_NATURES_FALLBACK = ["通用", "線槽", "線架", "燈槽", "原料", "地板插座", "其他"];
+const RAW_MATERIAL_OR_FILTER = "nature.eq.原料,attribute.in.(原料,鋁擠料,鋁擠原料,板料,邊片)";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function applyNatureFilter(query: any, nature: string) {
+  if (nature === "原料") {
+    return query.or(RAW_MATERIAL_OR_FILTER);
+  }
+  return query.eq("nature", nature);
+}
 
 function getSurfacePriority(
   item: Pick<CatalogItem, "surface_treatment" | "spec_summary">
@@ -155,8 +164,8 @@ export async function GET(req: NextRequest) {
           prefixQ = prefixQ.eq("is_stockable", true);
         }
         if (nature && nature !== "ALL") {
-          exactQ = exactQ.eq("nature", nature);
-          prefixQ = prefixQ.eq("nature", nature);
+          exactQ = applyNatureFilter(exactQ, nature);
+          prefixQ = applyNatureFilter(prefixQ, nature);
         }
         if (attribute && attribute !== "ALL") {
           exactQ = exactQ.eq("attribute", attribute);
@@ -187,7 +196,7 @@ export async function GET(req: NextRequest) {
           .limit(fetchPool);
 
         if (stockableOnly) fuzzyQ = fuzzyQ.eq("is_stockable", true);
-        if (nature && nature !== "ALL") fuzzyQ = fuzzyQ.eq("nature", nature);
+        if (nature && nature !== "ALL") fuzzyQ = applyNatureFilter(fuzzyQ, nature);
         if (attribute && attribute !== "ALL") fuzzyQ = fuzzyQ.eq("attribute", attribute);
         for (const tok of q.split(/\s+/).filter(Boolean)) {
           const escapedTok = tok.replace(/[%_]/g, "\\$&");
@@ -271,9 +280,12 @@ export async function GET(req: NextRequest) {
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
       if (q) {
-        const { count: totalCount, error: countErr } = await applyCommonFilters(
-          supabase.from("product_catalog").select("id", { count: "exact", head: true })
-        ).eq("nature", nature);
+        const { count: totalCount, error: countErr } = await applyNatureFilter(
+          applyCommonFilters(
+            supabase.from("product_catalog").select("id", { count: "exact", head: true })
+          ),
+          nature
+        );
 
         if (countErr) {
           return NextResponse.json(
@@ -293,10 +305,12 @@ export async function GET(req: NextRequest) {
         const total = totalCount ?? 0;
         // 總筆數適中（<= 800）時全量撈出跨頁統一依表面處理排序；超過 800 筆直接資料庫分頁，避免第 11 頁起空白
         if (total > 0 && total <= 800) {
-          const { data, error } = await applyCommonFilters(
-            supabase.from("product_catalog").select(SELECT_COLUMNS)
+          const { data, error } = await applyNatureFilter(
+            applyCommonFilters(
+              supabase.from("product_catalog").select(SELECT_COLUMNS)
+            ),
+            nature
           )
-            .eq("nature", nature)
             .order("sku", { ascending: true })
             .limit(800);
 
@@ -329,10 +343,12 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      const { data, count, error } = await applyCommonFilters(
-        supabase.from("product_catalog").select(SELECT_COLUMNS, { count: "exact" })
+      const { data, count, error } = await applyNatureFilter(
+        applyCommonFilters(
+          supabase.from("product_catalog").select(SELECT_COLUMNS, { count: "exact" })
+        ),
+        nature
       )
-        .eq("nature", nature)
         .order("sku", { ascending: true })
         .range(from, to);
 
@@ -355,10 +371,12 @@ export async function GET(req: NextRequest) {
         compareCatalogForQuery(a, b, upperCode)
       );
       if (page === 1 && upperCode) {
-        const { data: exactHit } = await applyCommonFilters(
-          supabase.from("product_catalog").select(SELECT_COLUMNS)
+        const { data: exactHit } = await applyNatureFilter(
+          applyCommonFilters(
+            supabase.from("product_catalog").select(SELECT_COLUMNS)
+          ),
+          nature
         )
-          .eq("nature", nature)
           .ilike("sku", escapedCode)
           .limit(5);
         if (exactHit && exactHit.length > 0) {
