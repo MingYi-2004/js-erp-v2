@@ -85,8 +85,9 @@ export function isDefaultJs1Product(item: {
     return true;
   }
 
-  // 2~4. 線槽 且材質為 黑鐵（鐵製）／鍍鋅鋼板（鍍鋅製）／不鏽鋼（不鏽鋼製）
-  const isTrunking = nature === "線槽" || (!nature && spec.includes("線槽"));
+  // 2~4. 線槽 且材質為 黑鐵（鐵製）／鍍鋅鋼板（鍍鋅製）／不鏽鋼（不鏽鋼製）；排除「擠型線槽（=燈槽）」
+  const isTrunking =
+    nature === "線槽" || (!nature && spec.includes("線槽") && !spec.includes("擠型線槽"));
   if (isTrunking) {
     if (
       mat === "鐵製" ||
@@ -268,6 +269,8 @@ export interface ActiveInventoryItem {
   po_order_count?: number;
   reserved_order_count?: number;
   paired_cover_skus?: string[];
+  /** 僅板料拆列時填入標準化尺寸標籤（如 "1250W×3000L"、"600W×1250L"） */
+  sheet_size?: string;
   total_on_hand: number;
   safety_stock: number;
   reserved_qty: number;

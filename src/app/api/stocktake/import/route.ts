@@ -3,6 +3,7 @@ import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/se
 import { requireStaff } from "@/lib/serverAuth";
 import { getBomMap } from "@/lib/bom";
 import { buildCustomInventoryDedupKey } from "@/lib/stocktakeNote";
+import { isSheetCatalogItem, parseSheetSize } from "@/lib/sheetSize";
 import { recordAuditLog } from "@/lib/auditLog";
 import type {
   CustomInventoryItem,
@@ -12,7 +13,20 @@ import type {
 
 interface ImportRowInput {
   sku: string;
+  color_code?: string;
   site_quantities: Record<string, number | null>;
+}
+
+function extractSheetSizeFromRemark(raw: string | null | undefined): string {
+  const segs = (raw || "")
+    .split(/[｜|；;]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const seg of segs) {
+    const parsed = parseSheetSize(seg);
+    if (parsed) return parsed.label;
+  }
+  return "";
 }
 
 interface CustomImportRowInput {
@@ -151,7 +165,6 @@ export async function POST(req: NextRequest) {
               .from("inventory_balances")
               .select("*")
               .eq("stock_condition", "成品")
-              .eq("color_code", "無")
               .in("sku", chunk),
           ]);
           if (catChunk.error) throw new Error(catChunk.error.message);
@@ -178,12 +191,16 @@ export async function POST(req: NextRequest) {
     const catalogMap = new Map(catalogRows.map((c) => [c.sku.trim(), c]));
     const currentQtyMap = new Map<string, number>();
     for (const b of balanceRows) {
-      const key = `${b.sku}::${b.site_code}`;
+      const cCode = (b.color_code || "無").trim() || "無";
+      const key = `${b.sku}::${b.site_code}::${cCode}`;
       currentQtyMap.set(key, (currentQtyMap.get(key) ?? 0) + (b.on_hand_qty ?? 0));
     }
 
     const unknownSkus: string[] = [];
-    const targetBySkuSite = new Map<string, { sku: string; site_code: string; qty: number }>();
+    const targetBySkuSite = new Map<
+      string,
+      { sku: string; site_code: string; color_code: string; qty: number }
+    >();
     const matchedSkuSet = new Set<string>();
     let expandedBomKitCount = 0;
     let skippedBlankCount = 0;
@@ -197,6 +214,7 @@ export async function POST(req: NextRequest) {
         continue;
       }
       matchedSkuSet.add(sku);
+      const rowColorCode = (r.color_code || "無").trim() || "無";
 
       const bomChildren = bomMap.get(sku);
       const isBomKit = Boolean(bomChildren && bomChildren.length > 0);
@@ -223,12 +241,13 @@ export async function POST(req: NextRequest) {
           if (targetQty > 0) {
             kitExpandedThisRow = true;
             for (const c of bomChildren) {
-              const childKey = `${c.child_sku}::${siteCode}`;
+              const childKey = `${c.child_sku}::${siteCode}::無`;
               const prev = targetBySkuSite.get(childKey);
               const addVal = targetQty * c.qty_per_unit;
               targetBySkuSite.set(childKey, {
                 sku: c.child_sku,
                 site_code: siteCode,
+                color_code: "無",
                 qty: (prev?.qty ?? 0) + addVal,
               });
             }
@@ -236,11 +255,12 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        const key = `${sku}::${siteCode}`;
+        const key = `${sku}::${siteCode}::${rowColorCode}`;
         const prev = targetBySkuSite.get(key);
         targetBySkuSite.set(key, {
           sku,
           site_code: siteCode,
+          color_code: rowColorCode,
           qty: (prev?.qty ?? 0) + targetQty,
         });
       }
@@ -250,35 +270,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const changes: Array<{
-      sku: string;
-      spec_summary: string;
-      site_code: string;
-      current_qty: number;
-      target_qty: number;
-      delta_qty: number;
-    }> = [];
-    let unchangedCellCount = 0;
-
-    for (const [key, entry] of targetBySkuSite.entries()) {
-      const currentQty = currentQtyMap.get(key) ?? 0;
-      const delta = entry.qty - currentQty;
-      if (delta === 0) {
-        unchangedCellCount += 1;
-        continue;
-      }
-      const cat = catalogMap.get(entry.sku);
-      changes.push({
-        sku: entry.sku,
-        spec_summary: cat?.spec_summary || entry.sku,
-        site_code: entry.site_code,
-        current_qty: currentQty,
-        target_qty: entry.qty,
-        delta_qty: delta,
-      });
-    }
-
-    // 2. 客製／特殊備註品與未建檔臨時新品：依 dedup_key 聚合並比對現有 custom_inventory_items
+    // 2. 客製／特殊備註品與未建檔臨時新品：
+    //    若為「板料」且備註為合法 W×L 尺寸（如 1250W×3000L、600W×1250L），自動導回正式板料分尺寸庫存（inventory_balances）
     interface AggregatedCustomItem {
       dedup_key: string;
       item_kind: "remark_variant" | "unlisted";
@@ -304,6 +297,39 @@ export async function POST(req: NextRequest) {
       if (itemKind === "remark_variant" && (!baseSku || !(raw.remark_label || "").trim())) {
         continue;
       }
+
+      if (
+        itemKind === "remark_variant" &&
+        baseSku &&
+        cat &&
+        isSheetCatalogItem({
+          attribute: cat.attribute,
+          nature: cat.nature,
+          spec_summary: cat.spec_summary,
+        })
+      ) {
+        const sheetDim = extractSheetSizeFromRemark(raw.remark_label);
+        if (sheetDim) {
+          matchedSkuSet.add(baseSku);
+          for (const [siteRaw, val] of Object.entries(raw.site_quantities ?? {})) {
+            const sc = siteRaw.trim().toUpperCase();
+            if (!sc || val === null || val === undefined || Number.isNaN(Number(val))) {
+              continue;
+            }
+            const n = Math.max(0, Math.round(Number(val)));
+            const key = `${baseSku}::${sc}::${sheetDim}`;
+            const prev = targetBySkuSite.get(key);
+            targetBySkuSite.set(key, {
+              sku: baseSku,
+              site_code: sc,
+              color_code: sheetDim,
+              qty: (prev?.qty ?? 0) + n,
+            });
+          }
+          continue;
+        }
+      }
+
       const { dedupKey, remarkLabel, remarkKey } = buildCustomInventoryDedupKey({
         itemKind,
         baseSku,
@@ -339,6 +365,38 @@ export async function POST(req: NextRequest) {
         const n = Math.max(0, Math.round(Number(val)));
         agg.site_quantities[sc] = (agg.site_quantities[sc] ?? 0) + n;
       }
+    }
+
+    const changes: Array<{
+      sku: string;
+      spec_summary: string;
+      site_code: string;
+      color_code: string;
+      current_qty: number;
+      target_qty: number;
+      delta_qty: number;
+    }> = [];
+    let unchangedCellCount = 0;
+
+    for (const [key, entry] of targetBySkuSite.entries()) {
+      const currentQty = currentQtyMap.get(key) ?? 0;
+      const delta = entry.qty - currentQty;
+      if (delta === 0) {
+        unchangedCellCount += 1;
+        continue;
+      }
+      const cat = catalogMap.get(entry.sku);
+      const baseSpec = cat?.spec_summary || entry.sku;
+      changes.push({
+        sku: entry.sku,
+        spec_summary:
+          entry.color_code !== "無" ? `${baseSpec} [${entry.color_code}]` : baseSpec,
+        site_code: entry.site_code,
+        color_code: entry.color_code,
+        current_qty: currentQty,
+        target_qty: entry.qty,
+        delta_qty: delta,
+      });
     }
 
     const customItemsToProcess = Array.from(customAggMap.values());
@@ -444,12 +502,16 @@ export async function POST(req: NextRequest) {
             p_delta_qty: ch.delta_qty,
             p_operator_name: userName,
             p_stock_condition: "成品",
-            p_color_code: "無",
+            p_color_code: ch.color_code,
             p_ref_type: "AUDIT",
             p_ref_id: sessionId,
-            p_note: `${noteText}：${ch.current_qty} → ${ch.target_qty}`,
+            p_note: `${noteText}${
+              ch.color_code !== "無" ? ` [${ch.color_code}]` : ""
+            }：${ch.current_qty} → ${ch.target_qty}`,
             p_idempotency_key: idemPrefix
-              ? `${idemPrefix}_${ch.site_code}_${ch.sku}`
+              ? `${idemPrefix}_${ch.site_code}_${ch.sku}${
+                  ch.color_code !== "無" ? `_${ch.color_code}` : ""
+                }`
               : null,
           })
         )

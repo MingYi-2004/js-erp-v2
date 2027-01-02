@@ -28,6 +28,11 @@ import { NoticeDialog } from "@/components/NoticeDialog";
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import {
+  compareSheetSizeLabel,
+  isStandardSheetSize,
+  parseSheetSize,
+} from "@/lib/sheetSize";
+import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
@@ -215,6 +220,7 @@ function matchMatrixSub(item: ActiveInventoryItem, nature: MainNature, sub: stri
 
 interface InventoryPanelProps {
   selectedSku: string | null;
+  selectedSheetSize?: string | null;
   linkedHighlightSkus?: string[];
   canStockTx?: boolean;
   canApproveAudit?: boolean;
@@ -223,18 +229,24 @@ interface InventoryPanelProps {
   onSelectInventoryItem: (item: ActiveInventoryItem) => void;
   onFocusScheduleOrders?: (item: ActiveInventoryItem) => void;
   onFocusReservations?: (item: ActiveInventoryItem) => void;
-  onOpenStockAction: (sku?: string, spec?: string) => void;
+  onOpenStockAction: (sku?: string, spec?: string, sheetSize?: string) => void;
   onAuditReviewed?: () => void;
   refreshSignal: number;
 }
 
-/** 嚴格 0→9 再 A→Z 排列 */
+/** 嚴格 0→9 再 A→Z 排列（同板料產編依整板→餘料排序） */
 function compareSkuAsc(a: string, b: string): number {
   const ua = (a || "").toUpperCase();
   const ub = (b || "").toUpperCase();
   if (ua < ub) return -1;
   if (ua > ub) return 1;
   return 0;
+}
+
+function compareInventoryRow(a: ActiveInventoryItem, b: ActiveInventoryItem): number {
+  const skuCmp = compareSkuAsc(a.sku, b.sku);
+  if (skuCmp !== 0) return skuCmp;
+  return compareSheetSizeLabel(a.sheet_size || "", b.sheet_size || "");
 }
 
 function parseNumericPrefix(label: string): number {
@@ -292,15 +304,18 @@ function classifyRawMaterialBucket(
 }
 
 function classifyAccessoryBucket(item: ActiveInventoryItem): "線架" | "線槽" | "燈槽" | "其他" {
-  const hay = `${item.nature} ${item.spec_summary}`;
-  if (item.nature === "線架" || hay.includes("線架")) return "線架";
-  if (item.nature === "線槽" || hay.includes("線槽")) return "線槽";
-  if (item.nature === "燈槽" || hay.includes("燈槽")) return "燈槽";
+  const nat = (item.nature || "").trim();
+  const spec = (item.spec_summary || "").trim();
+  // 「擠型線槽用」等同燈槽／燈槽用，因字面含「線槽」必須優先判斷歸屬燈槽
+  if (nat === "燈槽" || spec.includes("燈槽") || spec.includes("擠型線槽")) return "燈槽";
+  if (nat === "線架" || spec.includes("線架")) return "線架";
+  if (nat === "線槽" || spec.includes("線槽")) return "線槽";
   return "其他";
 }
 
 export function InventoryPanel({
   selectedSku,
+  selectedSheetSize = null,
   linkedHighlightSkus = [],
   canStockTx = true,
   canApproveAudit = false,
@@ -1014,7 +1029,7 @@ export function InventoryPanel({
     () =>
       items
         .filter((i) => isRawMaterialItem(i))
-        .sort((a, b) => compareSkuAsc(a.sku, b.sku)),
+        .sort(compareInventoryRow),
     [items]
   );
 
@@ -1036,7 +1051,7 @@ export function InventoryPanel({
         title: b.title,
         rows: rawMaterialItems
           .filter((i) => classifyRawMaterialBucket(i) === b.key)
-          .sort((a, bItem) => compareSkuAsc(a.sku, bItem.sku)),
+          .sort(compareInventoryRow),
       }))
       .filter((s) => s.rows.length > 0);
   }, [rawMaterialItems]);
@@ -1408,13 +1423,18 @@ export function InventoryPanel({
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
                 {rows.map((item) => {
-                  const selected = selectedSku === item.sku;
+                  const rowKey = item.sheet_size ? `${item.sku}__${item.sheet_size}` : item.sku;
+                  const selected =
+                    selectedSku === item.sku &&
+                    (!selectedSheetSize || !item.sheet_size || selectedSheetSize === item.sheet_size);
                   const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
                   const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
                   const isPairedCoverHighlight = !selected && pairedCoverSkuSet.has(item.sku);
+                  const sheetDim = item.sheet_size ? parseSheetSize(item.sheet_size) : null;
+                  const sheetIsStd = sheetDim ? isStandardSheetSize(sheetDim.label) : false;
                   return (
                     <tr
-                      key={item.sku}
+                      key={rowKey}
                       onClick={() => onSelectInventoryItem(item)}
                       className={`cursor-pointer transition-colors ${
                         isLinkedHighlight
@@ -1434,6 +1454,17 @@ export function InventoryPanel({
                           <span className="truncate" title={item.spec_summary}>
                             {item.spec_summary}
                           </span>
+                          {sheetDim && (
+                            <span
+                              className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none ${
+                                sheetIsStd
+                                  ? "border-teal-300 bg-teal-50 text-teal-800"
+                                  : "border-amber-300 bg-amber-50 text-amber-900"
+                              }`}
+                            >
+                              {sheetIsStd ? "整板" : "餘料"} {sheetDim.label}
+                            </span>
+                          )}
                           {isPairedHighlight ? (
                             <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
                               同單配套
@@ -1542,7 +1573,7 @@ export function InventoryPanel({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onOpenStockAction(item.sku, item.spec_summary);
+                              onOpenStockAction(item.sku, item.spec_summary, item.sheet_size);
                             }}
                             className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] font-medium hover:bg-[var(--secondary)]"
                           >
@@ -1562,13 +1593,18 @@ export function InventoryPanel({
           {/* 手機端簡潔卡片 */}
           <div className="md:hidden p-2.5 space-y-2">
             {rows.map((item) => {
-              const selected = selectedSku === item.sku;
+              const rowKey = item.sheet_size ? `${item.sku}__${item.sheet_size}` : item.sku;
+              const selected =
+                selectedSku === item.sku &&
+                (!selectedSheetSize || !item.sheet_size || selectedSheetSize === item.sheet_size);
               const isLinkedHighlight = linkedHighlightSkus.includes(item.sku);
               const isPairedHighlight = isLinkedHighlight && linkedHighlightSkus.length > 1;
               const isPairedCoverHighlight = !selected && pairedCoverSkuSet.has(item.sku);
+              const sheetDim = item.sheet_size ? parseSheetSize(item.sheet_size) : null;
+              const sheetIsStd = sheetDim ? isStandardSheetSize(sheetDim.label) : false;
               return (
                 <div
-                  key={item.sku}
+                  key={rowKey}
                   data-keep-selection="true"
                   onClick={() => onSelectInventoryItem(item)}
                   className={`rounded-xl border p-2.5 space-y-2 transition-colors ${
@@ -1596,6 +1632,17 @@ export function InventoryPanel({
                         <span className="font-mono text-xs font-bold text-[var(--foreground)]">
                           {item.sku}
                         </span>
+                        {sheetDim && (
+                          <span
+                            className={`inline-flex items-center rounded border px-1.5 py-0 font-mono text-[10px] font-bold whitespace-nowrap ${
+                              sheetIsStd
+                                ? "border-teal-300 bg-teal-50 text-teal-800"
+                                : "border-amber-300 bg-amber-50 text-amber-900"
+                            }`}
+                          >
+                            {sheetIsStd ? "整板" : "餘料"} {sheetDim.label}
+                          </span>
+                        )}
                         {item.reserved_qty > 0 && (
                           <button
                             type="button"
@@ -1655,7 +1702,7 @@ export function InventoryPanel({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onOpenStockAction(item.sku, item.spec_summary);
+                          onOpenStockAction(item.sku, item.spec_summary, item.sheet_size);
                         }}
                         className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold"
                       >
@@ -2257,6 +2304,23 @@ export function InventoryPanel({
                           {getSiteLabel(a.site_code, activeSites)}
                         </span>
                         <span className="font-mono font-bold text-[var(--foreground)]">{a.sku}</span>
+                        {a.color_code && a.color_code !== "無" && (() => {
+                          const pDim = parseSheetSize(a.color_code);
+                          const isStd = pDim ? isStandardSheetSize(pDim.label) : false;
+                          return (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                pDim
+                                  ? isStd
+                                    ? "border-teal-300 bg-teal-50 text-teal-800"
+                                    : "border-amber-300 bg-amber-50 text-amber-900"
+                                  : "border-[var(--border)] bg-[var(--secondary)] text-[var(--foreground)]"
+                              }`}
+                            >
+                              {pDim ? `${isStd ? "整板" : "餘料"} ${pDim.label}` : a.color_code}
+                            </span>
+                          );
+                        })()}
                         <span
                           className={`text-[11px] font-bold ${
                             a.status === "待審核"

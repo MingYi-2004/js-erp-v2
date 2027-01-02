@@ -7,6 +7,11 @@ import {
   requireStaffPerm,
 } from "@/lib/serverAuth";
 import { getBodyToCoverMap, getBomComponents, getBomMap, getBomParentsForChild } from "@/lib/bom";
+import {
+  compareSheetSizeLabel,
+  isSheetCatalogItem,
+  parseSheetSize,
+} from "@/lib/sheetSize";
 import type {
   ActiveInventoryItem,
   BomComponentInfo,
@@ -166,7 +171,7 @@ export async function GET(req: NextRequest) {
         new Set([singleSku, ...parentLinks.map((p) => p.parent_sku)])
       );
 
-      const [balRes, resRes, poRes, customVarRes] = await Promise.all([
+      const [balRes, resRes, poRes, customVarRes, catSelfRes] = await Promise.all([
         supabase.from("inventory_balances").select("*").in("sku", querySkusWithParents),
         supabase
           .from("reservations")
@@ -188,6 +193,11 @@ export async function GET(req: NextRequest) {
           .eq("base_sku", singleSku)
           .gt("total_qty", 0)
           .order("remark_label", { ascending: true }),
+        supabase
+          .from("product_catalog")
+          .select("nature, attribute, material, spec_summary, unit")
+          .eq("sku", singleSku)
+          .maybeSingle(),
       ]);
 
       const rawBalances = (balRes.data ?? []) as InventoryBalanceRow[];
@@ -300,6 +310,7 @@ export async function GET(req: NextRequest) {
 
       return NextResponse.json({
         sku: singleSku,
+        catalog_meta: catSelfRes.data ?? null,
         js1_qty: js1,
         jsh_qty: jsh,
         w3_qty: w3,
@@ -528,6 +539,125 @@ export async function GET(req: NextRequest) {
       if (hiddenSet.has(nature)) continue;
 
       const skuBalances = balBySku.get(sku) ?? [];
+      const specSummary = String(cat.spec_summary || "");
+      const attributeStr = String(cat.attribute || "");
+      const isSheetSku = isSheetCatalogItem({
+        attribute: attributeStr,
+        nature,
+        spec_summary: specSummary,
+      });
+
+      // 板料：依 W×L 尺寸（存于 color_code）拆列呈現，整板（1250×3000 / 1525×3000）排前、加工餘料排後
+      if (isSheetSku) {
+        const bySize = new Map<string, InventoryBalanceRow[]>();
+        for (const b of skuBalances) {
+          const parsed = parseSheetSize(b.color_code);
+          const sizeKey = parsed ? parsed.label : "";
+          const list = bySize.get(sizeKey) ?? [];
+          list.push(b);
+          bySize.set(sizeKey, list);
+        }
+
+        const activeSizeEntries = Array.from(bySize.entries())
+          .filter(([, rows]) =>
+            rows.some((b) => (b.on_hand_qty || 0) !== 0 || (b.safety_stock || 0) > 0)
+          )
+          .sort(([a], [b]) => compareSheetSizeLabel(a, b));
+
+        if (activeSizeEntries.length > 0) {
+          activeSizeEntries.forEach(([sizeKey, sizeBals], sizeIdx) => {
+            const siteQuantities: Record<string, number> = {};
+            let safety = 0;
+            let totalOnHand = 0;
+            for (const b of sizeBals) {
+              siteQuantities[b.site_code] = (siteQuantities[b.site_code] ?? 0) + b.on_hand_qty;
+              totalOnHand += b.on_hand_qty;
+              if (b.safety_stock > safety) safety = b.safety_stock;
+            }
+            const siteResMap = sizeIdx === 0 ? (resBySkuSite.get(sku) ?? {}) : {};
+            const siteAvailableQuantities: Record<string, number> = {};
+            const allRowSites = new Set<string>([
+              "JS1",
+              "JSH",
+              "W3",
+              ...Object.keys(siteQuantities),
+              ...Object.keys(siteResMap),
+            ]);
+            for (const sc of allRowSites) {
+              siteAvailableQuantities[sc] = (siteQuantities[sc] ?? 0) - (siteResMap[sc] ?? 0);
+            }
+            const js1 = siteQuantities.JS1 ?? 0;
+            const jsh = siteQuantities.JSH ?? 0;
+            const w3 = siteQuantities.W3 ?? 0;
+
+            if (
+              siteFilter &&
+              (siteQuantities[siteFilter] ?? 0) === 0 &&
+              (siteAvailableQuantities[siteFilter] ?? 0) === 0
+            ) {
+              return;
+            }
+
+            const reservedQty = sizeIdx === 0 ? (resBySku.get(sku) ?? 0) : 0;
+            const availableQty = totalOnHand - reservedQty;
+
+            let alertLevel: "red" | "yellow" | "ok" = "ok";
+            if (totalOnHand < 0 || (safety > 0 && totalOnHand < safety)) {
+              alertLevel = "red";
+            } else if (availableQty < 0 || (safety > 0 && availableQty < safety)) {
+              alertLevel = "yellow";
+            }
+
+            if (alertOnly && alertLevel === "ok") return;
+
+            if (q) {
+              const hay = `${sku} ${specSummary} ${nature} ${sizeKey} 餘料 整板`.toLowerCase();
+              const tokens = q.split(/\s+/).filter(Boolean);
+              if (!tokens.every((t) => hay.includes(t))) return;
+            }
+
+            items.push({
+              sku,
+              nature,
+              attribute: attributeStr,
+              material: String(cat.material || ""),
+              w1_label: String(cat.w1_label || ""),
+              w1_mm: (cat.w1_mm as number | null) ?? null,
+              h_label: String(cat.h_label || ""),
+              form_type: String(cat.form_type || ""),
+              body_structure: String(cat.body_structure || ""),
+              cover_option: String(cat.cover_option || ""),
+              rung_spacing: String(cat.rung_spacing || ""),
+              surface_treatment: String(cat.surface_treatment || "-"),
+              body_thickness: String(cat.body_thickness || ""),
+              spec_summary: specSummary,
+              unit: String(cat.unit || "片"),
+              default_supplier: (cat.default_supplier as string | null) ?? null,
+              js1_qty: js1,
+              jsh_qty: jsh,
+              w3_qty: w3,
+              site_quantities: siteQuantities,
+              site_available_quantities: siteAvailableQuantities,
+              site_sched_quantities: sizeIdx === 0 ? (schedBySkuSite.get(sku) ?? {}) : {},
+              js1_sched_qty: sizeIdx === 0 ? (js1SchedBySku.get(sku) ?? 0) : 0,
+              jsh_sched_qty: sizeIdx === 0 ? (jshSchedBySku.get(sku) ?? 0) : 0,
+              in_transit_qty: sizeIdx === 0 ? (poBySku.get(sku) ?? 0) : 0,
+              sched_order_count: sizeIdx === 0 ? (schedCountBySku.get(sku) ?? 0) : 0,
+              po_order_count: sizeIdx === 0 ? (poCountBySku.get(sku) ?? 0) : 0,
+              reserved_order_count: sizeIdx === 0 ? (resCountBySku.get(sku) ?? 0) : 0,
+              ...(sizeKey ? { sheet_size: sizeKey } : {}),
+              total_on_hand: totalOnHand,
+              safety_stock: safety,
+              reserved_qty: reservedQty,
+              available_qty: availableQty,
+              alert_level: alertLevel,
+              balances: sizeBals,
+            });
+          });
+          continue;
+        }
+      }
+
       const siteQuantities: Record<string, number> = {};
       let safety = 0;
       let totalOnHand = 0;
@@ -579,7 +709,6 @@ export async function GET(req: NextRequest) {
 
       if (alertOnly && alertLevel === "ok") continue;
 
-      const specSummary = String(cat.spec_summary || "");
       if (q) {
         const hay = `${sku} ${specSummary} ${nature}`.toLowerCase();
         const tokens = q.split(/\s+/).filter(Boolean);
@@ -589,7 +718,7 @@ export async function GET(req: NextRequest) {
       items.push({
         sku,
         nature,
-        attribute: String(cat.attribute || ""),
+        attribute: attributeStr,
         material: String(cat.material || ""),
         w1_label: String(cat.w1_label || ""),
         w1_mm: (cat.w1_mm as number | null) ?? null,
@@ -637,7 +766,9 @@ export async function GET(req: NextRequest) {
       const ra = ia === -1 ? 999 : ia;
       const rb = ib === -1 ? 999 : ib;
       if (ra !== rb) return ra - rb;
-      return a.sku.localeCompare(b.sku, "en");
+      const skuCmp = a.sku.localeCompare(b.sku, "en");
+      if (skuCmp !== 0) return skuCmp;
+      return compareSheetSizeLabel(a.sheet_size || "", b.sheet_size || "");
     });
 
     return NextResponse.json({ items, total: items.length });

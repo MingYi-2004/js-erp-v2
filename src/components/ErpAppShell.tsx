@@ -59,6 +59,7 @@ import {
   isScheduleCompleted,
 } from "@/lib/scheduleStatus";
 import { extractBasePoNo } from "@/lib/orderGrouping";
+import { compareSheetSizeLabel, isStandardSheetSize, parseSheetSize } from "@/lib/sheetSize";
 import {
   ACTIVE_DELIVERY_METHODS,
   DEFAULT_SITES,
@@ -871,6 +872,7 @@ export function ErpAppShell() {
   const [stockModalAction, setStockModalAction] = useState<"入庫" | "出貨" | "調撥" | "盤點">("入庫");
   const [stockModalPoId, setStockModalPoId] = useState("");
   const [stockModalQty, setStockModalQty] = useState(1);
+  const [stockModalSheetSize, setStockModalSheetSize] = useState("");
 
   // 修改預扣單彈窗狀態
   const [editResOpen, setEditResOpen] = useState(false);
@@ -2124,13 +2126,15 @@ export function ErpAppShell() {
     spec = "",
     action: "入庫" | "出貨" | "調撥" | "盤點" = "入庫",
     poId = "",
-    initialQty = 1
+    initialQty = 1,
+    sheetSize = ""
   ) => {
     setStockModalSku(sku);
     setStockModalSpec(spec);
     setStockModalAction(action);
     setStockModalPoId(poId);
     setStockModalQty(Math.max(1, initialQty));
+    setStockModalSheetSize(sheetSize);
     setStockModalOpen(true);
   };
 
@@ -3301,24 +3305,71 @@ export function ErpAppShell() {
                     })}
                   </div>
 
-                  {/* 儲位/狀態/色號明細 */}
+                  {/* 儲位/板料尺寸明細（板料顯示整板／餘料標籤並過濾已歸零餘料，點擊可直接帶入該尺寸異動） */}
                   {liveStock && liveStock.balances.length > 0 && (
                     <div className="space-y-1 border-t border-[var(--border)] pt-2">
-                      {liveStock.balances.map((b) => (
-                        <div
-                          key={b.id}
-                          className="flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)]"
-                        >
-                          <span className="truncate">
-                            {getSiteLabel(b.site_code, activeSites)} · {b.stock_condition}
-                            {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
-                            {b.storage_location ? ` (${b.storage_location})` : ""}
-                          </span>
-                          <span className="font-mono font-bold text-[var(--foreground)]">
-                            {b.on_hand_qty}
-                          </span>
-                        </div>
-                      ))}
+                      {[...liveStock.balances]
+                        .filter((b) => !(b.on_hand_qty === 0 && parseSheetSize(b.color_code)))
+                        .sort((a, b) => {
+                          const dimCmp = compareSheetSizeLabel(a.color_code || "", b.color_code || "");
+                          if (dimCmp !== 0) return dimCmp;
+                          return a.site_code.localeCompare(b.site_code);
+                        })
+                        .map((b) => {
+                        const sheetDim = parseSheetSize(b.color_code);
+                        const isStd = sheetDim ? isStandardSheetSize(sheetDim.label) : false;
+                        return (
+                          <div
+                            key={b.id}
+                            onClick={
+                              sheetDim && (canStockTx || canTransfer)
+                                ? () =>
+                                    openStockActionModal(
+                                      sku,
+                                      specSummary,
+                                      canStockTx ? "入庫" : "調撥",
+                                      "",
+                                      1,
+                                      sheetDim.label
+                                    )
+                                : undefined
+                            }
+                            className={`flex items-center justify-between gap-2 text-[11px] text-[var(--secondary-foreground)] ${
+                              sheetDim && (canStockTx || canTransfer)
+                                ? "cursor-pointer rounded px-1 py-0.5 hover:bg-[var(--secondary)]"
+                                : ""
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                              <span>{getSiteLabel(b.site_code, activeSites)}</span>
+                              {sheetDim ? (
+                                <span
+                                  className={`shrink-0 rounded border px-1.5 py-0 font-mono text-[10px] font-bold ${
+                                    isStd
+                                      ? "border-teal-300 bg-teal-50 text-teal-800"
+                                      : "border-amber-300 bg-amber-50 text-amber-900"
+                                  }`}
+                                >
+                                  {isStd ? "整板" : "餘料"} {sheetDim.label}
+                                </span>
+                              ) : (
+                                <span>
+                                  · {b.stock_condition}
+                                  {b.color_code !== "無" ? ` · ${b.color_code}` : ""}
+                                </span>
+                              )}
+                              {b.storage_location ? (
+                                <span className="truncate text-[var(--muted-foreground)]">
+                                  ({b.storage_location})
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="shrink-0 font-mono font-bold text-[var(--foreground)]">
+                              {b.on_hand_qty}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -3377,7 +3428,16 @@ export function ErpAppShell() {
                   {(canStockTx || canTransfer) && (
                     <button
                       type="button"
-                      onClick={() => openStockActionModal(sku, specSummary, canStockTx ? "入庫" : "調撥")}
+                      onClick={() =>
+                        openStockActionModal(
+                          sku,
+                          specSummary,
+                          canStockTx ? "入庫" : "調撥",
+                          "",
+                          1,
+                          selectedInvItem?.sku === sku ? selectedInvItem.sheet_size || "" : ""
+                        )
+                      }
                       className="w-full rounded-lg bg-[var(--primary)] px-3 py-2 text-xs font-semibold text-[var(--primary-foreground)] flex items-center justify-center gap-1.5"
                     >
                       <ArrowRightLeft className="h-3.5 w-3.5" />
@@ -5216,6 +5276,7 @@ export function ErpAppShell() {
             ) : activeTab === "inventory" ? (
               <InventoryPanel
                 selectedSku={selectedInvItem?.sku ?? null}
+                selectedSheetSize={selectedInvItem?.sheet_size ?? null}
                 linkedHighlightSkus={linkedHighlightSkus}
                 canStockTx={canStockTx || canTransfer}
                 canApproveAudit={canApproveAudit}
@@ -5224,8 +5285,15 @@ export function ErpAppShell() {
                 onSelectInventoryItem={handleSelectInventoryItem}
                 onFocusScheduleOrders={handleFocusInventorySchedules}
                 onFocusReservations={handleFocusInventoryReservations}
-                onOpenStockAction={(sku, spec) =>
-                  openStockActionModal(sku, spec, canStockTx ? "入庫" : "調撥")
+                onOpenStockAction={(sku, spec, sheetSize) =>
+                  openStockActionModal(
+                    sku,
+                    spec,
+                    canStockTx ? "入庫" : "調撥",
+                    "",
+                    1,
+                    sheetSize || ""
+                  )
                 }
                 onAuditReviewed={() => {
                   refreshSummaryCounts();
@@ -6261,6 +6329,7 @@ export function ErpAppShell() {
         initialAction={stockModalAction}
         initialPurchaseOrderId={stockModalPoId}
         initialQty={stockModalQty}
+        initialSheetSize={stockModalSheetSize}
         isOnline={isOnline}
         canApproveAudit={canApproveAudit}
         canStockTx={canStockTx}

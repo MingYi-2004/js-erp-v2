@@ -7,6 +7,7 @@ import {
 } from "@/lib/casUpdates";
 import { getBomComponents } from "@/lib/bom";
 import { recordAuditLog } from "@/lib/auditLog";
+import { formatSheetSize, isSheetCatalogItem, parseSheetSize } from "@/lib/sheetSize";
 import type { SiteCode, StockCondition } from "@/types/erp";
 
 export async function POST(req: NextRequest) {
@@ -27,6 +28,8 @@ export async function POST(req: NextRequest) {
       qty?: number;
       stock_condition?: StockCondition;
       color_code?: string;
+      sheet_w?: number | string;
+      sheet_l?: number | string;
       storage_location?: string;
       reservation_id?: string | null;
       purchase_order_id?: string | null;
@@ -41,7 +44,7 @@ export async function POST(req: NextRequest) {
     const site = (body.site_code || "").trim().toUpperCase();
     const qty = Number(body.qty);
     const cond = body.stock_condition || "成品";
-    const color = (body.color_code || "無").trim() || "無";
+    let color = (body.color_code || "無").trim() || "無";
     const isKioskFlow = action === "出貨" && Boolean(body.reservation_id);
     const isPoFlow = action === "入庫" && Boolean(body.purchase_order_id);
 
@@ -84,23 +87,44 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "請輸入有效數量" }, { status: 400 });
     }
 
-    // 查詢品名規格與單位（供稽核紀錄完整顯示，一次輕量查詢）
+    // 查詢品名規格、性質、屬性與單位（供板料 W×L 驗證與稽核紀錄完整顯示）
     const { data: catMetaRow } = await supabase
       .from("product_catalog")
-      .select("spec_summary, unit")
+      .select("spec_summary, unit, nature, attribute")
       .eq("sku", sku)
       .maybeSingle();
+
+    const isSheetSku = isSheetCatalogItem({
+      attribute: catMetaRow?.attribute,
+      nature: catMetaRow?.nature,
+      spec_summary: catMetaRow?.spec_summary,
+    });
+    if (isSheetSku) {
+      const fromInputs = formatSheetSize(body.sheet_w ?? "", body.sheet_l ?? "");
+      const fromColor = parseSheetSize(color)?.label || "";
+      const resolvedSize = fromInputs || fromColor;
+      if (!resolvedSize) {
+        return NextResponse.json(
+          { error: "板料入庫／出貨／調撥／盤點請填寫寬度 W 與長度 L（mm）" },
+          { status: 400 }
+        );
+      }
+      color = resolvedSize;
+    }
+
     const skuSpecLabel = catMetaRow?.spec_summary
       ? `${sku} ${catMetaRow.spec_summary}`
       : sku;
     const skuUnitLabel = (catMetaRow?.unit || "支").trim() || "支";
+    const parsedSheetDim = isSheetSku ? parseSheetSize(color) : null;
     const condColorTag = [
       cond !== "成品" ? cond : "",
-      color !== "無" ? color : "",
+      !parsedSheetDim && color !== "無" ? color : "",
     ]
       .filter(Boolean)
       .join("/");
     const extraMetaSuffix = [
+      parsedSheetDim ? `｜尺寸：${parsedSheetDim.label}` : "",
       condColorTag ? `（${condColorTag}）` : "",
       body.storage_location?.trim() ? `｜儲位：${body.storage_location.trim()}` : "",
       note ? `｜備註：${note}` : "",

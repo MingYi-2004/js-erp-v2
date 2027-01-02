@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { requireStaff, requireStaffPerm } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
+import { parseSheetSize } from "@/lib/sheetSize";
 
 export async function GET(req: NextRequest) {
   const auth = await requireStaff(req);
@@ -159,11 +160,17 @@ export async function PATCH(req: NextRequest) {
         .maybeSingle();
       const specLabel = catInfo?.spec_summary ? `${audit.sku} ${catInfo.spec_summary}` : audit.sku;
       const unitLabel = (catInfo?.unit || "支").trim() || "支";
+      const dimSuffix =
+        audit.color_code && audit.color_code !== "無"
+          ? parseSheetSize(audit.color_code)
+            ? `｜尺寸：${audit.color_code}`
+            : `（${audit.color_code}）`
+          : "";
       await recordAuditLog(supabase, {
         ref_type: "inventory",
         ref_id: audit.id,
         action_label: "退回庫存盤點",
-        detail_text: `${audit.site_code}｜${specLabel}：退回 ${audit.submitted_by} 的盤點申請（原申請 ${audit.requested_qty} ${unitLabel}）${
+        detail_text: `${audit.site_code}｜${specLabel}${dimSuffix}：退回 ${audit.submitted_by} 的盤點申請（原申請 ${audit.requested_qty} ${unitLabel}）${
           reviewNote ? `｜原因：${reviewNote}` : ""
         }`,
         operator_name: reviewer,
@@ -249,11 +256,17 @@ export async function PATCH(req: NextRequest) {
       .maybeSingle();
     const specLabel = catInfo?.spec_summary ? `${audit.sku} ${catInfo.spec_summary}` : audit.sku;
     const unitLabel = (catInfo?.unit || "支").trim() || "支";
+    const dimSuffix =
+      color && color !== "無"
+        ? parseSheetSize(color)
+          ? `｜尺寸：${color}`
+          : `（${color}）`
+        : "";
     await recordAuditLog(supabase, {
       ref_type: "inventory",
       ref_id: audit.id,
       action_label: "核准庫存盤點",
-      detail_text: `${audit.site_code}｜${specLabel}：盤點生效 ${liveQty} → ${audit.requested_qty} ${unitLabel}（差額 ${
+      detail_text: `${audit.site_code}｜${specLabel}${dimSuffix}：盤點生效 ${liveQty} → ${audit.requested_qty} ${unitLabel}（差額 ${
         delta >= 0 ? "+" : ""
       }${delta}，申請：${audit.submitted_by}）${reviewNote ? `｜備註：${reviewNote}` : ""}`,
       operator_name: reviewer,

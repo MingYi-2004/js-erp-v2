@@ -13,6 +13,14 @@ import {
 import { SafeFormModal } from "@/components/SafeFormModal";
 import { QuantityInput } from "@/components/QuantityInput";
 import {
+  compareSheetSizeLabel,
+  formatSheetSize,
+  isSheetCatalogItem,
+  isStandardSheetSize,
+  parseSheetSize,
+  STANDARD_SHEET_PRESETS,
+} from "@/lib/sheetSize";
+import {
   DEFAULT_SITES,
   getSiteBadgeClass,
   getSiteLabel,
@@ -55,6 +63,7 @@ interface StockActionModalProps {
   initialNature?: string;
   initialAttribute?: string;
   initialMaterial?: string;
+  initialSheetSize?: string;
   initialAction?: ActionType;
   initialPurchaseOrderId?: string;
   initialQty?: number;
@@ -84,6 +93,7 @@ export function StockActionModal({
   initialNature = "",
   initialAttribute = "",
   initialMaterial = "",
+  initialSheetSize = "",
   initialAction = "入庫",
   initialPurchaseOrderId = "",
   initialQty = 1,
@@ -118,6 +128,8 @@ export function StockActionModal({
   const [reservationId, setReservationId] = useState<string>("");
   const [purchaseOrderId, setPurchaseOrderId] = useState<string>("");
   const [qty, setQty] = useState<number>(1);
+  const [sheetW, setSheetW] = useState<string>("");
+  const [sheetL, setSheetL] = useState<string>("");
   const [note, setNote] = useState<string>("");
 
   const [siteTotals, setSiteTotals] = useState<Record<SiteCode, number>>({
@@ -163,6 +175,9 @@ export function StockActionModal({
     setReservationId("");
     setPurchaseOrderId(initialPurchaseOrderId || "");
     setQty(Math.max(1, initialQty || 1));
+    const parsedInitDim = parseSheetSize(initialSheetSize);
+    setSheetW(parsedInitDim ? String(parsedInitDim.w) : "");
+    setSheetL(parsedInitDim ? String(parsedInitDim.l) : "");
     setNote("");
     setErrorMsg("");
     setIdempotencyKey(makeIdempotencyKey());
@@ -176,7 +191,7 @@ export function StockActionModal({
     } else {
       setPendingPos([]);
     }
-  }, [open, initialSku, initialSpec, initialNature, initialAttribute, initialMaterial, initialAction, initialPurchaseOrderId, initialQty, canViewSuppliers, activeSites]);
+  }, [open, initialSku, initialSpec, initialNature, initialAttribute, initialMaterial, initialSheetSize, initialAction, initialPurchaseOrderId, initialQty, canViewSuppliers, activeSites]);
 
   // 取得該 SKU 三廠即時庫存與進行中預扣單
   useEffect(() => {
@@ -193,6 +208,13 @@ export function StockActionModal({
       .then((r) => r.json())
       .then(
         (j: {
+          catalog_meta?: {
+            nature?: string;
+            attribute?: string;
+            material?: string;
+            spec_summary?: string;
+            unit?: string;
+          } | null;
           js1_qty?: number;
           jsh_qty?: number;
           w3_qty?: number;
@@ -203,6 +225,21 @@ export function StockActionModal({
           reservations?: ActiveResBrief[];
         }) => {
           if (cancelled) return;
+          if (j.catalog_meta) {
+            if (j.catalog_meta.nature) setSkuNature((prev) => prev || j.catalog_meta!.nature || "");
+            if (j.catalog_meta.attribute) {
+              setSkuAttribute((prev) => prev || j.catalog_meta!.attribute || "");
+            }
+            if (j.catalog_meta.material) {
+              setSkuMaterial((prev) => prev || j.catalog_meta!.material || "");
+            }
+            if (j.catalog_meta.spec_summary) {
+              setSpecSummary((prev) => prev || j.catalog_meta!.spec_summary || "");
+            }
+            if (j.catalog_meta.unit) {
+              setUnit((prev) => prev || j.catalog_meta!.unit || "");
+            }
+          }
           setSiteTotals({
             JS1: j.site_available_quantities?.JS1 ?? j.js1_qty ?? 0,
             JSH: j.site_available_quantities?.JSH ?? j.jsh_qty ?? 0,
@@ -247,23 +284,73 @@ export function StockActionModal({
     return () => clearTimeout(timer);
   }, [open, sku, skuQuery]);
 
-  // 切換廠區時帶入儲位與盤點現值
+  const isSheet = isSheetCatalogItem({
+    attribute: skuAttribute,
+    nature: skuNature,
+    spec_summary: specSummary,
+  });
+  const sheetSizeLabel = isSheet ? formatSheetSize(sheetW, sheetL) : "";
+
+  // 板料目前在廠現有尺寸清單（依目前所選廠區；未選廠區時彙總全廠）
+  const existingSheetSizes = React.useMemo(() => {
+    if (!isSheet) return [] as Array<{ label: string; qty: number; isStd: boolean }>;
+    const agg = new Map<string, number>();
+    for (const b of balances) {
+      if (siteCode && b.site_code !== siteCode) continue;
+      const parsed = parseSheetSize(b.color_code);
+      if (!parsed) continue;
+      if ((b.on_hand_qty ?? 0) === 0) continue;
+      agg.set(parsed.label, (agg.get(parsed.label) ?? 0) + (b.on_hand_qty ?? 0));
+    }
+    return Array.from(agg.entries())
+      .sort(([a], [b]) => compareSheetSizeLabel(a, b))
+      .map(([label, qVal]) => ({
+        label,
+        qty: qVal,
+        isStd: isStandardSheetSize(label),
+      }));
+  }, [isSheet, balances, siteCode]);
+
+  // 當板料已輸入有效 W×L 時，各廠卡片改顯示「此尺寸」的即時在庫數
+  const displaySiteTotals = React.useMemo(() => {
+    if (!isSheet || !sheetSizeLabel) return siteTotals;
+    const bySite: Record<SiteCode, number> = {};
+    for (const code of siteCodes) bySite[code] = 0;
+    for (const b of balances) {
+      if (b.color_code === sheetSizeLabel) {
+        bySite[b.site_code] = (bySite[b.site_code] ?? 0) + (b.on_hand_qty ?? 0);
+      }
+    }
+    return bySite;
+  }, [isSheet, sheetSizeLabel, siteTotals, balances, siteCodes]);
+
+  // 切換廠區或板料尺寸時帶入儲位與盤點現值
   useEffect(() => {
     if (!siteCode) return;
-    const match = balances.find((b) => b.site_code === siteCode);
+    const match = isSheet
+      ? sheetSizeLabel
+        ? balances.find((b) => b.site_code === siteCode && b.color_code === sheetSizeLabel)
+        : undefined
+      : balances.find((b) => b.site_code === siteCode);
     if (match) {
       if (match.storage_location) setStorageLocation(match.storage_location);
       if (action === "盤點") setQty(match.on_hand_qty);
     } else if (action === "盤點") {
       setQty(0);
     }
-  }, [siteCode, action, balances]);
+  }, [siteCode, action, balances, isSheet, sheetSizeLabel]);
 
   const selectedPo = pendingPos.find((p) => p.id === purchaseOrderId) || null;
   const visiblePos = initialSku ? pendingPos.filter((p) => p.sku === initialSku) : pendingPos;
 
   const isDirty = Boolean(
-    siteCode || note.trim() || storageLocation.trim() || purchaseOrderId || (!initialSku && sku)
+    siteCode ||
+      note.trim() ||
+      storageLocation.trim() ||
+      purchaseOrderId ||
+      sheetW.trim() ||
+      sheetL.trim() ||
+      (!initialSku && sku)
   );
 
   const handleSubmit = async () => {
@@ -282,6 +369,10 @@ export function StockActionModal({
     }
     if (action === "調撥" && (!targetSiteCode || targetSiteCode === siteCode)) {
       setErrorMsg("請點選不同的目標廠區");
+      return;
+    }
+    if (isSheet && !sheetSizeLabel) {
+      setErrorMsg("板料異動請填寫寬度 W 與長度 L（mm），或點選上方標準尺寸");
       return;
     }
     if (!Number.isInteger(qty) || (action !== "盤點" && qty <= 0) || (action === "盤點" && qty < 0)) {
@@ -315,7 +406,8 @@ export function StockActionModal({
           target_site_code: action === "調撥" ? targetSiteCode : undefined,
           qty,
           stock_condition: "成品",
-          color_code: "無",
+          color_code: isSheet ? sheetSizeLabel : "無",
+          ...(isSheet ? { sheet_w: sheetW.trim(), sheet_l: sheetL.trim() } : {}),
           storage_location: storageLocation.trim(),
           reservation_id: action === "出貨" && reservationId ? reservationId : null,
           purchase_order_id: action === "入庫" && purchaseOrderId ? purchaseOrderId : null,
@@ -337,7 +429,7 @@ export function StockActionModal({
       onSuccess(sku, Boolean(json.pendingApproval));
       onClose();
       if (action === "出貨" && siteCode && onNegativeStockDetected) {
-        const beforeAvail = siteTotals[siteCode] ?? 0;
+        const beforeAvail = displaySiteTotals[siteCode] ?? 0;
         const afterAvail = reservationId ? beforeAvail : beforeAvail - qty;
         if (afterAvail < 0) {
           onNegativeStockDetected([
@@ -519,6 +611,9 @@ export function StockActionModal({
                     setSkuNature("");
                     setSkuAttribute("");
                     setSkuMaterial("");
+                    setUnit("");
+                    setSheetW("");
+                    setSheetL("");
                     setPurchaseOrderId("");
                     setSiteCode(null);
                   }}
@@ -585,6 +680,11 @@ export function StockActionModal({
           <div className="flex items-center justify-between">
             <span className="font-semibold text-[var(--foreground)]">
               {action === "調撥" ? "來源廠區" : "選擇廠區"}
+              {isSheet && sheetSizeLabel && (
+                <span className="ml-1.5 font-normal text-[10.5px] text-[var(--muted-foreground)]">
+                  （顯示 {sheetSizeLabel} 在庫）
+                </span>
+              )}
             </span>
             {!siteCode && (
               <span className="text-[11px] font-medium text-[var(--warning)]">請點選廠區</span>
@@ -617,16 +717,138 @@ export function StockActionModal({
                   <div className="text-xs font-bold">{getSiteLabel(s, activeSites)}</div>
                   <div
                     className={`mt-0.5 font-mono text-sm font-bold ${
-                      (siteTotals[s] ?? 0) < 0 ? "text-[var(--error)]" : ""
+                      (displaySiteTotals[s] ?? 0) < 0 ? "text-[var(--error)]" : ""
                     }`}
                   >
-                    {siteTotals[s] ?? 0}
+                    {displaySiteTotals[s] ?? 0}
                   </div>
                 </button>
               );
             })}
           </div>
         </div>
+
+        {/* 4.5 板料專屬尺寸欄位 W × L（支援標準整板快捷與加工餘料輸入） */}
+        {isSheet && (
+          <div className="rounded-xl border border-teal-300/90 bg-teal-50/45 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-bold text-teal-950">
+                板料尺寸 W × L（mm） <span className="text-[var(--error)]">*</span>
+              </span>
+              {sheetSizeLabel ? (
+                <span
+                  className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-bold ${
+                    isStandardSheetSize(sheetSizeLabel)
+                      ? "border-teal-400 bg-teal-100 text-teal-900"
+                      : "border-amber-400 bg-amber-100 text-amber-900"
+                  }`}
+                >
+                  {isStandardSheetSize(sheetSizeLabel) ? "整板" : "餘料"} {sheetSizeLabel}
+                </span>
+              ) : (
+                <span className="text-[10.5px] text-teal-800">可點標準整板或輸入餘料尺寸</span>
+              )}
+            </div>
+
+            {/* 廠商標準送料尺寸快捷鍵 */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10.5px] font-semibold text-[var(--muted-foreground)]">
+                標準整板：
+              </span>
+              {STANDARD_SHEET_PRESETS.map((preset) => {
+                const presetStr = formatSheetSize(preset.w, preset.l);
+                const activePreset = sheetSizeLabel === presetStr;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setSheetW(String(preset.w));
+                      setSheetL(String(preset.l));
+                    }}
+                    className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                      activePreset
+                        ? "border-teal-700 bg-teal-700 text-white"
+                        : "border-teal-300 bg-white text-teal-900 hover:bg-teal-100"
+                    }`}
+                  >
+                    {preset.w}W × {preset.l}L
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* W 與 L 數字輸入框 */}
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+              <div>
+                <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                  寬度 W（mm）
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={sheetW}
+                  onChange={(e) => setSheetW(e.target.value.replace(/[^0-9]/g, ""))}
+                  placeholder="如 1250 或餘料寬"
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                />
+              </div>
+              <span className="pt-5 font-bold text-[var(--muted-foreground)]">×</span>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                  長度 L（mm）
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={sheetL}
+                  onChange={(e) => setSheetL(e.target.value.replace(/[^0-9]/g, ""))}
+                  placeholder="如 3000 或餘料長"
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 該廠（或全廠）現有在庫尺寸一鍵快選 */}
+            {existingSheetSizes.length > 0 && (
+              <div className="space-y-1 border-t border-teal-200/80 pt-2">
+                <div className="text-[10.5px] font-semibold text-teal-900">
+                  {siteCode
+                    ? `${getSiteLabel(siteCode, activeSites)} 現有在庫尺寸（點擊帶入）：`
+                    : "目前各廠現有在庫尺寸（點擊帶入）："}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {existingSheetSizes.map((sz) => {
+                    const picked = sheetSizeLabel === sz.label;
+                    const parsed = parseSheetSize(sz.label);
+                    return (
+                      <button
+                        key={sz.label}
+                        type="button"
+                        onClick={() => {
+                          if (!parsed) return;
+                          setSheetW(String(parsed.w));
+                          setSheetL(String(parsed.l));
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-bold transition-colors ${
+                          picked
+                            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                            : sz.isStd
+                            ? "border-teal-300 bg-white text-teal-900 hover:bg-teal-100"
+                            : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                        }`}
+                      >
+                        <span>{sz.isStd ? "整板" : "餘料"}</span>
+                        <span>{sz.label}</span>
+                        <span className="opacity-80">({sz.qty}{unit || "片"})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* 目標廠區（僅調撥） */}
         {action === "調撥" && (

@@ -10,6 +10,13 @@ import {
   parseStocktakeNote,
 } from "@/lib/stocktakeNote";
 import {
+  formatSheetSize,
+  isSheetCatalogItem,
+  isStandardSheetSize,
+  parseSheetSize,
+  STANDARD_SHEET_PRESETS,
+} from "@/lib/sheetSize";
+import {
   Plus,
   Search,
   Loader2,
@@ -107,13 +114,40 @@ function canStaffApproveStocktake(s: StaffMemberItem): boolean {
 function inferCatFilterFromAreaTab(
   areaTab: string | undefined,
   scopeMode?: "accessories_light" | "all"
-): "配件" | "燈槽" | "線架" | "線槽" | "全部" {
+): "配件" | "燈槽" | "線架" | "線槽" | "原料" | "全部" {
   const t = (areaTab || "").trim();
+  if (t.includes("原料") || t.includes("板料")) return "原料";
   if (t.includes("線槽")) return "線槽";
   if (t.includes("線架")) return "線架";
   if (t.includes("燈槽")) return "燈槽";
   if (t.includes("配件")) return "配件";
   return scopeMode === "all" ? "全部" : "配件";
+}
+
+function extractSheetDimFromNote(rawNote: string | null | undefined): {
+  w: string;
+  l: string;
+  restNote: string;
+} {
+  const segs = (rawNote || "")
+    .split(/[｜|]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let w = "";
+  let l = "";
+  const rest: string[] = [];
+  for (const seg of segs) {
+    if (!w) {
+      const parsed = parseSheetSize(seg);
+      if (parsed) {
+        w = String(parsed.w);
+        l = String(parsed.l);
+        continue;
+      }
+    }
+    rest.push(seg);
+  }
+  return { w, l, restNote: rest.join("｜") };
 }
 
 export function StocktakePanel({
@@ -180,7 +214,9 @@ export function StocktakePanel({
   const [addSite, setAddSite] = useState<SiteCode>("JS1");
   const [addGroupId, setAddGroupId] = useState<string>("");
   const [addUnlisted, setAddUnlisted] = useState(false);
-  const [addCatFilter, setAddCatFilter] = useState<"配件" | "燈槽" | "線架" | "線槽" | "全部">("配件");
+  const [addCatFilter, setAddCatFilter] = useState<
+    "配件" | "燈槽" | "線架" | "線槽" | "原料" | "全部"
+  >("配件");
   const [addSkuQuery, setAddSkuQuery] = useState("");
   const [addSkuResults, setAddSkuResults] = useState<CatalogItem[]>([]);
   const [addSkuSearching, setAddSkuSearching] = useState(false);
@@ -189,6 +225,8 @@ export function StocktakePanel({
   const [addNature, setAddNature] = useState("");
   const [addAttr, setAddAttr] = useState("");
   const [addUnit, setAddUnit] = useState("只");
+  const [addSheetW, setAddSheetW] = useState("");
+  const [addSheetL, setAddSheetL] = useState("");
   const [addQty, setAddQty] = useState(1);
   const [boxPerUnit, setBoxPerUnit] = useState("");
   const [boxCount, setBoxCount] = useState("");
@@ -203,6 +241,8 @@ export function StocktakePanel({
   const [detailQty, setDetailQty] = useState(0);
   const [detailSite, setDetailSite] = useState<SiteCode>("JS1");
   const [detailNote, setDetailNote] = useState("");
+  const [detailSheetW, setDetailSheetW] = useState("");
+  const [detailSheetL, setDetailSheetL] = useState("");
   const [detailEditingItem, setDetailEditingItem] = useState(false);
   const [detailIsUnlisted, setDetailIsUnlisted] = useState(false);
   const [detailSku, setDetailSku] = useState("");
@@ -211,7 +251,7 @@ export function StocktakePanel({
   const [detailAttr, setDetailAttr] = useState("");
   const [detailUnit, setDetailUnit] = useState("只");
   const [detailCatFilter, setDetailCatFilter] = useState<
-    "配件" | "燈槽" | "線架" | "線槽" | "全部"
+    "配件" | "燈槽" | "線架" | "線槽" | "原料" | "全部"
   >("配件");
   const [detailSkuQuery, setDetailSkuQuery] = useState("");
   const [detailSkuResults, setDetailSkuResults] = useState<CatalogItem[]>([]);
@@ -379,7 +419,24 @@ export function StocktakePanel({
     setDetailEntry(entry);
     setDetailQty(entry.qty);
     setDetailSite(entry.site_code);
-    setDetailNote(entry.note || "");
+    const entryIsSheet =
+      !entry.is_unlisted &&
+      Boolean(entry.sku) &&
+      isSheetCatalogItem({
+        attribute: entry.attribute,
+        nature: entry.nature,
+        spec_summary: entry.spec_summary,
+      });
+    if (entryIsSheet) {
+      const extracted = extractSheetDimFromNote(entry.note);
+      setDetailSheetW(extracted.w);
+      setDetailSheetL(extracted.l);
+      setDetailNote(extracted.restNote);
+    } else {
+      setDetailSheetW("");
+      setDetailSheetL("");
+      setDetailNote(entry.note || "");
+    }
     setDetailEditingItem(false);
     setDetailIsUnlisted(Boolean(entry.is_unlisted || !entry.sku));
     setDetailSku(entry.sku || "");
@@ -409,7 +466,7 @@ export function StocktakePanel({
 
   const searchDetailCatalog = (
     text: string,
-    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "全部"
+    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "原料" | "全部"
   ) => {
     const cat = overrideCat ?? detailCatFilter;
     setDetailSkuQuery(text);
@@ -432,7 +489,7 @@ export function StocktakePanel({
           excludeBomKits: "true",
         });
         if (cat === "配件") params.set("attribute", "配件");
-        else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {
+        else if (cat === "燈槽" || cat === "線架" || cat === "線槽" || cat === "原料") {
           params.set("nature", cat);
         }
         const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
@@ -495,6 +552,8 @@ export function StocktakePanel({
     setAddNature("");
     setAddAttr("");
     setAddUnit("只");
+    setAddSheetW("");
+    setAddSheetL("");
     setAddQty(1);
     setBoxPerUnit("");
     setBoxCount("");
@@ -506,7 +565,7 @@ export function StocktakePanel({
 
   const searchCatalog = (
     text: string,
-    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "全部"
+    overrideCat?: "配件" | "燈槽" | "線架" | "線槽" | "原料" | "全部"
   ) => {
     const cat = overrideCat ?? addCatFilter;
     setAddSkuQuery(text);
@@ -529,7 +588,7 @@ export function StocktakePanel({
           excludeBomKits: "true",
         });
         if (cat === "配件") params.set("attribute", "配件");
-        else if (cat === "燈槽" || cat === "線架" || cat === "線槽") {
+        else if (cat === "燈槽" || cat === "線架" || cat === "線槽" || cat === "原料") {
           params.set("nature", cat);
         }
         const res = await fetch(`/api/catalog?${params.toString()}`, { cache: "no-store" });
@@ -559,6 +618,19 @@ export function StocktakePanel({
       setAddError("請輸入臨時新品品名／規格");
       return;
     }
+    const addIsSheet =
+      !addUnlisted &&
+      Boolean(addSku) &&
+      isSheetCatalogItem({
+        attribute: addAttr,
+        nature: addNature,
+        spec_summary: addSpec,
+      });
+    const addSheetDim = addIsSheet ? formatSheetSize(addSheetW, addSheetL) : "";
+    if (addIsSheet && !addSheetDim) {
+      setAddError("板料盤點請填寫寬度 W 與長度 L（mm），或點選上方標準整板尺寸");
+      return;
+    }
     setAddSaving(true);
     try {
       const perNum = parseInt(boxPerUnit || "0", 10) || 0;
@@ -568,7 +640,7 @@ export function StocktakePanel({
         perNum > 0 && cntNum > 0
           ? `${perNum}×${cntNum}${looseNum > 0 ? `+${looseNum}` : ""}=${addQty}`
           : "";
-      const finalNote = [formulaText, addNote.trim()].filter(Boolean).join("｜");
+      const finalNote = [formulaText, addSheetDim, addNote.trim()].filter(Boolean).join("｜");
 
       const res = await fetch("/api/stocktake", {
         method: "POST",
@@ -611,6 +683,8 @@ export function StocktakePanel({
         setAddSpec("");
         setAddNature("");
         setAddAttr("");
+        setAddSheetW("");
+        setAddSheetL("");
         setAddSkuQuery("");
         setAddSkuResults([]);
         setAddQty(1);
@@ -639,6 +713,22 @@ export function StocktakePanel({
       setDetailError("請輸入臨時新品品名／規格");
       return;
     }
+    const detailIsSheet =
+      !detailIsUnlisted &&
+      Boolean(detailSku.trim()) &&
+      isSheetCatalogItem({
+        attribute: detailAttr,
+        nature: detailNature,
+        spec_summary: detailSpec,
+      });
+    const detailSheetDim = detailIsSheet ? formatSheetSize(detailSheetW, detailSheetL) : "";
+    if (detailIsSheet && !detailSheetDim) {
+      setDetailError("板料盤點請填寫寬度 W 與長度 L（mm），或點選標準整板尺寸");
+      return;
+    }
+    const composedDetailNote = detailIsSheet
+      ? [detailSheetDim, detailNote.trim()].filter(Boolean).join("｜")
+      : detailNote.trim();
     const prevQty = detailEntry.qty;
     setDetailSaving(true);
     try {
@@ -650,7 +740,7 @@ export function StocktakePanel({
           entry_id: detailEntry.id,
           qty: detailQty,
           site_code: detailSite,
-          note: detailNote,
+          note: composedDetailNote,
           is_unlisted: detailIsUnlisted,
           sku: detailIsUnlisted ? "" : detailSku.trim(),
           spec_summary: detailSpec.trim(),
@@ -676,7 +766,24 @@ export function StocktakePanel({
       setDetailEntry(freshEntry);
       setDetailQty(freshEntry.qty);
       setDetailSite(freshEntry.site_code);
-      setDetailNote(freshEntry.note || "");
+      const freshIsSheet =
+        !freshEntry.is_unlisted &&
+        Boolean(freshEntry.sku) &&
+        isSheetCatalogItem({
+          attribute: freshEntry.attribute,
+          nature: freshEntry.nature,
+          spec_summary: freshEntry.spec_summary,
+        });
+      if (freshIsSheet) {
+        const extracted = extractSheetDimFromNote(freshEntry.note);
+        setDetailSheetW(extracted.w);
+        setDetailSheetL(extracted.l);
+        setDetailNote(extracted.restNote);
+      } else {
+        setDetailSheetW("");
+        setDetailSheetL("");
+        setDetailNote(freshEntry.note || "");
+      }
       setDetailIsUnlisted(Boolean(freshEntry.is_unlisted || !freshEntry.sku));
       setDetailSku(freshEntry.sku || "");
       setDetailSpec(freshEntry.spec_summary || "");
@@ -1535,6 +1642,28 @@ export function StocktakePanel({
         (!detailGroup?.is_confirmed && myLeaderGroupIds.includes(detailEntry.group_id || "")))
   );
 
+  const addIsSheetItem =
+    !addUnlisted &&
+    Boolean(addSku) &&
+    isSheetCatalogItem({
+      attribute: addAttr,
+      nature: addNature,
+      spec_summary: addSpec,
+    });
+  const addSheetSizeLabel = addIsSheetItem ? formatSheetSize(addSheetW, addSheetL) : "";
+
+  const detailIsSheetItem =
+    !detailIsUnlisted &&
+    Boolean(detailSku.trim()) &&
+    isSheetCatalogItem({
+      attribute: detailAttr,
+      nature: detailNature,
+      spec_summary: detailSpec,
+    });
+  const detailSheetSizeLabel = detailIsSheetItem
+    ? formatSheetSize(detailSheetW, detailSheetL)
+    : "";
+
   const detailItemChanged = Boolean(
     detailEntry &&
       (detailIsUnlisted !== Boolean(detailEntry.is_unlisted || !detailEntry.sku) ||
@@ -1542,11 +1671,27 @@ export function StocktakePanel({
         detailSpec.trim() !== (detailEntry.spec_summary || "").trim() ||
         (detailUnit.trim() || "只") !== ((detailEntry.unit || "只").trim() || "只"))
   );
+  const detailOrigNoteExtracted = useMemo(() => {
+    if (!detailEntry) return { w: "", l: "", restNote: "" };
+    const origIsSheet =
+      !detailEntry.is_unlisted &&
+      Boolean(detailEntry.sku) &&
+      isSheetCatalogItem({
+        attribute: detailEntry.attribute,
+        nature: detailEntry.nature,
+        spec_summary: detailEntry.spec_summary,
+      });
+    return origIsSheet
+      ? extractSheetDimFromNote(detailEntry.note)
+      : { w: "", l: "", restNote: (detailEntry.note || "").trim() };
+  }, [detailEntry]);
   const detailDirty = Boolean(
     detailEntry &&
       (detailQty !== detailEntry.qty ||
         detailSite !== detailEntry.site_code ||
-        detailNote.trim() !== (detailEntry.note || "").trim() ||
+        detailNote.trim() !== detailOrigNoteExtracted.restNote ||
+        detailSheetW.trim() !== detailOrigNoteExtracted.w ||
+        detailSheetL.trim() !== detailOrigNoteExtracted.l ||
         detailItemChanged)
   );
 
@@ -2291,9 +2436,9 @@ export function StocktakePanel({
             </div>
           ) : (
             <div className="space-y-2">
-              {/* 類別快選（預設配件＋燈槽優先） */}
+              {/* 類別快選（預設配件＋燈槽優先，含原料／板料） */}
               <div className="flex flex-wrap gap-1">
-                {(["配件", "燈槽", "線架", "線槽", "全部"] as const).map((cat) => (
+                {(["配件", "燈槽", "線架", "線槽", "原料", "全部"] as const).map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -2322,6 +2467,10 @@ export function StocktakePanel({
                     onClick={() => {
                       setAddSku("");
                       setAddSpec("");
+                      setAddNature("");
+                      setAddAttr("");
+                      setAddSheetW("");
+                      setAddSheetL("");
                       setAddSkuQuery("");
                     }}
                     className="shrink-0 rounded border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px]"
@@ -2370,6 +2519,85 @@ export function StocktakePanel({
                   )}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* 板料專屬尺寸欄位 W × L（選到板料產編時顯示） */}
+          {addIsSheetItem && (
+            <div className="rounded-xl border border-teal-300/90 bg-teal-50/45 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="font-bold text-teal-950">
+                  板料尺寸 W × L（mm） <span className="text-[var(--error)]">*</span>
+                </span>
+                {addSheetSizeLabel ? (
+                  <span
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-bold ${
+                      isStandardSheetSize(addSheetSizeLabel)
+                        ? "border-teal-400 bg-teal-100 text-teal-900"
+                        : "border-amber-400 bg-amber-100 text-amber-900"
+                    }`}
+                  >
+                    {isStandardSheetSize(addSheetSizeLabel) ? "整板" : "餘料"} {addSheetSizeLabel}
+                  </span>
+                ) : (
+                  <span className="text-[10.5px] text-teal-800">可點標準整板或手填餘料尺寸</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10.5px] font-semibold text-[var(--muted-foreground)]">
+                  標準整板：
+                </span>
+                {STANDARD_SHEET_PRESETS.map((preset) => {
+                  const presetStr = formatSheetSize(preset.w, preset.l);
+                  const activePreset = addSheetSizeLabel === presetStr;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setAddSheetW(String(preset.w));
+                        setAddSheetL(String(preset.l));
+                      }}
+                      className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                        activePreset
+                          ? "border-teal-700 bg-teal-700 text-white"
+                          : "border-teal-300 bg-white text-teal-900 hover:bg-teal-100"
+                      }`}
+                    >
+                      {preset.w}W × {preset.l}L
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                    寬度 W（mm）
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={addSheetW}
+                    onChange={(e) => setAddSheetW(e.target.value.replace(/[^0-9]/g, ""))}
+                    placeholder="如 1250 或餘料寬"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </div>
+                <span className="pt-5 font-bold text-[var(--muted-foreground)]">×</span>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                    長度 L（mm）
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={addSheetL}
+                    onChange={(e) => setAddSheetL(e.target.value.replace(/[^0-9]/g, ""))}
+                    placeholder="如 3000 或餘料長"
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
           )}
 
@@ -2658,7 +2886,7 @@ export function StocktakePanel({
                   ) : (
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap gap-1">
-                        {(["配件", "燈槽", "線架", "線槽", "全部"] as const).map((cat) => (
+                        {(["配件", "燈槽", "線架", "線槽", "原料", "全部"] as const).map((cat) => (
                           <button
                             key={cat}
                             type="button"
@@ -2774,6 +3002,87 @@ export function StocktakePanel({
                 )}
               </div>
             </div>
+
+            {detailIsSheetItem && (
+              <div className="rounded-xl border border-teal-300/90 bg-teal-50/45 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-bold text-teal-950">
+                    板料尺寸 W × L（mm） <span className="text-[var(--error)]">*</span>
+                  </span>
+                  {detailSheetSizeLabel && (
+                    <span
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-bold ${
+                        isStandardSheetSize(detailSheetSizeLabel)
+                          ? "border-teal-400 bg-teal-100 text-teal-900"
+                          : "border-amber-400 bg-amber-100 text-amber-900"
+                      }`}
+                    >
+                      {isStandardSheetSize(detailSheetSizeLabel) ? "整板" : "餘料"}{" "}
+                      {detailSheetSizeLabel}
+                    </span>
+                  )}
+                </div>
+                {canEditDetail && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10.5px] font-semibold text-[var(--muted-foreground)]">
+                      標準整板：
+                    </span>
+                    {STANDARD_SHEET_PRESETS.map((preset) => {
+                      const presetStr = formatSheetSize(preset.w, preset.l);
+                      const activePreset = detailSheetSizeLabel === presetStr;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setDetailSheetW(String(preset.w));
+                            setDetailSheetL(String(preset.l));
+                          }}
+                          className={`rounded-md border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                            activePreset
+                              ? "border-teal-700 bg-teal-700 text-white"
+                              : "border-teal-300 bg-white text-teal-900 hover:bg-teal-100"
+                          }`}
+                        >
+                          {preset.w}W × {preset.l}L
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+                  <div>
+                    <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                      寬度 W（mm）
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      disabled={!canEditDetail}
+                      value={detailSheetW}
+                      onChange={(e) => setDetailSheetW(e.target.value.replace(/[^0-9]/g, ""))}
+                      placeholder="如 1250 或餘料寬"
+                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] disabled:opacity-60"
+                    />
+                  </div>
+                  <span className="pt-5 font-bold text-[var(--muted-foreground)]">×</span>
+                  <div>
+                    <label className="mb-1 block text-[10.5px] font-semibold text-[var(--secondary-foreground)]">
+                      長度 L（mm）
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      disabled={!canEditDetail}
+                      value={detailSheetL}
+                      onChange={(e) => setDetailSheetL(e.target.value.replace(/[^0-9]/g, ""))}
+                      placeholder="如 3000 或餘料長"
+                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-white px-2.5 font-mono text-xs font-bold text-[var(--foreground)] disabled:opacity-60"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block font-semibold">備註</label>
