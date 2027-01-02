@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       mode?: "self" | "admin_reset";
-      target_kind?: "staff" | "supplier";
+      target_kind?: "staff" | "supplier" | "supplier_contact";
       target_id?: string;
       current_password?: string;
       new_password?: string;
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
-    // 管理者重設他人或協力廠密碼
+    // 管理者重設他人或協力廠人員密碼
     if (body.mode === "admin_reset") {
       if (!session.is_admin) {
         return NextResponse.json({ error: "僅管理者可重設密碼" }, { status: 403 });
@@ -44,15 +44,6 @@ export async function POST(req: NextRequest) {
       if (!targetId) {
         return NextResponse.json({ error: "缺少目標帳號 ID" }, { status: 400 });
       }
-      const table = body.target_kind === "supplier" ? "suppliers" : "staff_members";
-      const nameCol = body.target_kind === "supplier" ? "name" : "display_name";
-      const { data: targetRow } = await supabase
-        .from(table)
-        .select(`id, ${nameCol}`)
-        .eq("id", targetId)
-        .maybeSingle();
-      const targetRecord = targetRow as Record<string, unknown> | null;
-      const targetLabel = String(targetRecord?.[nameCol] || targetId);
 
       const adminNewPwd = body.new_password?.trim() || "";
       if (!body.clear_password && adminNewPwd) {
@@ -67,6 +58,56 @@ export async function POST(req: NextRequest) {
         : adminNewPwd
         ? hashPassword(adminNewPwd)
         : null;
+
+      if (body.target_kind === "supplier_contact") {
+        const { data: contactRow, error: findErr } = await supabase
+          .from("supplier_contacts")
+          .select("id, supplier_id, contact_name")
+          .eq("id", targetId)
+          .maybeSingle();
+
+        if (!findErr && contactRow) {
+          const { data: parentSup } = await supabase
+            .from("suppliers")
+            .select("name")
+            .eq("id", contactRow.supplier_id)
+            .maybeSingle();
+          const { error: updErr } = await supabase
+            .from("supplier_contacts")
+            .update({ password_hash: nextHash })
+            .eq("id", targetId);
+          if (updErr) {
+            return NextResponse.json({ error: updErr.message }, { status: 500 });
+          }
+          const label = parentSup?.name
+            ? `${parentSup.name} · ${contactRow.contact_name}`
+            : String(contactRow.contact_name || targetId);
+          await recordAuditLog(supabase, {
+            ref_type: "system",
+            ref_id: targetId,
+            action_label: body.clear_password || !nextHash ? "管理者清除密碼" : "管理者重設密碼",
+            detail_text: `協力廠人員「${label}」登入密碼已由管理者${
+              body.clear_password || !nextHash ? "清除（免密登入）" : "重設"
+            }`,
+            operator_name: session.display_name,
+          });
+          return NextResponse.json({ ok: true });
+        }
+        // 若尚未建立 supplier_contacts 表，降級回寫 suppliers
+      }
+
+      const table =
+        body.target_kind === "supplier" || body.target_kind === "supplier_contact"
+          ? "suppliers"
+          : "staff_members";
+      const nameCol = table === "suppliers" ? "name" : "display_name";
+      const { data: targetRow } = await supabase
+        .from(table)
+        .select(`id, ${nameCol}`)
+        .eq("id", targetId)
+        .maybeSingle();
+      const targetRecord = targetRow as Record<string, unknown> | null;
+      const targetLabel = String(targetRecord?.[nameCol] || targetId);
 
       const { error } = await supabase
         .from(table)
@@ -87,7 +128,7 @@ export async function POST(req: NextRequest) {
         ref_type: "system",
         ref_id: targetId,
         action_label: body.clear_password || !nextHash ? "管理者清除密碼" : "管理者重設密碼",
-        detail_text: `${body.target_kind === "supplier" ? "協力廠" : "同事"}「${targetLabel}」登入密碼已由管理者${
+        detail_text: `${table === "suppliers" ? "協力廠" : "同事"}「${targetLabel}」登入密碼已由管理者${
           body.clear_password || !nextHash ? "清除（免密登入）" : "重設"
         }`,
         operator_name: session.display_name,
@@ -103,12 +144,40 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
-    const table = session.kind === "supplier" ? "suppliers" : "staff_members";
-    const { data: row, error: fetchErr } = await supabase
-      .from(table)
-      .select("id, password_hash")
-      .eq("id", session.id)
-      .single();
+
+    let table: "staff_members" | "suppliers" | "supplier_contacts" =
+      session.kind === "supplier" ? "supplier_contacts" : "staff_members";
+    let row: { id: string; password_hash: string | null } | null = null;
+    let fetchErr: { message: string } | null = null;
+
+    if (session.kind === "supplier") {
+      const cRes = await supabase
+        .from("supplier_contacts")
+        .select("id, password_hash")
+        .eq("id", session.id)
+        .maybeSingle();
+      if (!cRes.error && cRes.data) {
+        table = "supplier_contacts";
+        row = cRes.data as { id: string; password_hash: string | null };
+      } else {
+        table = "suppliers";
+        const sRes = await supabase
+          .from("suppliers")
+          .select("id, password_hash")
+          .eq("id", session.id)
+          .single();
+        row = (sRes.data as { id: string; password_hash: string | null } | null) ?? null;
+        fetchErr = sRes.error;
+      }
+    } else {
+      const mRes = await supabase
+        .from("staff_members")
+        .select("id, password_hash")
+        .eq("id", session.id)
+        .single();
+      row = (mRes.data as { id: string; password_hash: string | null } | null) ?? null;
+      fetchErr = mRes.error;
+    }
 
     if (fetchErr || !row) {
       return NextResponse.json(

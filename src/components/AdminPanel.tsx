@@ -39,8 +39,14 @@ import {
   type SiteItem,
   type SiteType,
   type StaffMemberItem,
+  type SupplierContactItem,
   type SupplierItem,
 } from "@/types/erp";
+import {
+  findConsecutiveTwoCharMatches,
+  type PersonNameEntry,
+  type SimilarNameMatch,
+} from "@/lib/nameSimilarity";
 
 type AdminTab = "org" | "staff" | "suppliers" | "sku" | "data" | "test_reset";
 
@@ -183,6 +189,7 @@ export function AdminPanel({
   const [sitesMigrationRequired, setSitesMigrationRequired] = useState(false);
   const [migrationRequired, setMigrationRequired] = useState(false);
   const [migration007Required, setMigration007Required] = useState(false);
+  const [contactsMigrationRequired, setContactsMigrationRequired] = useState(false);
   const [loading, setLoading] = useState(true);
 
   // 廠房新增／編輯彈窗與停用防呆提醒
@@ -221,9 +228,11 @@ export function AdminPanel({
   const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
   const [batchMoving, setBatchMoving] = useState(false);
 
-  // 協力廠新增／編輯彈窗
+  // 協力廠與聯絡人新增／編輯彈窗（支援同一協力廠下複數建立多位獨立人員帳號）
   const [supModalOpen, setSupModalOpen] = useState(false);
+  const [supModalMode, setSupModalMode] = useState<"add" | "edit_contact" | "edit_company">("add");
   const [editingSup, setEditingSup] = useState<SupplierItem | null>(null);
+  const [editingContact, setEditingContact] = useState<SupplierContactItem | null>(null);
   const [supName, setSupName] = useState("");
   const [supType, setSupType] = useState<string>("配件廠");
   const [supContact, setSupContact] = useState("");
@@ -235,9 +244,16 @@ export function AdminPanel({
   const [supError, setSupError] = useState("");
   const [supInitialSnap, setSupInitialSnap] = useState("");
 
+  // 連續兩字相同撞名防呆確認浮窗（跨內部同事與協力廠人員互查）
+  const [similarNamePrompt, setSimilarNamePrompt] = useState<{
+    targetName: string;
+    matches: SimilarNameMatch[];
+    onProceed: () => void;
+  } | null>(null);
+
   // 重設密碼確認（方案 A：管理端一律只顯示 **** 避嫌，重設即清除密碼回免密碼登入）
   const [resetPwdTarget, setResetPwdTarget] = useState<{
-    kind: "staff" | "supplier";
+    kind: "staff" | "supplier" | "supplier_contact";
     id: string;
     name: string;
   } | null>(null);
@@ -377,8 +393,12 @@ export function AdminPanel({
       setMigration007Required(Boolean(json.migration007Required));
 
       if (supRes.ok) {
-        const supJson = (await supRes.json()) as { suppliers?: SupplierItem[] };
+        const supJson = (await supRes.json()) as {
+          suppliers?: SupplierItem[];
+          contactsMigrationRequired?: boolean;
+        };
         setSuppliers(supJson.suppliers ?? []);
+        setContactsMigrationRequired(Boolean(supJson.contactsMigrationRequired));
       }
       if (siteRes.ok) {
         const siteJson = (await siteRes.json()) as {
@@ -516,16 +536,97 @@ export function AdminPanel({
     onOrgChanged();
   };
 
-  const openSupplierModal = (sup?: SupplierItem) => {
-    const nextName = sup?.name || "";
-    const nextType = sup?.supplier_type || "配件廠";
-    const nextContact = sup?.contact_name || "";
-    const nextLoginId = sup?.login_id || "";
-    const nextCanConfirmPickup = sup?.can_confirm_material_pickup !== false;
-    const nextPhone = sup?.phone || "";
-    const nextNote = sup?.note || "";
-    setEditingSup(sup ?? null);
+  // 彙整全系統所有人員姓名（內部同事 ＋ 協力廠聯絡人），供「連續兩字相同」跨表防呆檢查
+  const allExistingPersonNames = useMemo<PersonNameEntry[]>(() => {
+    const list: PersonNameEntry[] = [];
+    for (const m of staff) {
+      if (!m.display_name?.trim()) continue;
+      list.push({
+        id: m.id,
+        name: m.display_name.trim(),
+        roleLabel: `內部同事 · ${m.department_name || "未分配"}`,
+        kind: "staff",
+      });
+    }
+    for (const s of suppliers) {
+      const contacts = Array.isArray(s.contacts) && s.contacts.length > 0
+        ? s.contacts
+        : s.contact_name
+        ? [
+            {
+              id: s.id,
+              supplier_id: s.id,
+              contact_name: s.contact_name,
+              login_id: s.login_id || "",
+              phone: s.phone || "",
+              can_confirm_material_pickup: s.can_confirm_material_pickup !== false,
+              note: s.note || "",
+              is_active: s.is_active,
+              has_password: Boolean(s.has_password),
+            },
+          ]
+        : [];
+      for (const c of contacts) {
+        if (!c.contact_name?.trim()) continue;
+        list.push({
+          id: c.id,
+          name: c.contact_name.trim(),
+          roleLabel: `協力廠 · ${s.name}`,
+          kind: "supplier_contact",
+        });
+      }
+    }
+    return list;
+  }, [staff, suppliers]);
+
+  const totalSupplierContacts = useMemo(
+    () =>
+      suppliers.reduce(
+        (sum, s) => sum + (Array.isArray(s.contacts) ? s.contacts.length : s.contact_name ? 1 : 0),
+        0
+      ),
+    [suppliers]
+  );
+
+  const openSupplierModal = (prefillSupplier?: SupplierItem) => {
+    const nextName = prefillSupplier?.name || "";
+    const nextType = prefillSupplier?.supplier_type || "配件廠";
+    setSupModalMode("add");
+    setEditingSup(prefillSupplier ?? null);
+    setEditingContact(null);
     setSupName(nextName);
+    setSupType(nextType);
+    setSupContact("");
+    setSupLoginId("");
+    setSupCanConfirmPickup(true);
+    setSupPhone("");
+    setSupNote("");
+    setSupInitialSnap(
+      JSON.stringify({
+        name: nextName.trim(),
+        type: nextType.trim(),
+        contact: "",
+        loginId: "",
+        canConfirmPickup: true,
+        phone: "",
+        note: "",
+      })
+    );
+    setSupError("");
+    setSupModalOpen(true);
+  };
+
+  const openEditContactModal = (sup: SupplierItem, contact: SupplierContactItem) => {
+    const nextType = sup.supplier_type || "配件廠";
+    const nextContact = contact.contact_name || "";
+    const nextLoginId = contact.login_id || "";
+    const nextCanConfirmPickup = contact.can_confirm_material_pickup !== false;
+    const nextPhone = contact.phone || "";
+    const nextNote = contact.note || "";
+    setSupModalMode("edit_contact");
+    setEditingSup(sup);
+    setEditingContact(contact);
+    setSupName(sup.name);
     setSupType(nextType);
     setSupContact(nextContact);
     setSupLoginId(nextLoginId);
@@ -534,13 +635,41 @@ export function AdminPanel({
     setSupNote(nextNote);
     setSupInitialSnap(
       JSON.stringify({
-        name: nextName.trim(),
-        type: nextType,
+        name: sup.name.trim(),
+        type: nextType.trim(),
         contact: nextContact.trim(),
         loginId: nextLoginId.trim(),
         canConfirmPickup: nextCanConfirmPickup,
         phone: nextPhone.trim(),
         note: nextNote.trim(),
+      })
+    );
+    setSupError("");
+    setSupModalOpen(true);
+  };
+
+  const openEditCompanyModal = (sup: SupplierItem) => {
+    const nextName = sup.name || "";
+    const nextType = sup.supplier_type || "配件廠";
+    setSupModalMode("edit_company");
+    setEditingSup(sup);
+    setEditingContact(null);
+    setSupName(nextName);
+    setSupType(nextType);
+    setSupContact("");
+    setSupLoginId("");
+    setSupCanConfirmPickup(true);
+    setSupPhone("");
+    setSupNote("");
+    setSupInitialSnap(
+      JSON.stringify({
+        name: nextName.trim(),
+        type: nextType.trim(),
+        contact: "",
+        loginId: "",
+        canConfirmPickup: true,
+        phone: "",
+        note: "",
       })
     );
     setSupError("");
@@ -569,6 +698,9 @@ export function AdminPanel({
       if (resetPwdTarget.kind === "staff" && editingStaff?.id === resetPwdTarget.id) {
         setEditingStaff({ ...editingStaff, has_password: false });
       }
+      if (resetPwdTarget.kind === "supplier_contact" && editingContact?.id === resetPwdTarget.id) {
+        setEditingContact({ ...editingContact, has_password: false });
+      }
       if (resetPwdTarget.kind === "supplier" && editingSup?.id === resetPwdTarget.id) {
         setEditingSup({ ...editingSup, has_password: false });
       }
@@ -576,6 +708,15 @@ export function AdminPanel({
       if (resetPwdTarget.kind === "staff") {
         setStaff((prev) =>
           prev.map((m) => (m.id === resetPwdTarget.id ? { ...m, has_password: false } : m))
+        );
+      } else if (resetPwdTarget.kind === "supplier_contact") {
+        setSuppliers((prev) =>
+          prev.map((s) => ({
+            ...s,
+            contacts: (s.contacts ?? []).map((c) =>
+              c.id === resetPwdTarget.id ? { ...c, has_password: false } : c
+            ),
+          }))
         );
       } else {
         setSuppliers((prev) =>
@@ -611,46 +752,111 @@ export function AdminPanel({
     }
   };
 
-  const handleSaveSupplier = async () => {
+  const handleSaveSupplier = async (skipSimilarCheck = false) => {
     setSupError("");
-    if (!supName.trim()) {
+    const trimmedSupName = supName.trim();
+    const trimmedType = supType.trim() || "配件廠";
+    const trimmedContact = supContact.trim();
+    const trimmedLoginId = supLoginId.trim();
+
+    if (!trimmedSupName) {
       setSupError("請填寫協力廠名稱");
       return;
     }
+    if (supModalMode !== "edit_company" && !trimmedContact) {
+      setSupError("請填寫聯絡人姓名（登入帳號）");
+      return;
+    }
+
+    // 連續兩字相同（或完全同名）撞名防呆浮窗檢查
+    if (
+      !skipSimilarCheck &&
+      supModalMode !== "edit_company" &&
+      (!editingContact || trimmedContact !== (editingContact.contact_name || "").trim())
+    ) {
+      const matches = findConsecutiveTwoCharMatches(
+        trimmedContact,
+        allExistingPersonNames,
+        editingContact?.id ?? null
+      );
+      if (matches.length > 0) {
+        setSimilarNamePrompt({
+          targetName: trimmedContact,
+          matches,
+          onProceed: () => {
+            setSimilarNamePrompt(null);
+            void handleSaveSupplier(true);
+          },
+        });
+        return;
+      }
+    }
+
     setSupSaving(true);
     try {
+      let method: "POST" | "PATCH" = "POST";
+      let payload: Record<string, unknown>;
+
+      if (supModalMode === "edit_company" && editingSup) {
+        method = "PATCH";
+        payload = {
+          target: "supplier",
+          id: editingSup.id,
+          name: trimmedSupName,
+          supplier_type: trimmedType,
+        };
+      } else if (supModalMode === "edit_contact" && editingContact) {
+        method = "PATCH";
+        if (contactsMigrationRequired && editingSup) {
+          payload = {
+            target: "supplier",
+            id: editingSup.id,
+            supplier_type: trimmedType,
+            contact_name: trimmedContact,
+            login_id: trimmedLoginId,
+            can_confirm_material_pickup: supCanConfirmPickup,
+            phone: supPhone.trim(),
+            note: supNote.trim(),
+          };
+        } else {
+          payload = {
+            target: "contact",
+            contact_id: editingContact.id,
+            supplier_type: trimmedType,
+            contact_name: trimmedContact,
+            login_id: trimmedLoginId,
+            can_confirm_material_pickup: supCanConfirmPickup,
+            phone: supPhone.trim(),
+            note: supNote.trim(),
+          };
+        }
+      } else {
+        method = "POST";
+        const matchedExisting = suppliers.find((s) => s.name.trim() === trimmedSupName);
+        payload = {
+          ...(matchedExisting ? { supplier_id: matchedExisting.id } : {}),
+          name: trimmedSupName,
+          supplier_type: trimmedType,
+          contact_name: trimmedContact,
+          login_id: trimmedLoginId,
+          can_confirm_material_pickup: supCanConfirmPickup,
+          phone: supPhone.trim(),
+          note: supNote.trim(),
+        };
+      }
+
       const res = await fetch("/api/suppliers", {
-        method: editingSup ? "PATCH" : "POST",
+        method,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(
-          editingSup
-            ? {
-                id: editingSup.id,
-                name: supName.trim(),
-                supplier_type: supType,
-                contact_name: supContact.trim(),
-                login_id: supLoginId.trim(),
-                can_confirm_material_pickup: supCanConfirmPickup,
-                phone: supPhone.trim(),
-                note: supNote.trim(),
-              }
-            : {
-                name: supName.trim(),
-                supplier_type: supType,
-                contact_name: supContact.trim(),
-                login_id: supLoginId.trim(),
-                can_confirm_material_pickup: supCanConfirmPickup,
-                phone: supPhone.trim(),
-                note: supNote.trim(),
-              }
-        ),
+        body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as { ok?: boolean; error?: string; supplier?: { id: string } };
+      const json = (await res.json()) as { ok?: boolean; error?: string };
       if (!res.ok || !json.ok) {
         setSupError(json.error || "儲存失敗");
         return;
       }
       setSupModalOpen(false);
+      void loadOrg();
       onOrgChanged();
     } catch {
       setSupError("連線失敗");
@@ -667,7 +873,33 @@ export function AdminPanel({
     await fetch("/api/suppliers", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: sup.id, is_active: nextActive }),
+      body: JSON.stringify({ target: "supplier", id: sup.id, is_active: nextActive }),
+    });
+    onOrgChanged();
+  };
+
+  const toggleSupplierContactActive = async (sup: SupplierItem, contact: SupplierContactItem) => {
+    if (contactsMigrationRequired) {
+      await toggleSupplierActive(sup);
+      return;
+    }
+    const nextActive = !contact.is_active;
+    setSuppliers((prev) =>
+      prev.map((s) =>
+        s.id === sup.id
+          ? {
+              ...s,
+              contacts: (s.contacts ?? []).map((c) =>
+                c.id === contact.id ? { ...c, is_active: nextActive } : c
+              ),
+            }
+          : s
+      )
+    );
+    await fetch("/api/suppliers", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: "contact", contact_id: contact.id, is_active: nextActive }),
     });
     onOrgChanged();
   };
@@ -865,7 +1097,7 @@ export function AdminPanel({
     if (!supModalOpen) return false;
     const cur = JSON.stringify({
       name: supName.trim(),
-      type: supType,
+      type: supType.trim(),
       contact: supContact.trim(),
       loginId: supLoginId.trim(),
       canConfirmPickup: supCanConfirmPickup,
@@ -898,12 +1130,37 @@ export function AdminPanel({
     return cur !== siteInitialSnap;
   }, [siteModalOpen, siteCodeInput, siteNameInput, siteTypeInput, siteColorInput, siteLinesInput, siteDefaultAccInput, siteInitialSnap]);
 
-  const handleSaveStaff = async () => {
+  const handleSaveStaff = async (skipSimilarCheck = false) => {
     setStError("");
-    if (!stName.trim()) {
+    const trimmedName = stName.trim();
+    if (!trimmedName) {
       setStError("請填寫同事姓名");
       return;
     }
+
+    // 連續兩字相同（或完全同名）跨表防呆浮窗檢查（內部同事 ＋ 所有協力廠人員）
+    if (
+      !skipSimilarCheck &&
+      (!editingStaff || trimmedName !== editingStaff.display_name.trim())
+    ) {
+      const matches = findConsecutiveTwoCharMatches(
+        trimmedName,
+        allExistingPersonNames,
+        editingStaff?.id ?? null
+      );
+      if (matches.length > 0) {
+        setSimilarNamePrompt({
+          targetName: trimmedName,
+          matches,
+          onProceed: () => {
+            setSimilarNamePrompt(null);
+            void handleSaveStaff(true);
+          },
+        });
+        return;
+      }
+    }
+
     setStSaving(true);
     try {
       // 隱藏的頁面自動清空其對應操作權限，杜絕殘留舊旗標造成列表與設定不符
@@ -3482,110 +3739,126 @@ export function AdminPanel({
         </div>
       </SafeFormModal>
 
-      {/* 分頁 3：協力廠名單與協力廠預覽（按鈕整合於卡片標題列） */}
+      {/* 分頁 3：協力廠名單與複數聯絡人帳號管理（一廠可建多位獨立人員） */}
       {subTab === "suppliers" && (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
-            <span className="font-bold text-[var(--foreground)]">
-              協力廠名單 ({suppliers.length})
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {isAdmin && onEnterSupplierPortal && suppliers.some((s) => s.is_active) && (
+        <div className="space-y-3">
+          {contactsMigrationRequired && (
+            <div className="flex items-start gap-2 rounded-xl border border-[var(--warning)] bg-amber-50/80 px-3.5 py-2.5 text-xs text-[var(--foreground)]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
+              <span>
+                尚未建立協力廠多人帳號表，請至 Supabase SQL Editor 執行{" "}
+                <code className="rounded bg-[var(--secondary)] px-1 font-mono text-[11px]">
+                  026_supplier_contacts.sql
+                </code>{" "}
+                後，即可在同一家協力廠底下新增多位獨立人員帳號並支援自由手填廠商類別。
+              </span>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden">
+            <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--secondary)] px-3.5 py-2 text-xs">
+              <span className="font-bold text-[var(--foreground)]">
+                協力廠名單 ({suppliers.length} 家 · {totalSupplierContacts} 位人員)
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isAdmin && onEnterSupplierPortal && suppliers.some((s) => s.is_active) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defaultSup =
+                        suppliers.find((s) => s.is_active && s.name === "昌龍")?.name ||
+                        suppliers.find((s) => s.is_active)?.name ||
+                        "昌龍";
+                      onEnterSupplierPortal(defaultSup);
+                    }}
+                    className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
+                  >
+                    <Eye className="h-3 w-3 text-[var(--primary)]" />
+                    協力廠預覽
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const defaultSup =
-                      suppliers.find((s) => s.is_active && s.name === "昌龍")?.name ||
-                      suppliers.find((s) => s.is_active)?.name ||
-                      "昌龍";
-                    onEnterSupplierPortal(defaultSup);
-                  }}
-                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--background)]"
+                  onClick={() => openSupplierModal()}
+                  className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
                 >
-                  <Eye className="h-3 w-3 text-[var(--primary)]" />
-                  協力廠預覽
+                  <Plus className="h-3 w-3" />
+                  新增協力廠／人員
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openSupplierModal()}
-                className="whitespace-nowrap inline-flex items-center gap-1 rounded-md bg-[var(--primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--primary-foreground)]"
-              >
-                <Plus className="h-3 w-3" />
-                新增協力廠
-              </button>
+              </div>
             </div>
-          </div>
-          {loading ? (
-            <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              載入中...
-            </div>
-          ) : suppliers.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
-              <Building2 className="h-7 w-7 opacity-40" />
-              <span>尚無協力廠資料</span>
-            </div>
-          ) : (
-            <>
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full table-fixed text-left text-xs">
-                  <colgroup>
-                    <col className="w-[130px]" />
-                    <col className="w-[90px]" />
-                    <col className="w-[155px]" />
-                    <col className="w-[125px]" />
-                    <col />
-                    <col className="w-[190px]" />
-                  </colgroup>
-                  <thead>
-                    <tr className="border-b border-[var(--border)] bg-[var(--secondary)] text-[var(--muted-foreground)]">
-                      <th className="px-3 py-2 font-semibold">協力廠名稱</th>
-                      <th className="px-3 py-2 font-semibold">類別</th>
-                      <th className="px-3 py-2 font-semibold">聯絡人（登入ID）</th>
-                      <th className="px-3 py-2 font-semibold">電話</th>
-                      <th className="px-3 py-2 font-semibold">備註 / 權限</th>
-                      <th className="px-2 py-2 text-center font-semibold">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[var(--border)]">
-                    {suppliers.map((s) => (
-                      <tr key={s.id} className={s.is_active ? "" : "opacity-55"}>
-                        <td className="px-3 py-2.5 font-bold text-[var(--foreground)] truncate">
-                          {s.name}
-                        </td>
-                        <td className="px-3 py-2.5 text-[var(--secondary-foreground)]">
-                          {s.supplier_type}
-                        </td>
-                        <td className="px-3 py-2.5 text-[var(--foreground)]">
-                          <div className="truncate font-medium">
-                            {s.contact_name || <span className="text-[var(--error)]">未設定</span>}
-                          </div>
-                          {s.login_id && (
-                            <div className="truncate font-mono text-[10px] text-[var(--primary)]">
-                              登入ID：{s.login_id}
-                            </div>
+
+            {loading ? (
+              <div className="flex items-center justify-center py-12 text-xs text-[var(--muted-foreground)]">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                載入中...
+              </div>
+            ) : suppliers.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 py-12 text-xs text-[var(--muted-foreground)]">
+                <Building2 className="h-7 w-7 opacity-40" />
+                <span>尚無協力廠資料</span>
+              </div>
+            ) : (
+              <div className="p-2.5 sm:p-3 space-y-2.5 bg-[var(--background)]">
+                {suppliers.map((s) => {
+                  const contacts: SupplierContactItem[] =
+                    Array.isArray(s.contacts) && s.contacts.length > 0
+                      ? s.contacts
+                      : s.contact_name
+                      ? [
+                          {
+                            id: s.id,
+                            supplier_id: s.id,
+                            supplier_name: s.name,
+                            contact_name: s.contact_name,
+                            login_id: s.login_id || "",
+                            phone: s.phone || "",
+                            can_confirm_material_pickup: s.can_confirm_material_pickup !== false,
+                            note: s.note || "",
+                            is_active: s.is_active,
+                            has_password: Boolean(s.has_password),
+                          },
+                        ]
+                      : [];
+                  return (
+                    <div
+                      key={s.id}
+                      className={`rounded-xl border border-[var(--border)] bg-[var(--card)] overflow-hidden ${
+                        s.is_active ? "" : "opacity-65"
+                      }`}
+                    >
+                      {/* 協力廠公司標題列 */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--secondary)]/70 px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <Building2 className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                          <span className="font-bold text-[var(--foreground)]">{s.name}</span>
+                          <span className="rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0 text-[10.5px] font-medium text-[var(--secondary-foreground)]">
+                            {s.supplier_type}
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                            ({contacts.length} 人)
+                          </span>
+                          {!s.is_active && (
+                            <span className="rounded bg-[var(--error)]/15 px-1.5 py-0 text-[10px] font-bold text-[var(--error)]">
+                              廠商已停用
+                            </span>
                           )}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[var(--foreground)] truncate">
-                          {s.phone || "-"}
-                        </td>
-                        <td className="px-3 py-2.5 text-[var(--muted-foreground)]">
-                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                            {s.can_confirm_material_pickup !== false && (
-                              <span className="shrink-0 rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--site-jsh-text)]">
-                                可確認載料結案
-                              </span>
-                            )}
-                            <span className="truncate">{s.note || "-"}</span>
-                          </div>
-                        </td>
-                        <td className="px-2 py-2.5 text-center whitespace-nowrap space-x-1.5">
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openSupplierModal(s)}
+                            className="whitespace-nowrap inline-flex items-center gap-1 rounded-md border border-[var(--primary)]/50 bg-[var(--card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--primary)] hover:bg-[var(--site-js1-bg)]"
+                          >
+                            <Plus className="h-3 w-3" />
+                            新增人員
+                          </button>
                           {isAdmin && onEnterSupplierPortal && s.is_active && (
                             <button
                               type="button"
                               onClick={() => onEnterSupplierPortal(s.name)}
-                              className="inline-flex items-center gap-0.5 rounded border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
+                              className="whitespace-nowrap inline-flex items-center gap-0.5 rounded-md border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
                             >
                               <Eye className="h-3 w-3" />
                               預覽
@@ -3593,82 +3866,175 @@ export function AdminPanel({
                           )}
                           <button
                             type="button"
-                            onClick={() => openSupplierModal(s)}
-                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                            onClick={() => openEditCompanyModal(s)}
+                            className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] hover:bg-[var(--background)]"
                           >
-                            編輯
+                            廠商設定
                           </button>
                           <button
                             type="button"
                             onClick={() => void toggleSupplierActive(s)}
-                            className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                            className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                           >
-                            {s.is_active ? "停用" : "啟用"}
+                            {s.is_active ? "停用廠商" : "啟用廠商"}
                           </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        </div>
+                      </div>
 
-              <div className="md:hidden divide-y divide-[var(--border)]">
-                {suppliers.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`p-3 space-y-1.5 text-xs ${s.is_active ? "" : "opacity-55"}`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <span className="font-bold text-[var(--foreground)]">{s.name}</span>
-                        <span className="ml-2 text-[11px] text-[var(--muted-foreground)]">
-                          {s.supplier_type}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isAdmin && onEnterSupplierPortal && s.is_active && (
-                          <button
-                            type="button"
-                            onClick={() => onEnterSupplierPortal(s.name)}
-                            className="inline-flex items-center gap-0.5 rounded border border-[var(--primary)]/40 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--site-js1-text)]"
-                          >
-                            <Eye className="h-3 w-3" />
-                            預覽
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openSupplierModal(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
-                        >
-                          編輯
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void toggleSupplierActive(s)}
-                          className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
-                        >
-                          {s.is_active ? "停用" : "啟用"}
-                        </button>
-                      </div>
+                      {/* 旗下複數聯絡人清單 */}
+                      {contacts.length === 0 ? (
+                        <div className="py-5 text-center text-[11px] text-[var(--muted-foreground)]">
+                          此協力廠尚未建立人員帳號，請點右上「+ 新增人員」
+                        </div>
+                      ) : (
+                        <>
+                          <div className="hidden md:block overflow-x-auto">
+                            <table className="w-full table-fixed text-left text-xs">
+                              <colgroup>
+                                <col className="w-[180px]" />
+                                <col className="w-[130px]" />
+                                <col />
+                                <col className="w-[135px]" />
+                              </colgroup>
+                              <thead>
+                                <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
+                                  <th className="px-3 py-1.5 font-semibold">聯絡人（登入ID）</th>
+                                  <th className="px-3 py-1.5 font-semibold">電話</th>
+                                  <th className="px-3 py-1.5 font-semibold">權限 / 備註</th>
+                                  <th className="px-2 py-1.5 text-center font-semibold">操作</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[var(--border)]">
+                                {contacts.map((c) => (
+                                  <tr key={c.id} className={c.is_active ? "" : "opacity-55"}>
+                                    <td className="px-3 py-2 text-[var(--foreground)]">
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="font-bold truncate">
+                                          {c.contact_name || (
+                                            <span className="text-[var(--error)]">未設定</span>
+                                          )}
+                                        </span>
+                                        {c.is_active && !c.has_password && (
+                                          <span
+                                            title="此人員尚未設定登入密碼"
+                                            className="shrink-0 rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800"
+                                          >
+                                            未設密碼
+                                          </span>
+                                        )}
+                                      </div>
+                                      {c.login_id && (
+                                        <div className="truncate font-mono text-[10px] text-[var(--primary)]">
+                                          登入ID：{c.login_id}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 font-mono text-[var(--foreground)] truncate">
+                                      {c.phone || "-"}
+                                    </td>
+                                    <td className="px-3 py-2 text-[var(--muted-foreground)]">
+                                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                        {c.can_confirm_material_pickup !== false && (
+                                          <span className="shrink-0 rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--site-jsh-text)]">
+                                            可確認載料結案
+                                          </span>
+                                        )}
+                                        <span className="truncate">{c.note || "-"}</span>
+                                      </div>
+                                    </td>
+                                    <td className="px-2 py-2 text-center whitespace-nowrap space-x-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditContactModal(s, c)}
+                                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] hover:bg-[var(--secondary)]"
+                                      >
+                                        編輯
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => void toggleSupplierContactActive(s, c)}
+                                        className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                                      >
+                                        {c.is_active ? "停用" : "啟用"}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          <div className="md:hidden divide-y divide-[var(--border)]">
+                            {contacts.map((c) => (
+                              <div
+                                key={c.id}
+                                className={`p-2.5 space-y-1 text-xs ${c.is_active ? "" : "opacity-55"}`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0 flex items-center gap-1.5">
+                                    <span className="font-bold text-[var(--foreground)] truncate">
+                                      {c.contact_name || "未設定"}
+                                    </span>
+                                    {c.is_active && !c.has_password && (
+                                      <span className="shrink-0 rounded border border-amber-400/80 bg-amber-50 px-1.5 py-0 text-[10px] font-semibold text-amber-800">
+                                        未設密碼
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditContactModal(s, c)}
+                                      className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px]"
+                                    >
+                                      編輯
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void toggleSupplierContactActive(s, c)}
+                                      className="rounded border border-[var(--border)] bg-[var(--background)] px-2 py-0.5 text-[11px] text-[var(--muted-foreground)]"
+                                    >
+                                      {c.is_active ? "停用" : "啟用"}
+                                    </button>
+                                  </div>
+                                </div>
+                                {c.login_id && (
+                                  <div className="font-mono text-[10px] text-[var(--primary)]">
+                                    登入ID：{c.login_id}
+                                  </div>
+                                )}
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                                  {c.can_confirm_material_pickup !== false && (
+                                    <span className="rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0 text-[10px] font-semibold text-[var(--site-jsh-text)]">
+                                      可確認載料結案
+                                    </span>
+                                  )}
+                                  {[c.phone, c.note].filter(Boolean).join(" · ")}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
                     </div>
-                    {(s.contact_name || s.phone || s.note) && (
-                      <div className="text-[11px] text-[var(--muted-foreground)]">
-                        {[s.contact_name, s.phone, s.note].filter(Boolean).join(" · ")}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
-            </>
-          )}
+            )}
+          </div>
         </div>
       )}
 
-      {/* 新增 / 編輯協力廠彈窗 */}
+      {/* 新增／編輯協力廠與人員彈窗 */}
       <SafeFormModal
         open={supModalOpen}
-        title={editingSup ? "編輯協力廠" : "新增協力廠"}
+        title={
+          supModalMode === "edit_company"
+            ? `協力廠設定 · ${editingSup?.name || ""}`
+            : supModalMode === "edit_contact"
+            ? `編輯協力廠人員 · ${editingSup?.name || ""}`
+            : "新增協力廠／人員"
+        }
         isDirty={isSupDirty}
         onClose={() => setSupModalOpen(false)}
         footer={
@@ -3682,7 +4048,11 @@ export function AdminPanel({
             </button>
             <button
               type="button"
-              disabled={supSaving || !supName.trim()}
+              disabled={
+                supSaving ||
+                !supName.trim() ||
+                (supModalMode !== "edit_company" && !supContact.trim())
+              }
               onClick={() => void handleSaveSupplier()}
               className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
             >
@@ -3693,135 +4063,197 @@ export function AdminPanel({
         }
       >
         <div className="space-y-3 text-xs">
+          {/* 協力廠名稱 ＋ 廠商類別（支援手填＋快捷點選） */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label className="mb-1 block font-semibold">協力廠名稱</label>
               <input
                 type="text"
+                disabled={supModalMode === "edit_contact"}
                 value={supName}
-                onChange={(e) => setSupName(e.target.value)}
-                placeholder="例：昌龍"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSupName(val);
+                  if (supModalMode === "add") {
+                    const matched = suppliers.find((s) => s.name === val.trim());
+                    if (matched) setSupType(matched.supplier_type || "配件廠");
+                  }
+                }}
+                placeholder="可點下方既有廠商或輸入新廠商名"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs disabled:opacity-65"
               />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold">廠商類別</label>
-              <select
-                value={supType}
-                onChange={(e) => setSupType(e.target.value)}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              >
-                {SUPPLIER_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div>
-              <label className="mb-1 block font-semibold">聯絡人姓名（登入帳號）</label>
-              <input
-                type="text"
-                value={supContact}
-                onChange={(e) => setSupContact(e.target.value)}
-                placeholder="例：楊荃凱（以此姓名登入專區）"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[var(--muted-foreground)]">電話（選填）</label>
-              <input
-                type="text"
-                value={supPhone}
-                onChange={(e) => setSupPhone(e.target.value)}
-                placeholder="輸入電話"
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[var(--muted-foreground)]">
-              防撞名登入識別帳號（選填，平時留空直接以聯絡人姓名登入）
-            </label>
-            <input
-              type="text"
-              value={supLoginId}
-              onChange={(e) => setSupLoginId(e.target.value)}
-              placeholder="僅與內部同事或其他廠商撞名時填寫（例：昌龍-陳大明）"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-            />
-          </div>
-
-          <label className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={supCanConfirmPickup}
-              onChange={(e) => setSupCanConfirmPickup(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
-            />
-            <div className="space-y-0.5">
-              <div className="font-semibold text-[var(--foreground)]">
-                允許確認「待載原料已載走結案」（含退回上一步）
-              </div>
-              <div className="text-[10.5px] text-[var(--muted-foreground)]">
-                開啟後，協力廠端於「待載原料」看到已備妥原料時，可點擊確認載走結案（誤按可退回）
-              </div>
-            </div>
-          </label>
-
-          <div>
-            <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
-            <input
-              type="text"
-              value={supNote}
-              onChange={(e) => setSupNote(e.target.value)}
-              placeholder="輸入備註"
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
-            />
-          </div>
-
-          {isAdmin && (
-            <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold">登入密碼</span>
-                {editingSup && (
-                  <button
-                    type="button"
-                    disabled={resetPwdBusy}
-                    onClick={() =>
-                      setResetPwdTarget({
-                        kind: "supplier",
-                        id: editingSup.id,
-                        name: editingSup.name,
-                      })
-                    }
-                    className="whitespace-nowrap rounded-md border border-[var(--error)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
-                  >
-                    重設密碼
-                  </button>
-                )}
-              </div>
-              {editingSup ? (
-                <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs">
-                  <span className="font-mono tracking-widest text-[var(--foreground)]">
-                    {editingSup.has_password ? "****" : "未設定"}
-                  </span>
-                  <span className="text-[10px] text-[var(--muted-foreground)]">
-                    {editingSup.has_password
-                      ? "已加密保護・重設將恢復免密碼登入"
-                      : "目前免密碼登入・登入後可自行設定"}
-                  </span>
+              {supModalMode === "add" && suppliers.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {suppliers
+                    .filter((s) => s.is_active)
+                    .map((s) => {
+                      const picked = supName.trim() === s.name;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSupName(s.name);
+                            setSupType(s.supplier_type || "配件廠");
+                          }}
+                          className={`rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                            picked
+                              ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                              : "border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      );
+                    })}
                 </div>
-              ) : (
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
-                  新建帳號預設免密碼，對方登入後可自行設定密碼
+              )}
+              {supModalMode === "add" && supName.trim() && (
+                <div className="mt-1 text-[10.5px] text-[var(--primary)] font-medium">
+                  {suppliers.some((s) => s.name.trim() === supName.trim())
+                    ? `將歸屬至既有協力廠「${supName.trim()}」底下新增人員`
+                    : `將建立全新協力廠「${supName.trim()}」並新增首位人員`}
                 </div>
               )}
             </div>
+
+            <div>
+              <label className="mb-1 block font-semibold">廠商類別（可快選或手填）</label>
+              <input
+                type="text"
+                value={supType}
+                onChange={(e) => setSupType(e.target.value)}
+                placeholder="例：配件廠、雷射切割廠、陽極廠"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+              <div className="mt-1.5 flex flex-wrap gap-1">
+                {SUPPLIER_TYPES.map((t) => {
+                  const active = supType.trim() === t;
+                  return (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setSupType(t)}
+                      className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                        active
+                          ? "border-[var(--primary)] bg-[var(--site-js1-bg)] font-bold text-[var(--site-js1-text)]"
+                          : "border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {supModalMode !== "edit_company" && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 border-t border-[var(--border)] pt-2.5">
+                <div>
+                  <label className="mb-1 block font-semibold">聯絡人姓名（登入帳號）</label>
+                  <input
+                    type="text"
+                    value={supContact}
+                    onChange={(e) => setSupContact(e.target.value)}
+                    placeholder="例：楊荃凱、蘇麗玉（以此姓名登入）"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[var(--muted-foreground)]">電話（選填）</label>
+                  <input
+                    type="text"
+                    value={supPhone}
+                    onChange={(e) => setSupPhone(e.target.value)}
+                    placeholder="輸入電話"
+                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[var(--muted-foreground)]">
+                  防撞名登入識別帳號（選填，平時留空直接以聯絡人姓名登入）
+                </label>
+                <input
+                  type="text"
+                  value={supLoginId}
+                  onChange={(e) => setSupLoginId(e.target.value)}
+                  placeholder="僅與內部同事或其他人員完全同名時填寫（例：昌龍-陳大明）"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                />
+              </div>
+
+              <label className="flex items-start gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={supCanConfirmPickup}
+                  onChange={(e) => setSupCanConfirmPickup(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--primary)]"
+                />
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-[var(--foreground)]">
+                    允許確認「待載原料已載走結案」（含退回上一步）
+                  </div>
+                  <div className="text-[10.5px] text-[var(--muted-foreground)]">
+                    開啟後，此人員於「待載原料」看到已備妥原料時，可點擊確認載走結案（誤按可退回）
+                  </div>
+                </div>
+              </label>
+
+              <div>
+                <label className="mb-1 block text-[var(--muted-foreground)]">備註（選填）</label>
+                <input
+                  type="text"
+                  value={supNote}
+                  onChange={(e) => setSupNote(e.target.value)}
+                  placeholder="輸入備註"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+                />
+              </div>
+
+              {isAdmin && (
+                <div className="space-y-1.5 border-t border-[var(--border)] pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold">登入密碼</span>
+                    {supModalMode === "edit_contact" && editingContact && (
+                      <button
+                        type="button"
+                        disabled={resetPwdBusy}
+                        onClick={() =>
+                          setResetPwdTarget({
+                            kind: contactsMigrationRequired ? "supplier" : "supplier_contact",
+                            id: contactsMigrationRequired && editingSup ? editingSup.id : editingContact.id,
+                            name: `${editingSup?.name || ""} · ${editingContact.contact_name}`,
+                          })
+                        }
+                        className="whitespace-nowrap rounded-md border border-[var(--error)]/50 bg-[var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--error)] hover:bg-red-50 disabled:opacity-40"
+                      >
+                        重設密碼
+                      </button>
+                    )}
+                  </div>
+                  {supModalMode === "edit_contact" && editingContact ? (
+                    <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs">
+                      <span className="font-mono tracking-widest text-[var(--foreground)]">
+                        {editingContact.has_password ? "****" : "未設定"}
+                      </span>
+                      <span className="text-[10px] text-[var(--muted-foreground)]">
+                        {editingContact.has_password
+                          ? "已加密保護・重設將恢復免密碼登入"
+                          : "目前免密碼登入・登入後可自行設定"}
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-[11px] text-[var(--muted-foreground)]">
+                      新建帳號預設免密碼，對方登入後可自行設定個人密碼
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
 
           {supError && (
@@ -4337,6 +4769,88 @@ export function AdminPanel({
           )}
         </div>
       </SafeFormModal>
+
+      {/* 連續兩字相同撞名確認浮窗（跨內部同事與協力廠人員互查） */}
+      {similarNamePrompt && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/45 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="w-full max-w-md rounded-xl border border-amber-400 bg-[var(--card)] shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-3">
+              <div className="flex items-center gap-1.5 font-bold text-sm text-amber-950">
+                <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>人員姓名相似提醒</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSimilarNamePrompt(null)}
+                aria-label="關閉提醒"
+                className="rounded p-1 text-amber-800 hover:bg-amber-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <p className="leading-relaxed text-[var(--foreground)]">
+                您即將建立的人員名稱「<strong className="text-[var(--primary)]">{similarNamePrompt.targetName}</strong>」與以下既有人員
+                {similarNamePrompt.matches.some((m) => m.isExact)
+                  ? "名稱相同或有連續兩字相同"
+                  : "有連續兩字相同"}
+                ，請問<strong>是否為同一人</strong>？
+              </p>
+
+              <div className="max-h-48 overflow-y-auto divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--background)] scrollbar-thin">
+                {similarNamePrompt.matches.map((m) => (
+                  <div
+                    key={`${m.kind}_${m.id}`}
+                    className="flex items-center justify-between gap-2 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-[var(--foreground)]">{m.name}</div>
+                      <div className="text-[10.5px] text-[var(--muted-foreground)]">
+                        {m.roleLabel}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                        m.isExact
+                          ? "border-[var(--error)]/50 bg-red-50 text-[var(--error)]"
+                          : "border-amber-300 bg-amber-50 text-amber-900"
+                      }`}
+                    >
+                      {m.isExact ? "完全同名" : `相同「${m.matchedText}」`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {similarNamePrompt.matches.some((m) => m.isExact) && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50/70 px-3 py-2 text-[11px] leading-relaxed text-amber-900">
+                  提醒：若確認為「不同人」但姓名完全相同，建議於表單加上區分字樣或填寫「防撞名登入識別帳號」，以免兩人登入時系統無法分辨。
+                </div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--secondary)] px-4 py-2.5">
+              <button
+                type="button"
+                onClick={() => setSimilarNamePrompt(null)}
+                className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs font-semibold text-[var(--foreground)] hover:bg-[var(--background)]"
+              >
+                是同一人（取消）
+              </button>
+              <button
+                type="button"
+                onClick={() => similarNamePrompt.onProceed()}
+                className="whitespace-nowrap rounded-lg bg-[var(--primary)] px-3.5 py-1.5 text-xs font-bold text-[var(--primary-foreground)] hover:opacity-90"
+              >
+                非同一人，繼續建立
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <NoticeDialog
         open={skuConfirmOpen}

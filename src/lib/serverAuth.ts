@@ -134,35 +134,78 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
     const supabase = getSupabaseServerClient();
 
     if (cookieSession.kind === "supplier") {
-      let supQuery = await supabase
-        .from("suppliers")
-        .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active")
-        .eq("id", cookieSession.id)
-        .maybeSingle();
-      if (
-        supQuery.error &&
-        (supQuery.error.message.includes("login_id") ||
-          supQuery.error.message.includes("can_confirm_material_pickup"))
-      ) {
-        const fb = await supabase
+      // 優先查詢 026 supplier_contacts，若尚未遷移或為舊版 Cookie ID 則降級查詢 suppliers
+      let resolvedSup: {
+        displayLabel: string;
+        supplierName: string;
+        canConfirmPickup: boolean;
+        isActive: boolean;
+      } | null = null;
+
+      const [contactRes, revokedAt] = await Promise.all([
+        supabase
+          .from("supplier_contacts")
+          .select("id, supplier_id, contact_name, can_confirm_material_pickup, is_active")
+          .eq("id", cookieSession.id)
+          .maybeSingle(),
+        getStaffForceLogoutAt(supabase),
+      ]);
+
+      if (!contactRes.error && contactRes.data) {
+        const { data: parentSup } = await supabase
           .from("suppliers")
-          .select("id, name, contact_name, is_active")
+          .select("id, name, is_active")
+          .eq("id", contactRes.data.supplier_id)
+          .maybeSingle();
+        if (parentSup) {
+          resolvedSup = {
+            displayLabel: String(contactRes.data.contact_name || "").trim() || parentSup.name,
+            supplierName: String(parentSup.name || ""),
+            canConfirmPickup: contactRes.data.can_confirm_material_pickup !== false,
+            isActive: Boolean(contactRes.data.is_active && parentSup.is_active),
+          };
+        }
+      }
+
+      if (!resolvedSup) {
+        let supQuery = await supabase
+          .from("suppliers")
+          .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active")
           .eq("id", cookieSession.id)
           .maybeSingle();
-        supQuery = {
-          ...fb,
-          data: fb.data
-            ? {
-                ...fb.data,
-                login_id: "",
-                can_confirm_material_pickup: true,
-              }
-            : null,
-        } as typeof supQuery;
+        if (
+          supQuery.error &&
+          (supQuery.error.message.includes("login_id") ||
+            supQuery.error.message.includes("can_confirm_material_pickup"))
+        ) {
+          const fb = await supabase
+            .from("suppliers")
+            .select("id, name, contact_name, is_active")
+            .eq("id", cookieSession.id)
+            .maybeSingle();
+          supQuery = {
+            ...fb,
+            data: fb.data
+              ? {
+                  ...fb.data,
+                  login_id: "",
+                  can_confirm_material_pickup: true,
+                }
+              : null,
+          } as typeof supQuery;
+        }
+        const sup = supQuery.data;
+        if (sup) {
+          resolvedSup = {
+            displayLabel: String(sup.contact_name || "").trim() || sup.name,
+            supplierName: sup.name,
+            canConfirmPickup: sup.can_confirm_material_pickup !== false,
+            isActive: Boolean(sup.is_active),
+          };
+        }
       }
-      const [sup, revokedAt] = [supQuery.data, await getStaffForceLogoutAt(supabase)];
 
-      if (!sup || !sup.is_active) {
+      if (!resolvedSup || !resolvedSup.isActive) {
         liveSessionCache.set(cacheKey, { session: null, expiresAt: now + SESSION_CACHE_TTL_MS });
         return null;
       }
@@ -171,13 +214,12 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
         return null;
       }
 
-      const displayLabel = String(sup.contact_name || "").trim() || sup.name;
       const resolved: SessionPayload = {
         ...cookieSession,
         kind: "supplier",
-        display_name: displayLabel,
-        supplier_name: sup.name,
-        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
+        display_name: resolvedSup.displayLabel,
+        supplier_name: resolvedSup.supplierName,
+        can_confirm_material_pickup: resolvedSup.canConfirmPickup,
         is_admin: false,
         can_schedule: false,
         can_confirm_mo: false,

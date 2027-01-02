@@ -440,6 +440,19 @@ export interface ProductionScheduleItem {
   bom_sibling_skus?: string[];
 }
 
+export interface SupplierContactItem {
+  id: string;
+  supplier_id: string;
+  supplier_name?: string;
+  contact_name: string;
+  login_id: string;
+  phone: string;
+  can_confirm_material_pickup: boolean;
+  note: string;
+  is_active: boolean;
+  has_password: boolean;
+}
+
 export interface SupplierItem {
   id: string;
   name: string;
@@ -451,6 +464,7 @@ export interface SupplierItem {
   note?: string;
   is_active: boolean;
   has_password?: boolean;
+  contacts?: SupplierContactItem[];
 }
 
 export type MaterialPickupStatus = "備料中" | "已備妥待載" | "已載走結案";

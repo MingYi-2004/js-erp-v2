@@ -72,14 +72,18 @@ export async function PATCH(
       if (error) {
         return NextResponse.json({ error: error.message }, { status: 500 });
       }
+      const actorDisplay =
+        session.display_name && session.display_name !== ownName
+          ? `${ownName}（${session.display_name}）`
+          : ownName;
       await recordAuditLogsBatch(
         supabase,
         validIds.map((poId) => ({
           ref_type: "po" as const,
           ref_id: poId,
           action_label: "協力廠接單",
-          detail_text: `${ownName} 已確認接單`,
-          operator_name: ownName,
+          detail_text: `${actorDisplay} 已確認接單`,
+          operator_name: actorDisplay,
         }))
       );
       const safeItems = (data ?? []).map((row) => ({ ...row, internal_note: "" }));

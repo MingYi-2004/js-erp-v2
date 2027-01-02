@@ -266,31 +266,74 @@ export async function GET(req: NextRequest) {
     const supabase = getSupabaseServerClient();
 
     if (session.kind === "supplier") {
-      let supRes = await supabase
-        .from("suppliers")
-        .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active, password_hash")
+      // 優先查詢 supplier_contacts（026 一廠多人帳號表），無紀錄或未遷移時自動降級相容舊 suppliers.id
+      let resolvedSup: {
+        displayName: string;
+        supplierName: string;
+        canConfirmPickup: boolean;
+        hasPassword: boolean;
+        isActive: boolean;
+      } | null = null;
+
+      const contactRes = await supabase
+        .from("supplier_contacts")
+        .select("id, supplier_id, contact_name, login_id, can_confirm_material_pickup, is_active, password_hash")
         .eq("id", session.id)
         .maybeSingle();
-      if (
-        supRes.error &&
-        (supRes.error.message.includes("login_id") ||
-          supRes.error.message.includes("can_confirm_material_pickup"))
-      ) {
-        const fb = await supabase
+
+      if (!contactRes.error && contactRes.data) {
+        const { data: parentSup } = await supabase
           .from("suppliers")
-          .select("id, name, contact_name, is_active, password_hash")
+          .select("id, name, is_active")
+          .eq("id", contactRes.data.supplier_id)
+          .maybeSingle();
+        if (parentSup) {
+          resolvedSup = {
+            displayName: String(contactRes.data.contact_name || "").trim() || parentSup.name,
+            supplierName: String(parentSup.name || ""),
+            canConfirmPickup: contactRes.data.can_confirm_material_pickup !== false,
+            hasPassword: Boolean(contactRes.data.password_hash),
+            isActive: Boolean(contactRes.data.is_active && parentSup.is_active),
+          };
+        }
+      }
+
+      if (!resolvedSup) {
+        let supRes = await supabase
+          .from("suppliers")
+          .select("id, name, contact_name, login_id, can_confirm_material_pickup, is_active, password_hash")
           .eq("id", session.id)
           .maybeSingle();
-        supRes = {
-          ...fb,
-          data: fb.data
-            ? { ...fb.data, login_id: "", can_confirm_material_pickup: true }
-            : null,
-        } as typeof supRes;
+        if (
+          supRes.error &&
+          (supRes.error.message.includes("login_id") ||
+            supRes.error.message.includes("can_confirm_material_pickup"))
+        ) {
+          const fb = await supabase
+            .from("suppliers")
+            .select("id, name, contact_name, is_active, password_hash")
+            .eq("id", session.id)
+            .maybeSingle();
+          supRes = {
+            ...fb,
+            data: fb.data
+              ? { ...fb.data, login_id: "", can_confirm_material_pickup: true }
+              : null,
+          } as typeof supRes;
+        }
+        const sup = supRes.data;
+        if (sup) {
+          resolvedSup = {
+            displayName: String(sup.contact_name || "").trim() || sup.name,
+            supplierName: sup.name,
+            canConfirmPickup: sup.can_confirm_material_pickup !== false,
+            hasPassword: Boolean(sup.password_hash),
+            isActive: Boolean(sup.is_active),
+          };
+        }
       }
-      const sup = supRes.data;
 
-      if (!sup || !sup.is_active) {
+      if (!resolvedSup || !resolvedSup.isActive) {
         const res = NextResponse.json({ authenticated: false, user: null, hasPassword: false });
         res.cookies.set(SESSION_COOKIE_NAME, "", {
           httpOnly: true,
@@ -315,12 +358,12 @@ export async function GET(req: NextRequest) {
         return res;
       }
 
-      const supplierHasPassword = Boolean(sup.password_hash);
+      const supplierHasPassword = resolvedSup.hasPassword;
       const supplierUser: SessionPayload = {
         ...session,
-        display_name: String(sup.contact_name || "").trim() || sup.name,
-        supplier_name: sup.name,
-        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
+        display_name: resolvedSup.displayName,
+        supplier_name: resolvedSup.supplierName,
+        can_confirm_material_pickup: resolvedSup.canConfirmPickup,
       };
       const res = NextResponse.json({
         authenticated: true,
@@ -760,7 +803,7 @@ export async function POST(req: NextRequest) {
     let payload: SessionPayload | null = null;
     let accountHasPassword = false;
 
-    const [{ data: member }, supRowsRes] = await Promise.all([
+    const [{ data: member }, supRowsRes, contactsRes] = await Promise.all([
       supabase
         .from("staff_members")
         .select("*")
@@ -768,15 +811,64 @@ export async function POST(req: NextRequest) {
         .eq("is_active", true)
         .maybeSingle(),
       supabase.from("suppliers").select("*").eq("is_active", true),
+      supabase.from("supplier_contacts").select("*").eq("is_active", true),
     ]);
 
     const activeSuppliers = (supRowsRes.data ?? []) as Array<Record<string, unknown>>;
-    const sup =
-      activeSuppliers.find((s) => String(s.login_id || "").trim() === name) ??
-      activeSuppliers.find(
-        (s) => !String(s.login_id || "").trim() && String(s.contact_name || "").trim() === name
-      ) ??
-      null;
+    const activeSupById = new Map<string, Record<string, unknown>>(
+      activeSuppliers.map((s) => [String(s.id), s])
+    );
+
+    // 優先比對 026 supplier_contacts（同一協力廠多位獨立登入帳號），未遷移時自動降級比對舊 suppliers
+    let supLoginMatch: {
+      id: string;
+      displayName: string;
+      supplierName: string;
+      canConfirmPickup: boolean;
+      passwordHash: string | null;
+    } | null = null;
+
+    if (!contactsRes.error && Array.isArray(contactsRes.data)) {
+      const activeContacts = (contactsRes.data as Array<Record<string, unknown>>).filter((c) =>
+        activeSupById.has(String(c.supplier_id))
+      );
+      const hitContact =
+        activeContacts.find((c) => String(c.login_id || "").trim() === name) ??
+        activeContacts.find(
+          (c) => !String(c.login_id || "").trim() && String(c.contact_name || "").trim() === name
+        ) ??
+        null;
+      if (hitContact) {
+        const parentSup = activeSupById.get(String(hitContact.supplier_id));
+        const supName = String(parentSup?.name || "");
+        const contactName = String(hitContact.contact_name || "").trim();
+        supLoginMatch = {
+          id: String(hitContact.id),
+          displayName: contactName || supName,
+          supplierName: supName,
+          canConfirmPickup: hitContact.can_confirm_material_pickup !== false,
+          passwordHash: (hitContact.password_hash as string | null | undefined) ?? null,
+        };
+      }
+    } else {
+      const legacySup =
+        activeSuppliers.find((s) => String(s.login_id || "").trim() === name) ??
+        activeSuppliers.find(
+          (s) => !String(s.login_id || "").trim() && String(s.contact_name || "").trim() === name
+        ) ??
+        null;
+      if (legacySup) {
+        const supName = String(legacySup.name || "");
+        const supContact = String(legacySup.contact_name || "").trim();
+        supLoginMatch = {
+          id: String(legacySup.id),
+          displayName: supContact || supName,
+          supplierName: supName,
+          canConfirmPickup: legacySup.can_confirm_material_pickup !== false,
+          passwordHash: (legacySup.password_hash as string | null | undefined) ?? null,
+        };
+      }
+    }
 
     // 最高管理者（陳明義）專屬流程：密碼錯誤立刻鎖定該電腦 1 天；正確且已啟用 2FA 則進入第二步動態碼驗證
     if (isTargetMaster) {
@@ -862,18 +954,16 @@ export async function POST(req: NextRequest) {
       const canPersist30d = remember && (accountHasPassword || isPublicKiosk);
       const exp = nowMs + (canPersist30d ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
       payload = await buildStaffPayload(supabase, member as Record<string, unknown>, nowMs, exp);
-    } else if (sup && verifyPassword(password, (sup.password_hash as string | null | undefined) ?? null)) {
-      accountHasPassword = Boolean(sup.password_hash);
+    } else if (supLoginMatch && verifyPassword(password, supLoginMatch.passwordHash)) {
+      accountHasPassword = Boolean(supLoginMatch.passwordHash);
       const canPersist30d = remember && accountHasPassword;
       const exp = nowMs + (canPersist30d ? SESSION_MAX_AGE_SECONDS : 12 * 60 * 60) * 1000;
-      const supName = String(sup.name || "");
-      const supContact = String(sup.contact_name || "").trim();
       payload = {
         kind: "supplier",
-        id: String(sup.id),
-        display_name: supContact || supName,
-        supplier_name: supName,
-        can_confirm_material_pickup: sup.can_confirm_material_pickup !== false,
+        id: supLoginMatch.id,
+        display_name: supLoginMatch.displayName,
+        supplier_name: supLoginMatch.supplierName,
+        can_confirm_material_pickup: supLoginMatch.canConfirmPickup,
         is_admin: false,
         can_schedule: false,
         can_confirm_mo: false,
