@@ -367,8 +367,14 @@ export function groupPurchaseOrders(list: PurchaseOrderItem[]): GroupedPurchaseO
           (minDate, x) => (x.due_date && x.due_date < minDate ? x.due_date : minDate),
           first.due_date
         ) || first.due_date,
-      supplier_note: items.map((x) => x.supplier_note).find(Boolean) || "",
-      internal_note: items.map((x) => x.internal_note).find(Boolean) || "",
+      supplier_note:
+        Array.from(new Set(items.map((x) => (x.supplier_note || "").trim()).filter(Boolean))).join(
+          "／"
+        ) || "",
+      internal_note:
+        Array.from(new Set(items.map((x) => (x.internal_note || "").trim()).filter(Boolean))).join(
+          "／"
+        ) || "",
       created_by: items.map((x) => x.created_by).find(Boolean) || "",
       created_at: first.created_at,
       is_all_confirmed: isAllConfirmed,

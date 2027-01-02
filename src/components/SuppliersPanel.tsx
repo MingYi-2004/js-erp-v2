@@ -585,11 +585,26 @@ export function SuppliersPanel({
                   </div>
                 </div>
 
-                {/* 頂列第 2 排：左（下單日 · 協力廠備註）｜ 右（建單人移至日期左側 + 預交/交貨日） */}
+                {/* 頂列第 2 排：左（下單日 · 協力廠備註 · 內部備註）｜ 右（建單人移至日期左側 + 預交/交貨日） */}
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-                  <div className="min-w-0 truncate">
-                    <span className="font-mono">訂 {formatMmDd(grp.created_at)}</span>
-                    {grp.supplier_note && <span> · 備註：{grp.supplier_note}</span>}
+                  <div
+                    className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0"
+                    title={[
+                      grp.supplier_note ? `給協力廠備註：${grp.supplier_note}` : "",
+                      grp.internal_note ? `內部備註：${grp.internal_note}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ｜ ")}
+                  >
+                    <span className="font-mono shrink-0">訂 {formatMmDd(grp.created_at)}</span>
+                    {grp.supplier_note && (
+                      <span className="truncate max-w-full">· 備註：{grp.supplier_note}</span>
+                    )}
+                    {grp.internal_note && (
+                      <span className="inline-flex items-center rounded border border-amber-300/90 bg-amber-50 px-1.5 py-0 text-[10.5px] font-semibold text-amber-900 max-w-full truncate">
+                        內部：{grp.internal_note}
+                      </span>
+                    )}
                   </div>
                   <div className="shrink-0 flex items-center gap-1.5 whitespace-nowrap">
                     {grp.created_by && (
