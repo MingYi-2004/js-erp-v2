@@ -684,39 +684,58 @@ export function MaterialPickupPanel({
                       key={`${pickup.id}_${idx}`}
                       className="rounded-lg border border-[var(--border)]/80 bg-[var(--background)] px-2.5 py-2 space-y-1"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-bold text-[var(--foreground)]">
+                      {line.is_sheet ? (
+                        <div className="space-y-1">
+                          {/* 第 1 排：原料產編 ＋ 板料規格 */}
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="font-mono font-bold text-[var(--foreground)] shrink-0">
                               {line.sku}
                             </span>
-                            {line.is_sheet ? (
-                              <span className="inline-flex items-center gap-0.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-900">
-                                <Scissors className="h-2.5 w-2.5" />
-                                板料裁切 {line.cut_w}W × {line.cut_l}L mm
-                              </span>
-                            ) : line.deduct_stock ? (
-                              <span
-                                className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  line.stock_deducted
-                                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                                    : "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
-                                }`}
-                              >
-                                {line.stock_deducted
-                                  ? `已扣 ${siteLabel} 庫存`
-                                  : `載走扣 ${siteLabel} 庫存`}
-                              </span>
-                            ) : null}
+                            <span className="text-[11px] font-medium text-[var(--secondary-foreground)]">
+                              {line.spec_summary}
+                            </span>
                           </div>
-                          <div className="text-[11px] text-[var(--secondary-foreground)]">
-                            {line.spec_summary}
+                          {/* 第 2 排：板料裁切尺寸（純亮黃無外框） ｜ 右側對應裁切數量 */}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-amber-600">
+                              <Scissors className="h-3 w-3 shrink-0" />
+                              板料裁切 {line.cut_w}W × {line.cut_l}L mm
+                            </span>
+                            <div className="shrink-0 font-mono text-right font-bold text-[var(--foreground)] whitespace-nowrap">
+                              {line.qty} 片
+                            </div>
                           </div>
                         </div>
-                        <div className="shrink-0 font-mono text-right font-bold text-[var(--foreground)] whitespace-nowrap">
-                          {line.qty} {line.is_sheet ? "片" : line.unit || "支"}
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono font-bold text-[var(--foreground)]">
+                                {line.sku}
+                              </span>
+                              {line.deduct_stock ? (
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                    line.stock_deducted
+                                      ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                                      : "border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] text-[var(--site-js1-text)]"
+                                  }`}
+                                >
+                                  {line.stock_deducted
+                                    ? `已扣 ${siteLabel} 庫存`
+                                    : `載走扣 ${siteLabel} 庫存`}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-[11px] text-[var(--secondary-foreground)]">
+                              {line.spec_summary}
+                            </div>
+                          </div>
+                          <div className="shrink-0 font-mono text-right font-bold text-[var(--foreground)] whitespace-nowrap">
+                            {line.qty} {line.unit || "支"}
+                          </div>
                         </div>
-                      </div>
+                      )}
 
                       {line.target_sku && (
                         <div className="flex items-center justify-between gap-2 border-t border-dashed border-[var(--border)] pt-1 text-[11px]">
