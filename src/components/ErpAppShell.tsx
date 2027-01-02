@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Tablet,
   ShieldCheck,
+  ShieldAlert,
   PanelRightClose,
   PanelRightOpen,
   Wifi,
@@ -333,6 +334,8 @@ export function ErpAppShell() {
   const [currentAccountHasPassword, setCurrentAccountHasPassword] = useState(false);
   const [passwordStatusReady, setPasswordStatusReady] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [passwordModalTab, setPasswordModalTab] = useState<"password" | "security">("password");
+  const [activeAdminLockCount, setActiveAdminLockCount] = useState(0);
   const promptedNoPwdUserRef = useRef<string | null>(null);
   const isPhoneDevice = useIsPhoneDevice();
 
@@ -362,6 +365,8 @@ export function ErpAppShell() {
   const [linkedHighlightSkus, setLinkedHighlightSkus] = useState<string[]>([]);
 
   const currentUserName = sessionUser?.display_name || "";
+  const isMasterAdminAccount =
+    sessionUser?.kind === "staff" && currentUserName.trim() === "陳明義";
   const isAdminAccount = Boolean(sessionUser?.is_admin);
   const canEditSupplier = Boolean(sessionUser?.is_admin || sessionUser?.can_manage_catalog);
   const canVoidDocs = Boolean(sessionUser?.is_admin || sessionUser?.can_void_docs);
@@ -991,6 +996,7 @@ export function ErpAppShell() {
         authenticated?: boolean;
         user?: SessionPayload | null;
         hasPassword?: boolean;
+        activeAdminLockCount?: number;
       };
       const nextUser = json.authenticated && json.user ? json.user : null;
       setSessionUser((prev) =>
@@ -998,6 +1004,11 @@ export function ErpAppShell() {
       );
       setCurrentAccountHasPassword(Boolean(json.hasPassword));
       setPasswordStatusReady(Boolean(nextUser));
+      setActiveAdminLockCount(
+        nextUser && nextUser.kind === "staff" && nextUser.display_name.trim() === "陳明義"
+          ? Number(json.activeAdminLockCount ?? 0)
+          : 0
+      );
     } catch {
       // ignore
     } finally {
@@ -1044,6 +1055,8 @@ export function ErpAppShell() {
     setSessionUser(null);
     setCurrentAccountHasPassword(false);
     setPasswordStatusReady(false);
+    setActiveAdminLockCount(0);
+    setPasswordModalTab("password");
     promptedNoPwdUserRef.current = null;
     setPasswordModalOpen(false);
     setSelectedItem(null);
@@ -4846,15 +4859,38 @@ export function ErpAppShell() {
       <aside className="hidden md:flex md:sticky md:top-0 md:h-screen md:w-56 lg:w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--sidebar)]">
         <div className="border-b border-[var(--border)] px-3.5 py-3 space-y-2">
           <div className="flex items-center justify-between gap-1.5">
-            <button
-              type="button"
-              onClick={() => setPasswordModalOpen(true)}
-              title="修改個人密碼或登出"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
-            >
-              <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
-              <span className="truncate">{currentUserName}</span>
-            </button>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordModalTab("password");
+                  setPasswordModalOpen(true);
+                }}
+                title={
+                  isMasterAdminAccount
+                    ? "個人密碼、2FA 與信任裝置安全設定"
+                    : "修改個人密碼或登出"
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
+              >
+                <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                <span className="truncate">{currentUserName}</span>
+              </button>
+              {isMasterAdminAccount && activeAdminLockCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordModalTab("security");
+                    setPasswordModalOpen(true);
+                  }}
+                  title="有異常登入裝置鎖定中，點擊查看或解鎖"
+                  className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-red-700"
+                >
+                  <ShieldAlert className="h-2.5 w-2.5" />
+                  {activeAdminLockCount}
+                </button>
+              )}
+            </div>
             <span
               className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
                 isOnline
@@ -5059,6 +5095,21 @@ export function ErpAppShell() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isMasterAdminAccount && activeAdminLockCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPasswordModalTab("security");
+                  setPasswordModalOpen(true);
+                }}
+                title="有電腦因登入最高管理者失敗被鎖定，點擊查看或解鎖"
+                className="md:hidden inline-flex items-center gap-1 rounded-md bg-red-600 px-2 py-1 text-[11px] font-bold text-white shadow-sm"
+              >
+                <ShieldAlert className="h-3 w-3" />
+                鎖定 {activeAdminLockCount}
+              </button>
+            )}
+
             {pendingComms + pendingMemos > 0 && (
               <button
                 type="button"
@@ -5765,18 +5816,36 @@ export function ErpAppShell() {
           >
             <div className="border-b border-[var(--border)] px-3.5 py-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileNavOpen(false);
-                    setEditingQuickBar(false);
-                    setPasswordModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
-                >
-                  <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
-                  <span className="truncate">{currentUserName}</span>
-                </button>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileNavOpen(false);
+                      setEditingQuickBar(false);
+                      setPasswordModalTab("password");
+                      setPasswordModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--foreground)] hover:text-[var(--primary)] truncate"
+                  >
+                    <User className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" />
+                    <span className="truncate">{currentUserName}</span>
+                  </button>
+                  {isMasterAdminAccount && activeAdminLockCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileNavOpen(false);
+                        setEditingQuickBar(false);
+                        setPasswordModalTab("security");
+                        setPasswordModalOpen(true);
+                      }}
+                      className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                    >
+                      <ShieldAlert className="h-2.5 w-2.5" />
+                      {activeAdminLockCount}
+                    </button>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -7117,8 +7186,12 @@ export function ErpAppShell() {
         open={passwordModalOpen}
         displayName={currentUserName}
         hasPassword={currentAccountHasPassword}
+        isMasterAdmin={isMasterAdminAccount}
+        activeAdminLockCount={activeAdminLockCount}
+        initialTab={passwordModalTab}
         onClose={() => setPasswordModalOpen(false)}
         onPasswordUpdated={() => void refreshAuthSession()}
+        onSecurityChanged={() => void refreshAuthSession()}
         onLogout={() => void handleLogout()}
       />
 

@@ -28,8 +28,18 @@ export function invalidateLiveSessionCache(userId?: string): void {
     liveSessionCache.clear();
     return;
   }
-  liveSessionCache.delete(`staff:${userId}`);
-  liveSessionCache.delete(`supplier:${userId}`);
+  const staffPrefix = `staff:${userId}`;
+  const supPrefix = `supplier:${userId}`;
+  for (const key of Array.from(liveSessionCache.keys())) {
+    if (
+      key === staffPrefix ||
+      key.startsWith(`${staffPrefix}:`) ||
+      key === supPrefix ||
+      key.startsWith(`${supPrefix}:`)
+    ) {
+      liveSessionCache.delete(key);
+    }
+  }
 }
 
 /** 讀取最後一次「全員強制登出」時間戳（毫秒）；0 代表尚未觸發過（附 20 秒記憶體快取） */
@@ -106,7 +116,10 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
   }
 
   const now = Date.now();
-  const cacheKey = `${cookieSession.kind}:${cookieSession.id}`;
+  const cacheKey =
+    cookieSession.trusted_device && cookieSession.device_token
+      ? `${cookieSession.kind}:${cookieSession.id}:dev:${cookieSession.device_token}`
+      : `${cookieSession.kind}:${cookieSession.id}`;
   const cached = liveSessionCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     const hit = cached.session;
@@ -214,6 +227,20 @@ export async function resolveLiveSession(req: NextRequest): Promise<SessionPaylo
 
     if (!isAdmin && revokedAt > 0 && (cookieSession.iat ?? 0) < revokedAt) {
       return null;
+    }
+
+    // 最高管理者私人信任裝置：若已從其他裝置撤銷信任，立即失效踢回登入頁
+    if (cookieSession.trusted_device && cookieSession.device_token) {
+      const { data: devRow, error: devErr } = await supabase
+        .from("admin_trusted_devices")
+        .select("is_revoked")
+        .eq("staff_id", member.id)
+        .eq("device_token", cookieSession.device_token)
+        .maybeSingle();
+      if (!devErr && (!devRow || devRow.is_revoked)) {
+        liveSessionCache.set(cacheKey, { session: null, expiresAt: now + SESSION_CACHE_TTL_MS });
+        return null;
+      }
     }
 
     const visibleTabs = isAdmin

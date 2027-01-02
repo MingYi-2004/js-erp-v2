@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import {
   hashPassword,
+  MASTER_UNTRUSTED_IDLE_SECONDS,
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
   signSessionToken,
+  TRUSTED_DEVICE_MAX_AGE_SECONDS,
   verifyPassword,
 } from "@/lib/auth";
+import { isMasterAdminName } from "@/lib/totp";
 import { validateStrongPassword } from "@/lib/passwordPolicy";
 import { requireAnySession } from "@/lib/serverAuth";
 import { recordAuditLog } from "@/lib/auditLog";
@@ -155,12 +158,18 @@ export async function POST(req: NextRequest) {
       operator_name: session.display_name,
     });
 
-    // 設好密碼後立即升級並續簽 30 天保持登入 Cookie，不須重新登入即可生效
+    // 設好密碼後立即續簽 Cookie：最高管理者維持私人信任 365 天／一般電腦 3 天未活動規則，其餘同仁升級 30 天
     const nowMs = Date.now();
+    const isMaster = session.kind === "staff" && isMasterAdminName(session.display_name);
+    const nextMaxAge = isMaster
+      ? session.trusted_device
+        ? TRUSTED_DEVICE_MAX_AGE_SECONDS
+        : MASTER_UNTRUSTED_IDLE_SECONDS
+      : SESSION_MAX_AGE_SECONDS;
     const upgradedToken = signSessionToken({
       ...session,
       iat: nowMs,
-      exp: nowMs + SESSION_MAX_AGE_SECONDS * 1000,
+      exp: nowMs + nextMaxAge * 1000,
     });
     const res = NextResponse.json({ ok: true });
     res.cookies.set(SESSION_COOKIE_NAME, upgradedToken, {
@@ -168,7 +177,7 @@ export async function POST(req: NextRequest) {
       sameSite: "lax",
       secure: process.env.NODE_ENV === "production",
       path: "/",
-      maxAge: SESSION_MAX_AGE_SECONDS,
+      maxAge: nextMaxAge,
     });
     return res;
   } catch (err) {
