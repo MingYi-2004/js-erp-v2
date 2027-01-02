@@ -278,10 +278,39 @@ export function AdminPanel({
   const [stError, setStError] = useState("");
   const [staffInitialSnap, setStaffInitialSnap] = useState("");
 
-  // 產編單筆修正
+  // 產編單筆修正與單筆追加
   const SKU_NATURE_OPTIONS = ["線架", "線槽", "燈槽", "通用", "原料", "地板插座", "其他"];
-  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "板料", "其他"];
-  const SKU_UNIT_OPTIONS = ["支", "只", "片", "組", "捲", "包"];
+  const SKU_ATTRIBUTE_OPTIONS = ["直式主體", "彎頭", "另件", "配件", "邊片", "鋁擠原料", "板料", "其他"];
+  const SKU_UNIT_OPTIONS = ["支", "只", "片", "組", "捲", "包", "個", "米"];
+  const SKU_MATERIAL_OPTIONS = ["鋁製", "黑鐵製", "鍍鋅製", "不鏽鋼製", "銅製", "PP製", "原料", "其他"];
+  const SKU_SURFACE_OPTIONS = ["-", "陽極處理", "粉體烤漆", "熱浸鍍鋅", "毛料"];
+  const SKU_BODY_STRUCTURE_OPTIONS = ["", "無", "槽體", "沖孔槽體", "單出密閉底板", "單出沖孔底板"];
+  const SKU_COVER_OPTION_OPTIONS = ["", "無蓋板", "附蓋板", "單出蓋板"];
+  const SKU_RUNG_SPACING_OPTIONS = ["", "300mm", "250mm", "200mm"];
+  const SKU_FORM_PRESETS = [
+    "直式",
+    "水平L型",
+    "水平T型",
+    "水平X型",
+    "水平45°L型",
+    "垂直U型",
+    "垂直D型",
+    "垂直45°U型",
+    "垂直45°D型",
+    "異T型",
+    "置中大小頭",
+    "偏左大小頭",
+    "偏右大小頭",
+    "連接片",
+    "垂直(上下)可調連接片",
+    "水平(左右)可調連接片",
+    "外側式固定勾",
+    "終端封板",
+    "門型吊束",
+    "吊架",
+    "D型彎用",
+    "U型彎用",
+  ];
   const [skuQuery, setSkuQuery] = useState("");
   const [skuResults, setSkuResults] = useState<CatalogItem[]>([]);
   const [skuSearching, setSkuSearching] = useState(false);
@@ -295,6 +324,27 @@ export function AdminPanel({
   const [skuSaving, setSkuSaving] = useState(false);
   const [skuFeedback, setSkuFeedback] = useState("");
   const [skuConfirmOpen, setSkuConfirmOpen] = useState(false);
+
+  // 單筆追加新產編彈窗
+  const [addSkuOpen, setAddSkuOpen] = useState(false);
+  const [newSkuCode, setNewSkuCode] = useState("");
+  const [newSkuNature, setNewSkuNature] = useState("線槽");
+  const [newSkuAttribute, setNewSkuAttribute] = useState("直式主體");
+  const [newSkuMaterial, setNewSkuMaterial] = useState("鋁製");
+  const [newSkuCategory, setNewSkuCategory] = useState("");
+  const [newSkuFormType, setNewSkuFormType] = useState("");
+  const [newSkuBodyStructure, setNewSkuBodyStructure] = useState("");
+  const [newSkuCoverOption, setNewSkuCoverOption] = useState("");
+  const [newSkuRungSpacing, setNewSkuRungSpacing] = useState("");
+  const [newSkuW1, setNewSkuW1] = useState("");
+  const [newSkuH, setNewSkuH] = useState("");
+  const [newSkuThick, setNewSkuThick] = useState("");
+  const [newSkuSurface, setNewSkuSurface] = useState("陽極處理");
+  const [newSkuUnit, setNewSkuUnit] = useState("支");
+  const [newSkuSupplier, setNewSkuSupplier] = useState("");
+  const [newSkuSpec, setNewSkuSpec] = useState("");
+  const [newSkuSaving, setNewSkuSaving] = useState(false);
+  const [newSkuError, setNewSkuError] = useState("");
 
   const hasLoadedOrgRef = React.useRef(false);
 
@@ -1302,6 +1352,108 @@ export function AdminPanel({
       setSkuFeedback("連線失敗");
     } finally {
       setSkuSaving(false);
+    }
+  };
+
+  const resetAddSkuForm = () => {
+    setNewSkuCode("");
+    setNewSkuNature("線槽");
+    setNewSkuAttribute("直式主體");
+    setNewSkuMaterial("鋁製");
+    setNewSkuCategory("");
+    setNewSkuFormType("");
+    setNewSkuBodyStructure("");
+    setNewSkuCoverOption("");
+    setNewSkuRungSpacing("");
+    setNewSkuW1("");
+    setNewSkuH("");
+    setNewSkuThick("");
+    setNewSkuSurface("陽極處理");
+    setNewSkuUnit("支");
+    setNewSkuSupplier("");
+    setNewSkuSpec("");
+    setNewSkuError("");
+  };
+
+  const buildAutoSkuSpec = () => {
+    const parts: string[] = [];
+    if (newSkuMaterial.trim()) parts.push(newSkuMaterial.trim());
+    const catText = newSkuCategory.trim() || (newSkuNature === "燈槽" ? "擠型線槽" : newSkuNature);
+    if (catText) parts.push(catText);
+    const dimText = [newSkuW1.trim(), newSkuH.trim()].filter(Boolean).join("×");
+    if (dimText) parts.push(dimText);
+    if (newSkuFormType.trim()) {
+      const formWithSpacing =
+        newSkuFormType.trim() === "直式" && newSkuRungSpacing.trim()
+          ? `直式(間距${newSkuRungSpacing.trim()})`
+          : newSkuFormType.trim();
+      parts.push(formWithSpacing);
+    }
+    if (newSkuCoverOption === "單出蓋板") {
+      parts.push("/ 蓋板");
+    } else if (newSkuBodyStructure && newSkuBodyStructure !== "無") {
+      parts.push(`/ ${newSkuBodyStructure}`);
+    } else if (newSkuCoverOption === "附蓋板") {
+      parts.push("附蓋板");
+    }
+    if (newSkuThick.trim()) parts.push(newSkuThick.trim());
+    if (newSkuSurface && newSkuSurface !== "-") parts.push(newSkuSurface);
+    setNewSkuSpec(parts.join(" ").trim());
+  };
+
+  const handleCreateSingleSku = async (continueNext: boolean) => {
+    setNewSkuError("");
+    if (!newSkuCode.trim()) {
+      setNewSkuError("請填寫產品編號");
+      return;
+    }
+    if (!newSkuSpec.trim()) {
+      setNewSkuError("請填寫規格組合名稱（或點右上角「自動組合規格名稱」）");
+      return;
+    }
+    setNewSkuSaving(true);
+    try {
+      const res = await fetch("/api/admin/sku", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sku: newSkuCode.trim(),
+          nature: newSkuNature,
+          attribute: newSkuAttribute,
+          material: newSkuMaterial.trim(),
+          product_category: newSkuCategory.trim(),
+          form_type: newSkuFormType.trim(),
+          body_structure: newSkuBodyStructure,
+          cover_option: newSkuCoverOption,
+          rung_spacing: newSkuRungSpacing,
+          w1_label: newSkuW1.trim(),
+          h_label: newSkuH.trim(),
+          body_thickness: newSkuThick.trim(),
+          surface_treatment: newSkuSurface,
+          unit: newSkuUnit,
+          default_supplier: newSkuSupplier.trim() || null,
+          spec_summary: newSkuSpec.trim(),
+        }),
+      });
+      const json = (await res.json()) as { ok?: boolean; error?: string; item?: CatalogItem };
+      if (!res.ok || !json.ok) {
+        setNewSkuError(json.error || "新增產編失敗");
+        return;
+      }
+      const createdSku = json.item?.sku || newSkuCode.trim();
+      setSkuFeedback(`已新增產編：${createdSku}（${newSkuSpec.trim()}）`);
+      onOrgChanged();
+      if (continueNext) {
+        setNewSkuCode("");
+        setNewSkuSpec("");
+        setNewSkuError("");
+      } else {
+        setAddSkuOpen(false);
+      }
+    } catch {
+      setNewSkuError("連線失敗，請稍後重試");
+    } finally {
+      setNewSkuSaving(false);
     }
   };
 
@@ -2544,7 +2696,20 @@ export function AdminPanel({
         <div className="space-y-3">
         <CatalogBatchTools onUpdated={onOrgChanged} />
         <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3 text-xs">
-          <div className="font-bold text-[var(--foreground)]">單筆產編快速修正</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold text-[var(--foreground)]">單筆產編快速修正／追加</div>
+            <button
+              type="button"
+              onClick={() => {
+                resetAddSkuForm();
+                setAddSkuOpen(true);
+              }}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-3 py-1.5 text-xs font-bold text-[var(--primary-foreground)] hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              單筆追加產編
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]" />
@@ -3888,6 +4053,290 @@ export function AdminPanel({
         onConfirm={() => void handleConfirmDeleteDict()}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {/* 單筆追加產編彈窗（完整對應原始產編欄位設計） */}
+      <SafeFormModal
+        open={addSkuOpen}
+        title="單筆追加產編"
+        subtitle="完整對應原始產編總表欄位，建立後全站查詢、庫存、排程與盤點立即生效"
+        maxWidthClass="max-w-2xl"
+        isDirty={Boolean(newSkuCode.trim() || newSkuSpec.trim())}
+        onClose={() => setAddSkuOpen(false)}
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setAddSkuOpen(false)}
+              className="whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-xs"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={newSkuSaving}
+              onClick={() => void handleCreateSingleSku(true)}
+              className="whitespace-nowrap rounded-lg border border-[var(--primary)] bg-[var(--site-js1-bg)] px-3 py-1.5 text-xs font-bold text-[var(--site-js1-text)] disabled:opacity-40"
+            >
+              儲存並續建
+            </button>
+            <button
+              type="button"
+              disabled={newSkuSaving}
+              onClick={() => void handleCreateSingleSku(false)}
+              className="whitespace-nowrap inline-flex items-center gap-1 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-xs font-bold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {newSkuSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              確認新增產編
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {/* 第 1 排：核心必填欄位 */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="col-span-2 sm:col-span-1">
+              <label className="mb-1 block font-semibold">
+                產品編號 <span className="text-[var(--error)]">*</span>
+              </label>
+              <input
+                type="text"
+                value={newSkuCode}
+                onChange={(e) => setNewSkuCode(e.target.value)}
+                placeholder="如 AX10104"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs font-bold focus:border-[var(--primary)] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">性質</label>
+              <select
+                value={newSkuNature}
+                onChange={(e) => setNewSkuNature(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_NATURE_OPTIONS.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">屬性</label>
+              <select
+                value={newSkuAttribute}
+                onChange={(e) => setNewSkuAttribute(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_ATTRIBUTE_OPTIONS.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">單位</label>
+              <select
+                value={newSkuUnit}
+                onChange={(e) => setNewSkuUnit(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_UNIT_OPTIONS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 第 2 排：材質／分類／型式／表面處理 */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">材質</label>
+              <input
+                type="text"
+                list="sku-material-presets"
+                value={newSkuMaterial}
+                onChange={(e) => setNewSkuMaterial(e.target.value)}
+                placeholder="如 鋁製、黑鐵製"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+              <datalist id="sku-material-presets">
+                {SKU_MATERIAL_OPTIONS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">產品分類（選填）</label>
+              <input
+                type="text"
+                value={newSkuCategory}
+                onChange={(e) => setNewSkuCategory(e.target.value)}
+                placeholder="如 線槽用、線架用、邊片"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">主體型式</label>
+              <input
+                type="text"
+                list="sku-form-presets"
+                value={newSkuFormType}
+                onChange={(e) => setNewSkuFormType(e.target.value)}
+                placeholder="如 直式、連接片"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              />
+              <datalist id="sku-form-presets">
+                {SKU_FORM_PRESETS.map((f) => (
+                  <option key={f} value={f} />
+                ))}
+              </datalist>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">表面處理</label>
+              <select
+                value={newSkuSurface}
+                onChange={(e) => setNewSkuSurface(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_SURFACE_OPTIONS.map((sf) => (
+                  <option key={sf} value={sf}>
+                    {sf === "-" ? "無 (-)" : sf}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 第 3 排：寬度／高度／厚度／橫桿間距 */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">寬度</label>
+              <input
+                type="text"
+                value={newSkuW1}
+                onChange={(e) => setNewSkuW1(e.target.value)}
+                placeholder="如 100W、300W"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">高度</label>
+              <input
+                type="text"
+                value={newSkuH}
+                onChange={(e) => setNewSkuH(e.target.value)}
+                placeholder="如 50H、100H"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">厚度</label>
+              <input
+                type="text"
+                value={newSkuThick}
+                onChange={(e) => setNewSkuThick(e.target.value)}
+                placeholder="如 1.6t、2.0t、3.0t"
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">橫桿間距</label>
+              <select
+                value={newSkuRungSpacing}
+                onChange={(e) => setNewSkuRungSpacing(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_RUNG_SPACING_OPTIONS.map((rs) => (
+                  <option key={rs || "none"} value={rs}>
+                    {rs || "無"}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 第 4 排：槽體／底板、蓋板配置、預設協力廠 */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="mb-1 block font-semibold">槽體／底板</label>
+              <select
+                value={newSkuBodyStructure}
+                onChange={(e) => setNewSkuBodyStructure(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_BODY_STRUCTURE_OPTIONS.map((bs) => (
+                  <option key={bs || "empty"} value={bs}>
+                    {bs === "" ? "不適用（空白）" : bs}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">蓋板配置</label>
+              <select
+                value={newSkuCoverOption}
+                onChange={(e) => setNewSkuCoverOption(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                {SKU_COVER_OPTION_OPTIONS.map((co) => (
+                  <option key={co || "empty"} value={co}>
+                    {co === "" ? "不適用（空白）" : co}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold">預設協力廠</label>
+              <select
+                value={newSkuSupplier}
+                onChange={(e) => setNewSkuSupplier(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-2 text-xs"
+              >
+                <option value="">無</option>
+                {suppliers
+                  .filter((s) => s.is_active)
+                  .map((s) => (
+                    <option key={s.id} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 第 5 排：規格組合名稱（必填＋自動組合輔助） */}
+          <div className="border-t border-[var(--border)] pt-2.5">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="font-semibold">
+                規格組合名稱（規格摘要） <span className="text-[var(--error)]">*</span>
+              </label>
+              <button
+                type="button"
+                onClick={buildAutoSkuSpec}
+                className="rounded-md border border-[var(--primary)]/50 bg-[var(--site-js1-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--site-js1-text)] hover:opacity-90"
+              >
+                依上方欄位自動組合
+              </button>
+            </div>
+            <input
+              type="text"
+              value={newSkuSpec}
+              onChange={(e) => setNewSkuSpec(e.target.value)}
+              placeholder="如：鋁製 線架用 100H 連接片 4.0t 陽極處理"
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+            />
+          </div>
+
+          {newSkuError && (
+            <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs font-semibold text-[var(--error)]">
+              {newSkuError}
+            </div>
+          )}
+        </div>
+      </SafeFormModal>
 
       <NoticeDialog
         open={skuConfirmOpen}
