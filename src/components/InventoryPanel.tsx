@@ -874,19 +874,19 @@ export function InventoryPanel({
             </div>
           ) : (
             <>
-          {/* 電腦端固定欄寬表格（動態支援任意數量廠房） */}
-          <div className="hidden md:block overflow-x-auto">
+          {/* 電腦端固定欄寬表格（動態支援任意數量廠房；一般廠數完整貼合視窗，不出現底部橫向捲軸） */}
+          <div className={`hidden md:block ${activeSites.length > 5 ? "overflow-x-auto" : "overflow-hidden"}`}>
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
-                <col className="w-[140px]" />
+                <col className="w-[136px]" />
                 <col />
                 {activeSites.map((s) => (
-                  <col key={s.code} className="w-[60px]" />
+                  <col key={s.code} className="w-[56px]" />
                 ))}
-                <col className="w-[70px]" />
-                <col className="w-[76px]" />
-                <col className="w-[60px]" />
-                <col className="w-[46px]" />
+                <col className="w-[72px]" />
+                <col className="w-[78px]" />
+                <col className="w-[56px]" />
+                <col className="w-[42px]" />
                 <col className="w-[62px]" />
               </colgroup>
               <thead>
@@ -894,15 +894,15 @@ export function InventoryPanel({
                   <th className="px-3 py-2 font-semibold">產品編號</th>
                   <th className="px-3 py-2 font-semibold">規格組合</th>
                   {activeSites.map((s) => (
-                    <th key={s.code} className="px-2 py-2 text-right font-semibold truncate">
+                    <th key={s.code} className="px-1.5 py-2 text-right font-semibold truncate">
                       {s.name}
                     </th>
                   ))}
-                  <th className="px-2 py-2 text-right font-semibold">預扣</th>
-                  <th className="px-2 py-2 text-right font-semibold">排單</th>
-                  <th className="px-2 py-2 text-right font-semibold">可用</th>
-                  <th className="px-2 py-2 text-center font-semibold">燈號</th>
-                  <th className="px-2 py-2 text-center font-semibold">操作</th>
+                  <th className="px-1.5 py-2 text-right font-semibold">預扣</th>
+                  <th className="px-1.5 py-2 text-right font-semibold">排單</th>
+                  <th className="px-1.5 py-2 text-right font-semibold">可用</th>
+                  <th className="px-1 py-2 text-center font-semibold">燈號</th>
+                  <th className="px-1.5 py-2 text-center font-semibold">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
@@ -1033,7 +1033,7 @@ export function InventoryPanel({
                           }
                         />
                       </td>
-                      <td className="px-2 py-2.5 text-center">
+                      <td className="px-1.5 py-2.5 text-center">
                         {canStockTx ? (
                           <button
                             type="button"
@@ -1264,29 +1264,29 @@ export function InventoryPanel({
             </div>
           ) : (
             <>
-              {/* 電腦版表格 */}
-              <div className="hidden md:block overflow-x-auto">
+              {/* 電腦版表格（修正末欄寬度容納「領用／改」按鈕，避免出現多餘橫向捲軸） */}
+              <div className={`hidden md:block ${activeSites.length > 5 ? "overflow-x-auto" : "overflow-hidden"}`}>
                 <table className="w-full table-fixed text-left text-xs">
                   <colgroup>
                     <col className="w-[155px]" />
                     <col />
                     {activeSites.map((s) => (
-                      <col key={s.code} className="w-[62px]" />
+                      <col key={s.code} className="w-[60px]" />
                     ))}
-                    <col className="w-[70px]" />
-                    <col className="w-[66px]" />
+                    <col className="w-[78px]" />
+                    <col className="w-[84px]" />
                   </colgroup>
                   <thead>
                     <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
                       <th className="px-3 py-2 font-semibold">類別／關聯產編</th>
                       <th className="px-3 py-2 font-semibold">品名規格與特殊備註</th>
                       {activeSites.map((s) => (
-                        <th key={s.code} className="px-2 py-2 text-right font-semibold truncate">
+                        <th key={s.code} className="px-1.5 py-2 text-right font-semibold truncate">
                           {s.name}
                         </th>
                       ))}
-                      <th className="px-2 py-2 text-right font-semibold">合計</th>
-                      <th className="px-2 py-2 text-center font-semibold">操作</th>
+                      <th className="px-1.5 py-2 text-right font-semibold">合計</th>
+                      <th className="px-1.5 py-2 text-center font-semibold">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
@@ -1343,10 +1343,10 @@ export function InventoryPanel({
                             {it.site_quantities?.[s.code] ?? 0}
                           </td>
                         ))}
-                        <td className="px-2 py-2.5 text-right font-mono font-bold text-amber-900">
+                        <td className="px-1.5 py-2.5 text-right font-mono font-bold text-amber-900 whitespace-nowrap">
                           {it.total_qty} {it.unit}
                         </td>
-                        <td className="px-2 py-2.5 text-center">
+                        <td className="px-1.5 py-2.5 text-center">
                           {canStockTx ? (
                             <button
                               type="button"
