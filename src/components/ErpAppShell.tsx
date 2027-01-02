@@ -885,6 +885,19 @@ export function ErpAppShell() {
   const [editResSaving, setEditResSaving] = useState(false);
   const [editResError, setEditResError] = useState("");
 
+  // 修改協力廠訂單彈窗狀態
+  const [editPoOpen, setEditPoOpen] = useState(false);
+  const [editPoTarget, setEditPoTarget] = useState<PurchaseOrderItem | null>(null);
+  const [editPoGroupItems, setEditPoGroupItems] = useState<PurchaseOrderItem[]>([]);
+  const [editPoOrderDate, setEditPoOrderDate] = useState("");
+  const [editPoDueDate, setEditPoDueDate] = useState("");
+  const [editPoOrderType, setEditPoOrderType] = useState<"一般庫存下訂" | "急件下訂">("一般庫存下訂");
+  const [editPoSupplierNote, setEditPoSupplierNote] = useState("");
+  const [editPoInternalNote, setEditPoInternalNote] = useState("");
+  const [editPoItemQtys, setEditPoItemQtys] = useState<Record<string, number>>({});
+  const [editPoSaving, setEditPoSaving] = useState(false);
+  const [editPoError, setEditPoError] = useState("");
+
   // 同事通聯表單狀態
   const [commsModalOpen, setCommsModalOpen] = useState(false);
   const [assignedAtText, setAssignedAtText] = useState("");
@@ -2119,6 +2132,126 @@ export function ErpAppShell() {
       return;
     }
     clearSelections();
+  };
+
+  const openEditPoModal = (po: PurchaseOrderItem, groupItems: PurchaseOrderItem[]) => {
+    const activeItems = (groupItems.length > 0 ? groupItems : [po]).filter((x) => !x.is_voided);
+    const itemsToEdit = activeItems.length > 0 ? activeItems : [po];
+    const primary = itemsToEdit.find((x) => x.id === po.id) ?? itemsToEdit[0];
+    setEditPoTarget(primary);
+    setEditPoGroupItems(itemsToEdit);
+    setEditPoOrderDate(formatDateYmd(primary.order_date || primary.created_at));
+    setEditPoDueDate(primary.due_date || "");
+    setEditPoOrderType(
+      itemsToEdit.some((x) => x.order_type === "急件下訂") ? "急件下訂" : "一般庫存下訂"
+    );
+    setEditPoSupplierNote(
+      Array.from(new Set(itemsToEdit.map((x) => (x.supplier_note || "").trim()).filter(Boolean))).join(
+        "／"
+      )
+    );
+    setEditPoInternalNote(
+      Array.from(new Set(itemsToEdit.map((x) => (x.internal_note || "").trim()).filter(Boolean))).join(
+        "／"
+      )
+    );
+    const qtyMap: Record<string, number> = {};
+    for (const it of itemsToEdit) {
+      qtyMap[it.id] = it.ordered_qty;
+    }
+    setEditPoItemQtys(qtyMap);
+    setEditPoError("");
+    setEditPoOpen(true);
+  };
+
+  const handleSaveEditPo = async () => {
+    if (!editPoTarget) return;
+    setEditPoError("");
+    if (!editPoOrderDate) {
+      setEditPoError("請選擇下單日期");
+      return;
+    }
+    if (!editPoDueDate) {
+      setEditPoError("請選擇預計交期");
+      return;
+    }
+    const itemQuantities: Array<{ id: string; ordered_qty: number }> = [];
+    for (const it of editPoGroupItems) {
+      if (it.is_closed || it.is_voided) continue;
+      const nextQty = Number(editPoItemQtys[it.id] ?? it.ordered_qty);
+      if (!Number.isInteger(nextQty) || nextQty <= 0) {
+        setEditPoError(`品項「${it.sku}」訂購數量須為正整數`);
+        return;
+      }
+      if (nextQty < it.received_qty) {
+        setEditPoError(`品項「${it.sku}」訂購數量不可小於已進貨數（${it.received_qty}）`);
+        return;
+      }
+      itemQuantities.push({ id: it.id, ordered_qty: nextQty });
+    }
+
+    setEditPoSaving(true);
+    try {
+      const res = await fetch(`/api/purchase-orders/${editPoTarget.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "edit",
+          batch_ids: editPoGroupItems.map((x) => x.id),
+          order_date: editPoOrderDate,
+          due_date: editPoDueDate,
+          order_type: editPoOrderType,
+          supplier_note: editPoSupplierNote.trim(),
+          internal_note: editPoInternalNote.trim(),
+          item_quantities: itemQuantities,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: PurchaseOrderItem;
+        items?: PurchaseOrderItem[];
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        setEditPoError(json.error || "修改失敗");
+        return;
+      }
+
+      const updatedById = new Map<string, PurchaseOrderItem>();
+      for (const r of json.items ?? []) {
+        updatedById.set(r.id, r);
+      }
+      if (json.item) {
+        updatedById.set(json.item.id, json.item);
+      }
+
+      const mergePo = (orig: PurchaseOrderItem): PurchaseOrderItem => {
+        const fresh = updatedById.get(orig.id);
+        if (!fresh) return orig;
+        return {
+          ...orig,
+          order_date: fresh.order_date,
+          due_date: fresh.due_date,
+          order_type: fresh.order_type,
+          ordered_qty: fresh.ordered_qty,
+          is_closed: fresh.is_closed,
+          supplier_note: fresh.supplier_note,
+          internal_note: fresh.internal_note,
+          updated_at: fresh.updated_at,
+        };
+      };
+
+      setSelectedPo((prev) => (prev ? mergePo(prev) : prev));
+      setSelectedPoGroup((prev) => prev.map(mergePo));
+      setEditPoOpen(false);
+      setSupplierRefreshSignal((n) => n + 1);
+      setInventoryRefreshSignal((n) => n + 1);
+      setCalendarRefreshSignal((n) => n + 1);
+    } catch {
+      setEditPoError("連線失敗，請稍後重試");
+    } finally {
+      setEditPoSaving(false);
+    }
   };
 
   const openStockActionModal = (
@@ -4415,7 +4548,7 @@ export function ErpAppShell() {
             <div className="rounded-lg bg-[var(--background)] px-1.5 py-1.5">
               <div className="text-[10px] text-[var(--muted-foreground)]">下單日期</div>
               <div className="mt-0.5 font-mono text-[11px] font-semibold text-[var(--foreground)]">
-                {formatDateYmd(po.created_at)}
+                {formatDateYmd(po.order_date || po.created_at)}
               </div>
             </div>
             <div className="rounded-lg bg-[var(--background)] px-1.5 py-1.5">
@@ -4492,9 +4625,21 @@ export function ErpAppShell() {
                 {po.supplier_note || "-"}
               </dd>
             </div>
-            <div className="col-span-2">
-              <dt className="text-[var(--muted-foreground)]">內部備註</dt>
-              <dd className="text-[var(--foreground)] break-words">{po.internal_note || "-"}</dd>
+            <div className="col-span-2 flex items-end justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <dt className="text-[var(--muted-foreground)]">內部備註</dt>
+                <dd className="text-[var(--foreground)] break-words">{po.internal_note || "-"}</dd>
+              </div>
+              {!allVoided && (isAdminAccount || canOrderSupplier) && (
+                <button
+                  type="button"
+                  onClick={() => openEditPoModal(po, groupItems)}
+                  className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 py-1 text-[11px] font-semibold text-[var(--foreground)] hover:border-[var(--primary)]/60 hover:bg-[var(--site-js1-bg)] hover:text-[var(--primary)] transition-colors"
+                >
+                  <Pencil className="h-3 w-3" />
+                  修改
+                </button>
+              )}
             </div>
           </dl>
         </div>
@@ -6479,6 +6624,196 @@ export function ErpAppShell() {
             />
           </div>
         </div>
+      </SafeFormModal>
+
+      {/* 修改協力廠訂單彈窗 */}
+      <SafeFormModal
+        open={editPoOpen}
+        title="修改協力廠訂單"
+        subtitle={
+          editPoTarget
+            ? `${extractBasePoNo(editPoTarget.po_no)} · ${editPoTarget.supplier_name}${
+                editPoGroupItems.length > 1 ? `（共 ${editPoGroupItems.length} 項）` : ""
+              }`
+            : undefined
+        }
+        isDirty={Boolean(
+          editPoTarget &&
+            (editPoOrderDate !== formatDateYmd(editPoTarget.order_date || editPoTarget.created_at) ||
+              editPoDueDate !== (editPoTarget.due_date || "") ||
+              editPoOrderType !==
+                (editPoGroupItems.some((x) => x.order_type === "急件下訂")
+                  ? "急件下訂"
+                  : "一般庫存下訂") ||
+              editPoSupplierNote.trim() !==
+                Array.from(
+                  new Set(editPoGroupItems.map((x) => (x.supplier_note || "").trim()).filter(Boolean))
+                ).join("／") ||
+              editPoInternalNote.trim() !==
+                Array.from(
+                  new Set(editPoGroupItems.map((x) => (x.internal_note || "").trim()).filter(Boolean))
+                ).join("／") ||
+              editPoGroupItems.some(
+                (it) => !it.is_closed && (editPoItemQtys[it.id] ?? it.ordered_qty) !== it.ordered_qty
+              ))
+        )}
+        onClose={() => setEditPoOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditPoOpen(false)}
+              className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 text-xs font-medium"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={editPoSaving || !isOnline}
+              onClick={() => void handleSaveEditPo()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-xs font-semibold text-[var(--primary-foreground)] disabled:opacity-40"
+            >
+              {editPoSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              儲存修改
+            </button>
+          </>
+        }
+      >
+        {editPoTarget && (
+          <div className="space-y-3.5 text-xs">
+            {/* 下單日期 ＋ 預計交期 */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">下單日期</label>
+                <DatePickerInput value={editPoOrderDate} onChange={setEditPoOrderDate} />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">預計交期</label>
+                <DatePickerInput value={editPoDueDate} onChange={setEditPoDueDate} />
+              </div>
+            </div>
+
+            {/* 訂單類型 */}
+            <div>
+              <label className="mb-1 block font-semibold text-[var(--foreground)]">訂單類型</label>
+              <div className="grid grid-cols-2 gap-2">
+                {(["一般庫存下訂", "急件下訂"] as const).map((tp) => {
+                  const active = editPoOrderType === tp;
+                  return (
+                    <button
+                      key={tp}
+                      type="button"
+                      onClick={() => setEditPoOrderType(tp)}
+                      className={`rounded-lg border py-2 text-xs font-bold transition-colors ${
+                        active
+                          ? tp === "急件下訂"
+                            ? "border-[var(--error)] bg-[var(--error)] text-white"
+                            : "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+                          : "border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] hover:bg-[var(--secondary)]"
+                      }`}
+                    >
+                      {tp === "急件下訂" ? "急件下訂" : "一般庫存下訂"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 訂購數量（已交貨結案鎖定不可修改，進行中可調且不可小於已交數） */}
+            <div className="space-y-2 border-t border-[var(--border)] pt-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[var(--foreground)]">
+                  訂購數量{editPoGroupItems.length > 1 ? `（共 ${editPoGroupItems.length} 項）` : ""}
+                </span>
+                {editPoGroupItems.every((it) => it.is_closed) && (
+                  <span className="text-[10.5px] font-semibold text-[var(--muted-foreground)]">
+                    已交貨結案，鎖定數量不可修改
+                  </span>
+                )}
+              </div>
+              <div className="space-y-2">
+                {editPoGroupItems.map((it) => {
+                  const minAllowed = Math.max(1, it.received_qty || 0);
+                  const curVal = editPoItemQtys[it.id] ?? it.ordered_qty;
+                  return (
+                    <div
+                      key={it.id}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[var(--foreground)] truncate">
+                            {it.spec_summary || it.sku}
+                          </div>
+                          <div className="font-mono text-[10.5px] text-[var(--muted-foreground)]">
+                            {it.sku} · 已交 {it.received_qty} {it.unit || "支"}
+                          </div>
+                        </div>
+                        {it.is_closed && (
+                          <span className="shrink-0 rounded border border-[var(--site-jsh-border)] bg-[var(--site-jsh-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--site-jsh-text)]">
+                            已結案鎖定
+                          </span>
+                        )}
+                      </div>
+                      {it.is_closed ? (
+                        <div className="font-mono text-xs font-bold text-[var(--muted-foreground)]">
+                          訂購量：{it.ordered_qty} {it.unit || "支"}
+                        </div>
+                      ) : (
+                        <QuantityInput
+                          size="sm"
+                          min={minAllowed}
+                          value={curVal}
+                          rightLabel={it.unit || "支"}
+                          onChange={(val) =>
+                            setEditPoItemQtys((prev) => ({
+                              ...prev,
+                              [it.id]: val,
+                            }))
+                          }
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 給協力廠備註 & 內部備註 */}
+            <div className="space-y-2.5 border-t border-[var(--border)] pt-3">
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">
+                  給協力廠備註（協力廠登入端可見）
+                </label>
+                <input
+                  type="text"
+                  value={editPoSupplierNote}
+                  onChange={(e) => setEditPoSupplierNote(e.target.value)}
+                  placeholder="例：12月庫、請附材質證明"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-[var(--foreground)]">
+                  內部備註（僅廠內可見，協力廠不可見）
+                </label>
+                <input
+                  type="text"
+                  value={editPoInternalNote}
+                  onChange={(e) => setEditPoInternalNote(e.target.value)}
+                  placeholder="例：1231帶回107條、副理客訂"
+                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] focus:border-[var(--primary)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {editPoError && (
+              <div className="rounded-lg border border-[var(--error)] bg-red-50 px-3 py-2 text-xs font-medium text-[var(--error)]">
+                {editPoError}
+              </div>
+            )}
+          </div>
+        )}
       </SafeFormModal>
 
       {/* 修改預扣單彈窗 */}

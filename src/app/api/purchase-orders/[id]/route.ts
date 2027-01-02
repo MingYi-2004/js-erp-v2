@@ -20,8 +20,10 @@ export async function PATCH(
     const body = (await req.json()) as {
       action?: "confirm" | "edit" | "close" | "void";
       batch_ids?: string[];
+      order_date?: string;
       due_date?: string;
       ordered_qty?: number;
+      item_quantities?: Array<{ id: string; ordered_qty: number }>;
       order_type?: "一般庫存下訂" | "急件下訂";
       supplier_note?: string;
       internal_note?: string;
@@ -183,42 +185,169 @@ export async function PATCH(
         partialSettledCount: partialPos.length,
       });
     } else {
-      const { data: currentPo, error: curErr } = await supabase
+      // 修改協力廠訂單（支援整單同步更新下單日／交期／類型／給協力廠備註／內部備註，以及單項／多項訂購數量；已結案項目鎖定數量不可改）
+      const { data: targetPos, error: curErr } = await supabase
         .from("purchase_orders")
-        .select("id, ordered_qty, received_qty, is_voided, is_closed")
-        .eq("id", id)
-        .maybeSingle();
+        .select(
+          "id, po_no, sku, order_date, due_date, order_type, ordered_qty, received_qty, supplier_note, internal_note, is_voided, is_closed"
+        )
+        .in("id", targetIds);
       if (curErr) {
         return NextResponse.json({ error: curErr.message }, { status: 500 });
       }
-      if (!currentPo) {
+      if (!targetPos || targetPos.length === 0) {
         return NextResponse.json({ error: "找不到該筆協力廠訂單" }, { status: 404 });
       }
-      if (currentPo.is_voided) {
+      const activePos = targetPos.filter((p) => !p.is_voided);
+      if (activePos.length === 0) {
         return NextResponse.json({ error: "已作廢訂單無法修改" }, { status: 400 });
       }
 
-      if (body.due_date) patch.due_date = body.due_date;
-      if (body.ordered_qty !== undefined) {
-        const nextQty = Number(body.ordered_qty);
-        const receivedQty = Math.max(0, Number(currentPo.received_qty ?? 0));
-        if (!Number.isInteger(nextQty) || nextQty <= 0) {
-          return NextResponse.json({ error: "下訂數量必須為正整數" }, { status: 400 });
+      const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+      const sharedPatch: Record<string, unknown> = {};
+      if (body.order_date !== undefined) {
+        const od = String(body.order_date || "").trim();
+        if (!datePattern.test(od)) {
+          return NextResponse.json({ error: "下單日期格式不正確（需為 YYYY-MM-DD）" }, { status: 400 });
         }
-        if (nextQty < receivedQty) {
+        sharedPatch.order_date = od;
+      }
+      if (body.due_date !== undefined) {
+        const dd = String(body.due_date || "").trim();
+        if (!datePattern.test(dd)) {
+          return NextResponse.json({ error: "預計交期格式不正確（需為 YYYY-MM-DD）" }, { status: 400 });
+        }
+        sharedPatch.due_date = dd;
+      }
+      if (body.order_type) {
+        if (body.order_type !== "一般庫存下訂" && body.order_type !== "急件下訂") {
+          return NextResponse.json({ error: "訂單類型不正確" }, { status: 400 });
+        }
+        sharedPatch.order_type = body.order_type;
+      }
+      if (body.supplier_note !== undefined) {
+        sharedPatch.supplier_note = String(body.supplier_note).trim();
+      }
+      if (body.internal_note !== undefined) {
+        sharedPatch.internal_note = String(body.internal_note).trim();
+      }
+
+      // 彙整各品項的目標訂購數量（同時相容單品項 ordered_qty 與多品項 item_quantities）
+      const qtyById = new Map<string, number>();
+      if (Array.isArray(body.item_quantities)) {
+        for (const iq of body.item_quantities) {
+          const itemId = String(iq.id || "").trim();
+          if (itemId) qtyById.set(itemId, Number(iq.ordered_qty));
+        }
+      } else if (body.ordered_qty !== undefined) {
+        qtyById.set(id, Number(body.ordered_qty));
+      }
+
+      // 先驗證全部品項數量規則，避免部分寫入
+      for (const po of activePos) {
+        if (!qtyById.has(po.id)) continue;
+        const nextQty = qtyById.get(po.id)!;
+        const origQty = Number(po.ordered_qty ?? 0);
+        if (nextQty === origQty) continue;
+        if (po.is_closed) {
           return NextResponse.json(
-            { error: `新下訂量（${nextQty}）不可小於已進貨量（${receivedQty}）` },
+            { error: `品項「${po.sku}」已交貨結案，不可修改訂購數量（僅可修改日期與備註）` },
             { status: 400 }
           );
         }
-        patch.ordered_qty = nextQty;
-        if (receivedQty > 0 && nextQty === receivedQty) {
-          patch.is_closed = true;
+        const receivedQty = Math.max(0, Number(po.received_qty ?? 0));
+        if (!Number.isInteger(nextQty) || nextQty <= 0) {
+          return NextResponse.json({ error: `品項「${po.sku}」下訂數量必須為正整數` }, { status: 400 });
+        }
+        if (nextQty < receivedQty) {
+          return NextResponse.json(
+            { error: `品項「${po.sku}」新下訂量（${nextQty}）不可小於已進貨量（${receivedQty}）` },
+            { status: 400 }
+          );
         }
       }
-      if (body.order_type) patch.order_type = body.order_type;
-      if (body.supplier_note !== undefined) patch.supplier_note = body.supplier_note.trim();
-      if (body.internal_note !== undefined) patch.internal_note = body.internal_note.trim();
+
+      const updatedRows: Record<string, unknown>[] = [];
+      const auditEntries: Array<{
+        ref_type: "po";
+        ref_id: string;
+        action_label: string;
+        detail_text: string;
+        operator_name: string;
+      }> = [];
+
+      for (const po of activePos) {
+        const itemPatch: Record<string, unknown> = { ...sharedPatch };
+        const diffParts: string[] = [];
+
+        if (sharedPatch.order_date && sharedPatch.order_date !== po.order_date) {
+          diffParts.push(`下單日 ${po.order_date || "-"}→${String(sharedPatch.order_date)}`);
+        }
+        if (sharedPatch.due_date && sharedPatch.due_date !== po.due_date) {
+          diffParts.push(`交期 ${po.due_date || "-"}→${String(sharedPatch.due_date)}`);
+        }
+        if (sharedPatch.order_type && sharedPatch.order_type !== po.order_type) {
+          diffParts.push(`類型 ${po.order_type}→${String(sharedPatch.order_type)}`);
+        }
+        if (
+          sharedPatch.supplier_note !== undefined &&
+          String(sharedPatch.supplier_note) !== String(po.supplier_note || "")
+        ) {
+          diffParts.push(`給協力廠備註：${String(sharedPatch.supplier_note) || "(清空)"}`);
+        }
+        if (
+          sharedPatch.internal_note !== undefined &&
+          String(sharedPatch.internal_note) !== String(po.internal_note || "")
+        ) {
+          diffParts.push(`內部備註：${String(sharedPatch.internal_note) || "(清空)"}`);
+        }
+
+        if (qtyById.has(po.id)) {
+          const nextQty = qtyById.get(po.id)!;
+          const origQty = Number(po.ordered_qty ?? 0);
+          const receivedQty = Math.max(0, Number(po.received_qty ?? 0));
+          if (nextQty !== origQty) {
+            itemPatch.ordered_qty = nextQty;
+            if (receivedQty > 0 && nextQty === receivedQty) {
+              itemPatch.is_closed = true;
+            }
+            diffParts.push(`訂購數 ${origQty}→${nextQty}`);
+          }
+        }
+
+        if (Object.keys(itemPatch).length === 0) {
+          updatedRows.push(po as unknown as Record<string, unknown>);
+          continue;
+        }
+
+        const { data: updOne, error: updErr } = await supabase
+          .from("purchase_orders")
+          .update(itemPatch)
+          .eq("id", po.id)
+          .select()
+          .single();
+        if (updErr) {
+          return NextResponse.json({ error: updErr.message }, { status: 500 });
+        }
+        if (updOne) updatedRows.push(updOne as Record<string, unknown>);
+
+        if (diffParts.length > 0) {
+          auditEntries.push({
+            ref_type: "po",
+            ref_id: String(po.id),
+            action_label: "修改訂單",
+            detail_text: diffParts.join("｜"),
+            operator_name: session.display_name,
+          });
+        }
+      }
+
+      if (auditEntries.length > 0) {
+        await recordAuditLogsBatch(supabase, auditEntries);
+      }
+
+      const primary = updatedRows.find((r) => String(r.id) === id) ?? updatedRows[0] ?? null;
+      return NextResponse.json({ ok: true, item: primary, items: updatedRows });
     }
 
     const applyIds =

@@ -596,13 +596,15 @@ export function SuppliersPanel({
                       .filter(Boolean)
                       .join(" ｜ ")}
                   >
-                    <span className="font-mono shrink-0">訂 {formatMmDd(grp.created_at)}</span>
+                    <span className="font-mono shrink-0">
+                      訂 {formatMmDd(grp.order_date || grp.created_at)}
+                    </span>
                     {grp.supplier_note && (
                       <span className="truncate max-w-full">· 備註：{grp.supplier_note}</span>
                     )}
                     {grp.internal_note && (
-                      <span className="inline-flex items-center rounded border border-amber-300/90 bg-amber-50 px-1.5 py-0 text-[10.5px] font-semibold text-amber-900 max-w-full truncate">
-                        內部：{grp.internal_note}
+                      <span className="font-semibold text-amber-600 truncate max-w-full">
+                        · 內部：{grp.internal_note}
                       </span>
                     )}
                   </div>
