@@ -874,35 +874,35 @@ export function InventoryPanel({
             </div>
           ) : (
             <>
-          {/* 電腦端固定欄寬表格（動態支援任意數量廠房；一般廠數完整貼合視窗，不出現底部橫向捲軸） */}
+          {/* 電腦端固定欄寬表格（收緊廠房數量與操作欄距，優先把最大寬度留給規格組合） */}
           <div className={`hidden md:block ${activeSites.length > 5 ? "overflow-x-auto" : "overflow-hidden"}`}>
             <table className="w-full table-fixed text-left text-xs">
               <colgroup>
-                <col className="w-[136px]" />
+                <col className="w-[120px]" />
                 <col />
                 {activeSites.map((s) => (
-                  <col key={s.code} className="w-[56px]" />
+                  <col key={s.code} className="w-[44px]" />
                 ))}
-                <col className="w-[72px]" />
-                <col className="w-[78px]" />
-                <col className="w-[56px]" />
-                <col className="w-[42px]" />
-                <col className="w-[62px]" />
+                <col className="w-[54px]" />
+                <col className="w-[60px]" />
+                <col className="w-[44px]" />
+                <col className="w-[34px]" />
+                <col className="w-[48px]" />
               </colgroup>
               <thead>
                 <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                  <th className="px-3 py-2 font-semibold">產品編號</th>
-                  <th className="px-3 py-2 font-semibold">規格組合</th>
+                  <th className="pl-2.5 pr-1 py-2 font-semibold">產品編號</th>
+                  <th className="px-2 py-2 font-semibold">規格組合</th>
                   {activeSites.map((s) => (
-                    <th key={s.code} className="px-1.5 py-2 text-right font-semibold truncate">
+                    <th key={s.code} className="px-1 py-2 text-right font-semibold truncate">
                       {s.name}
                     </th>
                   ))}
-                  <th className="px-1.5 py-2 text-right font-semibold">預扣</th>
-                  <th className="px-1.5 py-2 text-right font-semibold">排單</th>
-                  <th className="px-1.5 py-2 text-right font-semibold">可用</th>
-                  <th className="px-1 py-2 text-center font-semibold">燈號</th>
-                  <th className="px-1.5 py-2 text-center font-semibold">操作</th>
+                  <th className="px-1 py-2 text-right font-semibold">預扣</th>
+                  <th className="px-1 py-2 text-right font-semibold">排單</th>
+                  <th className="px-1 py-2 text-right font-semibold">可用</th>
+                  <th className="px-0.5 py-2 text-center font-semibold">燈號</th>
+                  <th className="px-1 py-2 text-center font-semibold">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
@@ -925,12 +925,14 @@ export function InventoryPanel({
                           : "hover:bg-[var(--secondary)]/60"
                       }`}
                     >
-                      <td className="px-3 py-2.5 font-mono font-bold text-[var(--foreground)] truncate">
+                      <td className="pl-2.5 pr-1 py-2.5 font-mono font-bold text-[var(--foreground)] truncate" title={item.sku}>
                         {item.sku}
                       </td>
-                      <td className="px-3 py-2.5 text-[var(--foreground)]">
+                      <td className="px-2 py-2.5 text-[var(--foreground)]">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="truncate">{item.spec_summary}</span>
+                          <span className="truncate" title={item.spec_summary}>
+                            {item.spec_summary}
+                          </span>
                           {isPairedHighlight ? (
                             <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[9.5px] font-bold text-white leading-none">
                               同單配套
@@ -946,21 +948,21 @@ export function InventoryPanel({
                         const qtyHere = getSiteQty(item, s.code);
                         const schedQty = getSiteSchedQty(item, s.code);
                         return (
-                          <td key={s.code} className="px-2 py-2.5 text-right font-mono font-semibold">
+                          <td key={s.code} className="px-1 py-2.5 text-right font-mono font-semibold">
                             <div className={qtyHere < 0 ? "font-bold text-[var(--error)]" : ""}>
                               {qtyHere}
                             </div>
                             {schedQty > 0 && (
-                              <div className="text-[10px] font-normal text-[var(--primary)]">
-                                排 +{schedQty}
+                              <div className="text-[10px] font-normal text-[var(--primary)] whitespace-nowrap">
+                                排+{schedQty}
                               </div>
                             )}
                           </td>
                         );
                       })}
-                      <td className="px-2 py-2.5 text-right font-mono text-[var(--warning)]">
+                      <td className="px-0.5 py-2.5 text-right font-mono text-[var(--warning)]">
                         {(() => {
-                          if (item.reserved_qty <= 0) return "-";
+                          if (item.reserved_qty <= 0) return <span className="pr-0.5">-</span>;
                           const resCount = Math.max(1, item.reserved_order_count ?? 0);
                           return (
                             <button
@@ -975,17 +977,17 @@ export function InventoryPanel({
                                   onSelectInventoryItem(item);
                                 }
                               }}
-                              className="inline-flex items-center justify-center rounded-md border border-amber-400/80 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-800 hover:bg-amber-500 hover:text-white transition-colors whitespace-nowrap"
+                              className="inline-flex items-center justify-center rounded-md border border-amber-400/80 bg-amber-50 px-1 py-0.5 font-mono text-[10.5px] font-bold text-amber-800 hover:bg-amber-500 hover:text-white transition-colors whitespace-nowrap"
                             >
                               {item.reserved_qty}/{resCount}
                             </button>
                           );
                         })()}
                       </td>
-                      <td className="px-2 py-2.5 text-right font-mono text-[var(--primary)]">
+                      <td className="px-0.5 py-2.5 text-right font-mono text-[var(--primary)]">
                         {(() => {
                           const schedSum = getTotalScheduleSummary(item);
-                          if (schedSum.total <= 0) return "-";
+                          if (schedSum.total <= 0) return <span className="pr-0.5">-</span>;
                           return (
                             <button
                               type="button"
@@ -999,7 +1001,7 @@ export function InventoryPanel({
                                   onSelectInventoryItem(item);
                                 }
                               }}
-                              className="inline-flex items-center justify-center rounded-md border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1.5 py-0.5 font-mono text-[11px] font-bold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors whitespace-nowrap"
+                              className="inline-flex items-center justify-center rounded-md border border-[var(--site-js1-border)] bg-[var(--site-js1-bg)] px-1 py-0.5 font-mono text-[10.5px] font-bold text-[var(--primary)] hover:bg-[var(--primary)] hover:text-[var(--primary-foreground)] transition-colors whitespace-nowrap"
                             >
                               +{schedSum.total}/{schedSum.count}
                             </button>
@@ -1007,7 +1009,7 @@ export function InventoryPanel({
                         })()}
                       </td>
                       <td
-                        className={`px-2 py-2.5 text-right font-mono font-bold ${
+                        className={`px-1 py-2.5 text-right font-mono font-bold ${
                           item.available_qty < 0
                             ? "text-[var(--error)]"
                             : "text-[var(--foreground)]"
@@ -1015,7 +1017,7 @@ export function InventoryPanel({
                       >
                         {item.available_qty}
                       </td>
-                      <td className="px-2 py-2.5 text-center">
+                      <td className="px-0.5 py-2.5 text-center">
                         <span
                           className={`inline-block h-2.5 w-2.5 rounded-full ${
                             item.alert_level === "red"
@@ -1033,7 +1035,7 @@ export function InventoryPanel({
                           }
                         />
                       </td>
-                      <td className="px-1.5 py-2.5 text-center">
+                      <td className="px-1 py-2.5 text-center">
                         {canStockTx ? (
                           <button
                             type="button"
@@ -1041,7 +1043,7 @@ export function InventoryPanel({
                               e.stopPropagation();
                               onOpenStockAction(item.sku, item.spec_summary);
                             }}
-                            className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--background)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--secondary)]"
+                            className="whitespace-nowrap rounded-md border border-[var(--border)] bg-[var(--background)] px-1.5 py-0.5 text-[11px] font-medium hover:bg-[var(--secondary)]"
                           >
                             異動
                           </button>
@@ -1264,29 +1266,29 @@ export function InventoryPanel({
             </div>
           ) : (
             <>
-              {/* 電腦版表格（修正末欄寬度容納「領用／改」按鈕，避免出現多餘橫向捲軸） */}
+              {/* 電腦版表格（收緊各廠房數量欄距並容納「領用／改」按鈕，不出現橫向捲軸） */}
               <div className={`hidden md:block ${activeSites.length > 5 ? "overflow-x-auto" : "overflow-hidden"}`}>
                 <table className="w-full table-fixed text-left text-xs">
                   <colgroup>
-                    <col className="w-[155px]" />
+                    <col className="w-[142px]" />
                     <col />
                     {activeSites.map((s) => (
-                      <col key={s.code} className="w-[60px]" />
+                      <col key={s.code} className="w-[44px]" />
                     ))}
-                    <col className="w-[78px]" />
-                    <col className="w-[84px]" />
+                    <col className="w-[64px]" />
+                    <col className="w-[74px]" />
                   </colgroup>
                   <thead>
                     <tr className="border-b border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]">
-                      <th className="px-3 py-2 font-semibold">類別／關聯產編</th>
-                      <th className="px-3 py-2 font-semibold">品名規格與特殊備註</th>
+                      <th className="pl-2.5 pr-1 py-2 font-semibold">類別／關聯產編</th>
+                      <th className="px-2 py-2 font-semibold">品名規格與特殊備註</th>
                       {activeSites.map((s) => (
-                        <th key={s.code} className="px-1.5 py-2 text-right font-semibold truncate">
+                        <th key={s.code} className="px-1 py-2 text-right font-semibold truncate">
                           {s.name}
                         </th>
                       ))}
-                      <th className="px-1.5 py-2 text-right font-semibold">合計</th>
-                      <th className="px-1.5 py-2 text-center font-semibold">操作</th>
+                      <th className="px-1 py-2 text-right font-semibold">合計</th>
+                      <th className="px-1 py-2 text-center font-semibold">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
@@ -1302,7 +1304,7 @@ export function InventoryPanel({
                             : ""
                         }
                       >
-                        <td className="px-3 py-2.5">
+                        <td className="pl-2.5 pr-1 py-2.5">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
@@ -1318,7 +1320,7 @@ export function InventoryPanel({
                             </span>
                           </div>
                         </td>
-                        <td className="px-3 py-2.5">
+                        <td className="px-2 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-medium text-[var(--foreground)]">
                               {it.spec_summary}
@@ -1338,15 +1340,15 @@ export function InventoryPanel({
                         {activeSites.map((s) => (
                           <td
                             key={s.code}
-                            className="px-2 py-2.5 text-right font-mono font-semibold text-[var(--foreground)]"
+                            className="px-1 py-2.5 text-right font-mono font-semibold text-[var(--foreground)]"
                           >
                             {it.site_quantities?.[s.code] ?? 0}
                           </td>
                         ))}
-                        <td className="px-1.5 py-2.5 text-right font-mono font-bold text-amber-900 whitespace-nowrap">
+                        <td className="px-1 py-2.5 text-right font-mono font-bold text-amber-900 whitespace-nowrap">
                           {it.total_qty} {it.unit}
                         </td>
-                        <td className="px-1.5 py-2.5 text-center">
+                        <td className="px-1 py-2.5 text-center">
                           {canStockTx ? (
                             <button
                               type="button"
@@ -1354,7 +1356,7 @@ export function InventoryPanel({
                                 e.stopPropagation();
                                 openCustomItemModal(it);
                               }}
-                              className="whitespace-nowrap rounded-md border border-amber-300 bg-white px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+                              className="whitespace-nowrap rounded-md border border-amber-300 bg-white px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
                             >
                               領用／改
                             </button>
